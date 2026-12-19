@@ -1,4 +1,5 @@
 use crate::error::{HadronError, Result};
+use crate::topology::TopologyConfig;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -60,6 +61,7 @@ pub struct HadronConfig {
     pub max_budget_usd: f32,
     pub cerebro: CerebroConfig,
     pub llm: LlmConfig,
+    pub topology: TopologyConfig,
     pub rings: RingsConfig,
     pub vsm: VsmConfig,
     pub morphogens: MorphogenConfig,
@@ -73,6 +75,7 @@ impl Default for HadronConfig {
             max_budget_usd: 5.0,
             cerebro: CerebroConfig::default(),
             llm: LlmConfig::default(),
+            topology: TopologyConfig::default(),
             rings: RingsConfig::default(),
             vsm: VsmConfig::default(),
             morphogens: MorphogenConfig::default(),
@@ -539,6 +542,18 @@ impl HadronConfig {
             && !v.trim().is_empty()
         {
             self.llm.default_model = v;
+        }
+        if let Ok(v) = std::env::var("HADRON_REACTION")
+            && !v.trim().is_empty()
+        {
+            self.topology.default_reaction = v.trim().to_string();
+        }
+        if let Ok(v) = std::env::var("HADRON_ALLOW_COULOMB_ESCALATION") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" => self.topology.allow_coulomb_escalation = true,
+                "0" | "false" | "no" => self.topology.allow_coulomb_escalation = false,
+                _ => {}
+            }
         }
     }
 

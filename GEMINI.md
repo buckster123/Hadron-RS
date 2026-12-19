@@ -10,7 +10,7 @@ description: "Project operating charter for Hadron-RS — locked decisions, 8-cr
 
 Bootstrapped `2026-12-19` from `~/Projects/Launchpad-RS/`. Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D17`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D18`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../CerebroCortex-RS` (external cognitive substrate via `hadron-cerebro`, never forked) · `../ApexOS-RS` (downstream `/etc/agentd/plugins.toml` plugin host).
 
@@ -31,17 +31,17 @@ crates/
   hadron-mcp/       # `hadron-mcp` JSON-RPC 2.0 MCP-over-stdio server (ApexOS-RS drop-in)
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
 config/hadron.default.toml
-docs/CHARTER.md     # Binding decisions D1-D17, scope fence, phase gates
+docs/CHARTER.md     # Binding decisions D1-D18, scope fence, phase gates
 docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle)
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching a subsystem
-BACKLOG.md          # Slice ledger S0-S15 + post-v0.5 parking
+BACKLOG.md          # Slice ledger S0-S19 + post-v0.6 parking (D19/D20)
 ```
 
 ---
 
 ## 2. Locked Decisions
 
-Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D17` holds full rationale):
+Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D18` holds full rationale):
 
 - **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.88+`), single 8-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
 - **Deterministic Physics, Bounded RF Impulses (`D2`):** `S2`, `S3`, `S3*`, `P3`/`P7` Collimator, `P6` Beam Dump, and `petgraph` morphogens use **zero LLM calls**. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
@@ -55,6 +55,7 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D17` holds full rationa
 - **Async MCP Supervisor Lifecycle & `CerebroMode::Auto` (`D13`):** `hadron-mcp` exposes non-blocking `hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` tools for `ApexOS-RS` (`agentd`), and `hadron-cerebro` defaults to `CerebroMode::Auto` (probing authenticated `cerebro-api` `:8765/health` for 0 MB duplicate BGE RSS before `cerebro-mcp` stdio fallback).
 - **Stage-2 Inter-Particle Fission & `LKG` Overlay (`D14`):** Compiling Stage-1 subtrees (`>= 3` children & `>= 1.25 * mass_ceiling_loc` or re-crossed `mass >= 0.85`) freeze `src/<stem>.rs` + `syn`-extracted `pub`/`pub(super)` signatures into `Bunch.sub_contracts`, transition the parent to `ParticleStatus::Fissioned`, run concurrent `PS` permits over `last_green_snapshot` (`LKG`) scratch overlays (`pending_draft` isolation until `K == 1.0`), and escalate `SPS` to `D3`-blind `Antimatter` test auditing (`S3*`-guarded) when `Matter` verifies contract compliance.
 - **`ORB = 0` HUD Seeding, `RFQ` Brownfield Mode & `D3`-Firewalled `System 4` (`D15`–`D17`):** `ParticleSpawned` seeds initial child energy/morphogens/LOC with retroactive `HudState` replay backfill (`D15`); deterministic `RfqIndexer` (`cargo metadata` + `syn` `RepoSkeleton` + `AmbientSymbolDeletion` `S3*` guard) injects tasks safely into existing multi-crate workspaces (`D16`); and `System4Arbitrator` (`max_s4_amendments = 2`, code-stripped petitions) resolves verified bilateral `SPS`/`PS` contract deadlocks without leaking beam source (`D17`).
+- **Nucleosynthesis Reaction Topologies & Coulomb-Barrier Escalation (`D18`):** Maps RF roles across `ElementTier::{Hydrogen, Helium, Carbon, Neon, Argon}` ($Z \in \{1,2,6,10,18\}$) and 5 presets (`triple_alpha` default, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` enforcing `Z(Linac) >= Z(Antimatter)`), validates all reachable tiers against `/models` at `t = 0`, fires orbit-scoped `PS`/`SPS` Coulomb tunneling with immediate ground-state relaxation (`Coulomb > S3 Hydrogen polish > 1 Coulomb attempt before System 4`), and tracks elemental cross-sections in `HudState` and `hadron dossier`.
 
 ---
 
@@ -102,10 +103,10 @@ All builder Cerebro calls in this repo use **`agent_id="HADRON"`**:
 
 | File | Load when working on |
 |---|---|
-| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D17`, scope fence, phase gates** |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D18`, scope fence, phase gates** |
 | [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
-| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S15` and post-v0.5 parking |
+| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S19` and post-v0.6 parking (`D19` / `D20`) |
 | [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, domain models |
 | [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | VSM `S1–S5`, `S3*` AST audit rules, Morphogens, Landlock worktrees |
 | [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | `MemoryPort`, CLI commands, MCP tools (`ApexOS-RS`), ACP integration |

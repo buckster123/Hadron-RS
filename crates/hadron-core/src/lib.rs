@@ -13,6 +13,7 @@ pub mod immune;
 pub mod model;
 pub mod morphogen;
 pub mod ports;
+pub mod topology;
 pub mod vsm;
 
 pub use config::{CerebroMode, HadronConfig, ModelRole, ProviderKind};
@@ -46,6 +47,10 @@ pub use ports::{
     DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort, MemoryScope, ModelDescriptor,
     RecallQuery, RecalledMemory, RememberRequest, RfImpulseResponse, RfPromptContext,
     SandboxPackageScope, SandboxPort, StoreSkillRequest, System4Request,
+};
+pub use topology::{
+    CustomReactionConfig, ElementTier, ElementsConfig, ReactionTopology, ResolvedReactionPlan,
+    TopologyConfig, resolve_and_validate_reaction_plan,
 };
 pub use vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,

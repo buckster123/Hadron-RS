@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
+use crate::config::ModelRole;
 use crate::error::{HadronError, Result};
+use crate::topology::ElementTier;
 
 /// Beam polarity modeled after CERN TI 2 / TI 8 counter-rotating injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -719,6 +721,8 @@ pub enum HadronEvent {
         target_ring: RingKind,
         #[serde(default)]
         workspace_path: Option<PathBuf>,
+        #[serde(default)]
+        reaction: Option<String>,
     },
     ParticleSpawned {
         run_id: Uuid,
@@ -850,6 +854,33 @@ pub enum HadronEvent {
         mutated_symbols: Vec<String>,
         summary: String,
     },
+    CoulombBarrierIgnited {
+        run_id: Uuid,
+        bunch_id: Uuid,
+        particle_id: Uuid,
+        module_name: String,
+        polarity: Polarity,
+        ring: RingKind,
+        orbit: u32,
+        from_tier: ElementTier,
+        to_tier: ElementTier,
+        model_id: String,
+        trigger: String,
+    },
+    RfImpulseCompleted {
+        run_id: Uuid,
+        ring: RingKind,
+        role: ModelRole,
+        #[serde(default)]
+        particle_id: Option<Uuid>,
+        module_name: String,
+        polarity: Polarity,
+        model_id: String,
+        element_tier: ElementTier,
+        #[serde(default)]
+        coulomb_ignited: bool,
+        tokens_used: u32,
+    },
     RunCompleted {
         run_id: Uuid,
         extracted: bool,
@@ -881,6 +912,8 @@ impl HadronEvent {
             | Self::ParticleApoptosed { run_id, .. }
             | Self::AlgedonicAlert { run_id, .. }
             | Self::ContractAmended { run_id, .. }
+            | Self::CoulombBarrierIgnited { run_id, .. }
+            | Self::RfImpulseCompleted { run_id, .. }
             | Self::RunCompleted { run_id, .. } => *run_id,
         }
     }

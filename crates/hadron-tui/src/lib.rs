@@ -75,6 +75,7 @@ mod tests {
                 task: "Build circuit_ledger rate limiter and breaker".into(),
                 target_ring: RingKind::Lhc,
                 workspace_path: Some(PathBuf::from("/tmp/hadron-v03-beam")),
+                reaction: None,
             },
             HadronEvent::ParticleSpawned {
                 run_id,

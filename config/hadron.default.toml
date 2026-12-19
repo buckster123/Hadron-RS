@@ -27,6 +27,25 @@ allow_tier_downshift = false
 default_temperature = 0.2
 max_output_tokens = 65536
 
+[topology]
+# Nucleosynthesis reaction preset (`D18`): "triple_alpha" (default 100% Helium/default_model),
+# "oxygen" (C + He -> O), "magnesium" (Ne + He -> Mg), "heavy_ion" (C + Ne -> S), or "argon_forge".
+default_reaction = "triple_alpha"
+# When true on `triple_alpha`, unlocks Coulomb tunneling (`Helium -> Carbon`) on stuck PS/SPS particles.
+allow_coulomb_escalation = false
+# Consecutive failures on the same error fingerprint before igniting `coulomb_healer` (or on S2 oscillation).
+coulomb_barrier_attempts = 2
+# Validate all reachable ElementTiers against live `/models` at `t = 0` before Linac Orbit 1 runs.
+verify_ignition_models = true
+
+[topology.elements]
+# Optional explicit model slug bindings per nuclear tier (auto-discovered on Gemini `/v1beta/models`):
+# hydrogen = "gemini-4-hydrogen"
+# helium   = "gemini-helium"
+# carbon   = "gemini-4-carbon"
+# neon     = "gemini-4-neon"
+# argon    = "gemini-4-argon"
+
 [rings.linac]
 max_orbits = 4
 min_composite = 0.55
