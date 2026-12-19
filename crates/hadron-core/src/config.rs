@@ -5,9 +5,21 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CerebroMode {
+    Auto,
     McpStdio,
     Http,
     Mock,
+}
+
+impl CerebroMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::McpStdio => "mcp_stdio",
+            Self::Http => "http",
+            Self::Mock => "mock",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +94,7 @@ pub struct CerebroConfig {
 impl Default for CerebroConfig {
     fn default() -> Self {
         Self {
-            mode: CerebroMode::McpStdio,
+            mode: CerebroMode::Auto,
             binary_path: None,
             data_dir: None,
             api_url: "http://127.0.0.1:8765".to_string(),
@@ -477,6 +489,15 @@ impl HadronConfig {
         {
             self.data_dir = PathBuf::from(v);
         }
+        if let Ok(v) = std::env::var("HADRON_CEREBRO_MODE") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "auto" => self.cerebro.mode = CerebroMode::Auto,
+                "mcp_stdio" | "stdio" | "mcp" => self.cerebro.mode = CerebroMode::McpStdio,
+                "http" | "api" => self.cerebro.mode = CerebroMode::Http,
+                "mock" => self.cerebro.mode = CerebroMode::Mock,
+                _ => {}
+            }
+        }
         if let Ok(v) = std::env::var("HADRON_CEREBRO_BIN")
             && !v.trim().is_empty()
         {
@@ -488,6 +509,11 @@ impl HadronConfig {
             self.cerebro.data_dir = Some(PathBuf::from(v));
         }
         if let Ok(v) = std::env::var("CEREBRO_API_URL")
+            && !v.trim().is_empty()
+        {
+            self.cerebro.api_url = v;
+        }
+        if let Ok(v) = std::env::var("HADRON_CEREBRO_API_URL")
             && !v.trim().is_empty()
         {
             self.cerebro.api_url = v;
@@ -555,7 +581,7 @@ mod tests {
         let raw = include_str!("../../../config/hadron.default.toml");
         let cfg = HadronConfig::from_toml_str(raw).expect("hadron.default.toml must parse");
         assert_eq!(cfg.llm.provider, ProviderKind::OpenAiCompat);
-        assert_eq!(cfg.cerebro.mode, CerebroMode::McpStdio);
+        assert_eq!(cfg.cerebro.mode, CerebroMode::Auto);
         assert_eq!(cfg.sandbox.proptest_cases_lhc, 512);
     }
 

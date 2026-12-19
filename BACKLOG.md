@@ -20,7 +20,7 @@ A row gets its `✅` when the slice is **merged, passes CI, and is verified live
 ## v0.4 — Observability HUD, `ApexOS-RS` Integration & Stage-2 Fission (`DISPATCH #005`)
 
 - [x] **S9 — `v0.4-alpha` JSONL Flight Recorder + `hadron top` (`ratatui` Synchrotron HUD) (`D12`)**: Monotonic `FlightRecordEnvelope` (`events.jsonl` + `latest.jsonl`/`latest.json` across `<workspace>/.hadron/` & `$HADRON_DATA_DIR`), live octant/collimator/detector/cerebro events, pure UI-agnostic `HudState` reducer, and 4-pane `crates/hadron-tui` (`hadron top` live attach, time-travel `--replay`, `--dump-frame`, plus `hadron run --tui`) (`2026-12-19`).
-- [ ] **S10 — `v0.4-beta` `ApexOS-RS` Plugin Readiness & Zero-Duplicate-RAM Brain (`HADRON-06`)**: Non-blocking `hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` MCP lifecycle tools + `CerebroMode::Auto` (`cerebro-api` `:8765` probe before `cerebro-mcp` stdio fallback).
+- [x] **S10 — `v0.4-beta` `ApexOS-RS` Plugin Readiness & Zero-Duplicate-RAM Brain (`HADRON-06`, `D13`)**: Non-blocking `hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` MCP lifecycle tools with preemptive `CancellationToken` teardown + `Episodic` abort trace, `CerebroMode::Auto` (authenticated `GET /health` `200 OK` probe for 0 MB extra BGE RSS before `cerebro-mcp` stdio fallback), `HttpApiAdapter` read-modify-write tag preservation, and `docs/HADRON-06-APEXOS-INTEGRATION.md` (`2026-12-19`).
 - [ ] **S11 — `v0.4-rc` Stage-2 Inter-Particle Fission & `LKG` Worktree Overlay**: Freeze `src/<stem>.rs` + child signatures as read-only `SubContract`, spawn concurrent child `Particle`s in `PS`, and evaluate `Collimator` over a `last_green_snapshot` overlay.
 
 ## Post-v0.4 Parking

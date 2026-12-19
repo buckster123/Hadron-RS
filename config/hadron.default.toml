@@ -5,8 +5,9 @@ data_dir = "~/.local/share/hadron"
 max_budget_usd = 5.0
 
 [cerebro]
-# "mcp_stdio" (spawns cerebro-mcp), "http" (connects to cerebro-api), or "mock" (offline tests)
-mode = "mcp_stdio"
+# "auto" (probes cerebro-api :8765/health for 0 MB extra BGE RSS, falls back to cerebro-mcp stdio),
+# "mcp_stdio" (always spawns cerebro-mcp), "http" (requires cerebro-api), or "mock" (offline tests)
+mode = "auto"
 api_url = "http://127.0.0.1:8765"
 api_token_env = "CEREBRO_API_TOKEN"
 # When unset, defaults to "$HADRON_DATA_DIR/cerebro" (or CEREBRO_DATA_DIR env var)

@@ -53,6 +53,10 @@ impl AlgedonicChannel {
         self.root_token.is_cancelled()
     }
 
+    pub async fn cancelled(&self) {
+        self.root_token.cancelled().await;
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<AlgedonicSignal> {
         self.tx.subscribe()
     }

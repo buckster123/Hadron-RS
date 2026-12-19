@@ -194,6 +194,7 @@ edition = "2024"
     let coord = OrganismCoordinator::new(cfg, memory.clone(), sandbox, llm, bus);
     let report = coord
         .inject_and_run(RunRequest {
+            run_id: None,
             task: "Implement BoundedAdder saturating cap-clamped u32 addition".into(),
             workspace_path: repo_dir.clone(),
             target_ring: RingKind::Lhc,
@@ -392,6 +393,7 @@ edition = "2024"
     let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm, bus);
     let report = coord
         .inject_and_run(RunRequest {
+            run_id: None,
             task: "Implement BoundedAdder with cohesive subtree structure".into(),
             workspace_path: repo_dir.clone(),
             target_ring: RingKind::Lhc,
