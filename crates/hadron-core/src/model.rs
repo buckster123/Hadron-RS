@@ -1,8 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
+
+use crate::error::{HadronError, Result};
 
 /// Beam polarity modeled after CERN TI 2 / TI 8 counter-rotating injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -210,6 +212,12 @@ pub struct Particle {
     pub orbit_count: u32,
     pub healer_attempts: u32,
     pub baseline_assertions: usize,
+    #[serde(default)]
+    pub cytokinesis_unlocked: bool,
+    #[serde(default)]
+    pub cytokinesis_orbits_used: u32,
+    #[serde(default)]
+    pub max_single_file_loc: usize,
     /// Bounded ring buffer of canonical AST hashes for S2 cycle detection.
     pub recent_ast_hashes: VecDeque<u64>,
     pub last_pub_api_hash: u64,
@@ -249,6 +257,9 @@ impl Particle {
             orbit_count: 0,
             healer_attempts: 0,
             baseline_assertions: 0,
+            cytokinesis_unlocked: false,
+            cytokinesis_orbits_used: 0,
+            max_single_file_loc: 0,
             recent_ast_hashes: VecDeque::with_capacity(8),
             last_pub_api_hash: 0,
             active_diagnostics: Vec::new(),
@@ -261,6 +272,149 @@ impl Particle {
             updated_at: now,
         }
     }
+
+    /// Returns `<stem>` if this `Matter` particle owns an anchor `src/<stem>.rs` eligible for
+    /// Stage-1 Subtree Cytokinesis (`<stem>` not in `["lib", "main", "mod"]`).
+    pub fn primary_cytokinesis_stem(&self) -> Option<String> {
+        if self.polarity != Polarity::Matter {
+            return None;
+        }
+        for p in &self.owned_paths {
+            let comps: Vec<_> = p.components().collect();
+            if comps.len() == 2
+                && let (Component::Normal(dir), Component::Normal(file)) = (comps[0], comps[1])
+                && dir == "src"
+            {
+                let file_path = Path::new(file);
+                if file_path.extension().and_then(|e| e.to_str()) == Some("rs")
+                    && let Some(stem) = file_path.file_stem().and_then(|s| s.to_str())
+                    && !matches!(stem, "lib" | "main" | "mod")
+                    && is_valid_rust_ident(stem)
+                {
+                    return Some(stem.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// Dynamically unlocks single-depth child directory ownership `src/<stem>` (`src/<stem>/<child>.rs`)
+    /// when a compiling `Matter` particle reaches `mass >= mitosis_threshold`.
+    pub fn try_unlock_cytokinesis(&mut self, mitosis_threshold: f32) -> Option<String> {
+        if self.polarity != Polarity::Matter
+            || self.energy.kinetic < 1.0
+            || self.morphogens.mass < mitosis_threshold
+        {
+            return None;
+        }
+        let stem = self.primary_cytokinesis_stem()?;
+        let subtree_dir = PathBuf::from("src").join(&stem);
+        if !self.owned_paths.contains(&subtree_dir) {
+            self.owned_paths.push(subtree_dir);
+        }
+        self.cytokinesis_unlocked = true;
+        Some(stem)
+    }
+}
+
+/// Validates a relative file mutation path against `owned_paths`, enforcing Rust 2024 Stage-1
+/// Cytokinesis rules (`src/<stem>/<child>.rs` single depth, `<child> != "mod"` to prevent `E0761`).
+pub fn validate_particle_mutation_path(
+    candidate: &Path,
+    owned_paths: &[PathBuf],
+) -> Result<PathBuf> {
+    let normalized = sanitize_clean_relative_path(candidate)?;
+
+    let allowed = owned_paths.iter().any(|owned| {
+        let Ok(owned_norm) = sanitize_clean_relative_path(owned) else {
+            return false;
+        };
+        if owned_norm.extension().is_some() {
+            normalized == owned_norm
+        } else {
+            is_valid_cytokinesis_child(&normalized, &owned_norm)
+        }
+    });
+
+    if !allowed {
+        return Err(HadronError::OwnershipViolation {
+            attempted: normalized,
+            owned: owned_paths.to_vec(),
+        });
+    }
+    Ok(normalized)
+}
+
+/// Validates a `delete_files` path: strictly restricted to unlocked single-depth child paths
+/// `src/<stem>/<child>.rs` (`<child> != "mod"`), NEVER anchor files (`src/<stem>.rs` or `src/lib.rs`).
+pub fn validate_particle_deletion_path(
+    candidate: &Path,
+    owned_paths: &[PathBuf],
+) -> Result<PathBuf> {
+    let normalized = sanitize_clean_relative_path(candidate)?;
+
+    let allowed_child = owned_paths.iter().any(|owned| {
+        let Ok(owned_norm) = sanitize_clean_relative_path(owned) else {
+            return false;
+        };
+        owned_norm.extension().is_none() && is_valid_cytokinesis_child(&normalized, &owned_norm)
+    });
+
+    if !allowed_child {
+        return Err(HadronError::OwnershipViolation {
+            attempted: normalized,
+            owned: owned_paths.to_vec(),
+        });
+    }
+    Ok(normalized)
+}
+
+pub fn sanitize_clean_relative_path(candidate: &Path) -> Result<PathBuf> {
+    if candidate.is_absolute() {
+        return Err(HadronError::UnsafePath(candidate.to_path_buf()));
+    }
+    let mut normalized = PathBuf::new();
+    for comp in candidate.components() {
+        match comp {
+            Component::Normal(seg) => {
+                if seg == ".git" {
+                    return Err(HadronError::UnsafePath(candidate.to_path_buf()));
+                }
+                normalized.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HadronError::UnsafePath(candidate.to_path_buf()));
+            }
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(HadronError::UnsafePath(candidate.to_path_buf()));
+    }
+    Ok(normalized)
+}
+
+fn is_valid_cytokinesis_child(candidate: &Path, subtree_dir: &Path) -> bool {
+    if candidate.parent() != Some(subtree_dir) {
+        return false;
+    }
+    if candidate.extension().and_then(|e| e.to_str()) != Some("rs") {
+        return false;
+    }
+    let Some(stem) = candidate.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    // Ban `mod.rs` to prevent `rustc E0761` dual-module conflict with `src/<stem>.rs`!
+    stem != "mod" && is_valid_rust_ident(stem)
+}
+
+fn is_valid_rust_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +504,8 @@ pub struct AstAuditReport {
     pub stub_fn_count: usize,
     pub assertion_count: usize,
     pub loc: usize,
+    #[serde(default)]
+    pub file_locs: Vec<usize>,
     pub branch_nodes: usize,
     pub canonical_ast_hash: u64,
     pub pub_api_hash: u64,
@@ -428,6 +584,20 @@ pub enum HadronEvent {
         parent_id: Uuid,
         children: Vec<Uuid>,
         mass: f32,
+        #[serde(default)]
+        unlocked_subtree: Option<String>,
+        #[serde(default)]
+        max_file_loc: usize,
+    },
+    S3HomeostatWave {
+        run_id: Uuid,
+        ring: RingKind,
+        wave: u32,
+        u_output: f32,
+        ema_failure: f32,
+        active_permits: usize,
+        diff_line_cap: usize,
+        consecutive_green_waves: u32,
     },
     ParticleQuarantined {
         run_id: Uuid,

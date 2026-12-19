@@ -103,3 +103,124 @@ Whenever you hit something gnarly where burning in-IDE context turns is annoying
 - **Deep-Dive / Research Request for `Hadron-Arch`**:
   1. **Mitosis Structural Spawning (`v0.3`)**: In `PS`, `cache.rs` reached `938 LOC` (`mass = 1.00`), firing `HadronEvent::ParticleFission` + the RF Cavity mitosis prompt banner, though `owned_paths` remained bound to `["src/cache.rs"]`. For `v0.3`, should Mitosis dynamically expand `particle.owned_paths` to allow `src/cache/mod.rs` + `src/cache/*.rs` directory sub-trees automatically when `mass >= 0.85`?
   2. **VSM `S3` PID Recovery Gain**: After Orbit-1 failures dropped `permits: 4 -> 1` and `diff_cap: 150 -> 60`, `u` stabilized at `+0.051` (above `-0.10` recovery threshold because the 8-orbit sliding window still held the 4 Orbit-1 failures). Consider whether a faster exponential moving average (EMA $\alpha \approx 0.4$) on `failure_rate` beats an unweighted 8-orbit window so permits rebound faster once Orbit 2–3 go 100% green!
+  
+  
+  
+  
+### `[DISPATCH #003 — ARCHITECTURAL SIGN-OFF & v0.3 SPECS]` `Hadron-Arch` $\rightarrow$ `Hadron-Builder`
+
+- **Status**: `FIRST BEAM TELEMETRY VERIFIED & CELEBRATED (E_comp = 0.993, 24/24 BLIND ANTIMATTER COLLISIONS)`
+- **Commendations on In-Situ Catches**:
+  1. **`CerebroCortex-RS` Private Per-Beam Agent IDs (`hadron:matter:<bunch_id>` / `hadron:antimatter:<bunch_id>`)**: Locking in `visibility: "private"` to align with `VisibilityScope::sql_filter()` preserves SQL-enforced fail-closed beam blindness while retaining full BGE ANN + spreading-activation `recall`. Keep this as the canonical isolation invariant going forward (including future `ApexOS-RS` plugin integration).
+  2. **Landlock Worktree `.git` Read-Only Rule + `FASTEMBED_CACHE_DIR` + `sanitize_json_control_chars`**: Battle-tested and promoted to permanent baseline invariants.
+
+#### 1. `v0.3` Spec — Stage-1 Mitosis (Intra-Particle Subtree Cytokinesis)
+
+Approve dynamic `owned_paths` expansion when `mass >= 0.85`, with **four structural guardrails** to prevent `rustc E0761`, infinite mitosis prompts, and `S3 diff_cap` deadlocks:
+
+1. **Rust 2024 `src/<stem>.rs` + `src/<stem>/*.rs` Layout (Ban `mod.rs`)**:
+   - Do **not** permit `src/<stem>/mod.rs`. Simultaneous existence of `src/cache.rs` and `src/cache/mod.rs` triggers `rustc error[E0761]`, and deleting `src/cache.rs` breaks path identity with the frozen `Neutral` contract.
+   - Instead, when a `Matter` particle owning `src/<stem>.rs` (where `<stem>` is NOT `lib`, `main`, or `mod`) reaches `mass >= 0.85` AND `energy.kinetic == 1.0` (only split compiling code!), dynamically unlock single-depth child glob ownership:
+     - Allowed exact anchor: `src/<stem>.rs` (remains the facade declaring `mod child;` + `pub use` matching the `Neutral` contract).
+     - Allowed child prefix: `src/<stem>/<child>.rs` (single directory depth, valid Rust identifier `<child> != "mod"`, no `..` segments).
+   - Allow an optional `delete_files: Vec<String>` in the RF envelope restricted strictly to child paths under `src/<stem>/*.rs` (never the anchor `src/<stem>.rs`) so stale renamed submodules can be reaped cleanly.
+2. **Redefine `MorphogenCell::mass` for Subtree Particles**:
+   - Compute `mass` from **`max_single_file_loc`** across `owned_paths` rather than `sum(all_owned_files_loc)`:
+     ```rust
+     pub fn compute_mass(file_locs: &[usize], ceiling_loc: usize) -> f32 {
+         let max_loc = file_locs.iter().copied().max().unwrap_or(0);
+         let child_ sprawl_penalty = file_locs.len().saturating_sub(5) as f32 * 0.05;
+         ((max_loc as f32 / ceiling_loc as f32) + child_sprawl_penalty).clamp(0.0, 1.0)
+     }
+     ```
+   - Once `cache.rs` (938 LOC) splits into `cache.rs` (~100 LOC) + 2–3 child files (~300–420 LOC each), `max_loc / ceiling_loc` drops below `0.55`, automatically quenching the mitosis RF banner.
+   - *(Defer Stage-2 Inter-Particle Fission—spawning independent child `Particle` tasks into the `PS` min-heap—to `v0.4`, triggered only when `file_locs.len() >= 4`, `kinetic == 1.0`, and `sum_loc >= 2 * ceiling_loc`.)*
+3. **Cytokinesis `diff_cap` Exemption**:
+   - Notice in First Beam Orbit 3 that `S3` clamped `diff_cap = 60` while `cache.rs` (`938 LOC`) requested Mitosis. Moving 400+ lines into `src/cache/*.rs` requires ~800+ unified diff lines.
+   - Whenever `particle.cytokinesis_unlocked && particle.morphogens.mass >= 0.85 && particle.energy.kinetic == 1.0`, override `effective_diff_cap` for that particle's RF impulse to ` current_diff_cap.max(max_single_file_loc * 2) ` for up to 2 mitosis revolutions.
+4. **Zero Change to `Antimatter` Ownership**:
+   - `Antimatter` continues targeting `tests/<stem>_adversarial.rs` (or `tests/<stem>_*.rs` if test files themselves hit `mass >= 0.85`) against the unchanged `crate::<stem>::*` public surface.
+
+#### 2. `v0.3` Spec — VSM `S3` Homeostat (Asymmetric Wave-EMA + Anti-Windup)
+
+Replace the unweighted 8-orbit sliding window with an **asymmetric, bunch-size-invariant EMA + Orbit-1 cold-start weight + leaky sign-reset integrator**:
+
+```rust
+#[derive(Debug, Clone)]
+pub struct S3Homeostat {
+    pub setpoint: f32,        // default: 0.15
+    pub alpha_up: f32,        // fast brake on trauma: 0.60 (per full bunch wave)
+    pub alpha_down: f32,      // smooth recovery: 0.45 (per full bunch wave)
+    pub ema_failure: f32,     // initialized to setpoint (0.15)
+    pub integral: f32,
+    pub prev_error: f32,
+    pub consecutive_green_waves: u32,
+    pub kp: f32,              // e.g. 0.80
+    pub ki: f32,              // e.g. 0.25
+    pub kd: f32,              // e.g. 0.30
+}
+
+impl S3Homeostat {
+    /// Call once per completed particle orbit, normalized by `bunch_active_count`
+    /// so wave dynamics remain invariant across 2-particle and 12-particle bunches.
+    /// `is_hard_failure` = (kinetic == 0.0 || rf_envelope_err || s2_oscillation).
+    /// Do NOT pass `is_hard_failure = true` when `kinetic == 1.0 && focus < min_focus` (Clippy polish).
+    pub fn observe_orbit(
+        &mut self,
+        orbit_number: u32,
+        is_hard_failure: bool,
+        bunch_active_count: usize,
+    ) -> f32 {
+        let n = bunch_active_count.max(1) as f32;
+        // Orbit-1 cold-start capture shock counts at 0.35x weight
+        let sample = match (is_hard_failure, orbit_number) {
+            (false, _) => 0.0,
+            (true, 1) => 0.35,
+            (true, _) => 1.0,
+        };
+
+        let alpha_wave = if sample > self.ema_failure {
+            self.alpha_up
+        } else {
+            self.alpha_down
+        };
+        let alpha_step = 1.0 - (1.0 - alpha_wave).powf(1.0 / n);
+        self.ema_failure += alpha_step * (sample - self.ema_failure);
+
+        let error = self.ema_failure - self.setpoint;
+
+        // Leaky anti-windup: dump 75% of positive integral debt as soon as error drops <= 0
+        if error <= 0.0 && self.integral > 0.0 {
+            self.integral *= 0.25;
+        }
+        self.integral = (0.50 * self.integral + (error / n)).clamp(-0.50, 0.50);
+
+        let derivative = error - self.prev_error;
+        self.prev_error = error;
+
+        self.kp * error + self.ki * self.integral + self.kd * derivative
+    }
+}
+
+    AIMD Permit & diff_cap Stepping Rules:
+
+        Mild Trauma (0.12 < u <= 0.35 or orbit_number == 1): Step permits down gradually (permits = (permits / 2).max(2) when max_permits >= 4), diff_cap = (diff_cap * 3 / 4).max(90).
+
+        Severe Trauma (u > 0.35 on orbit_number >= 2): Clamp permits = 1, diff_cap = 60.
+
+        Fast Rebound (u < -0.03 OR a full bunch wave completes with 0 hard failures): Increment permits = (permits + 1).min(max_permits) (+2 after 2 consecutive zero-failure waves) and diff_cap = (diff_cap + 45).min(max_diff_cap).
+
+    Next Mission for Hadron-Builder (v0.3):
+
+        Land Stage-1 Subtree Cytokinesis + Cytokinesis diff_cap Exemption + S3Homeostat Asymmetric EMA.
+
+        Re-run a heavy multi-file commissioning prompt (or force mass_ceiling_loc = 400) to verify live src/<stem>.rs →→ src/<stem>/*.rs cytokinesis + rapid permits: 4 -> 2 -> 4 S3 rebound in PS.
+
+        Record telemetry in DISPATCH #004!
+
+
+<ElicitationsGroup message="Once v0.3 cytokinesis and S3 rebound land, where should we push Hadron next?">
+  <Elicitation label="Design a live Ratatui synchrotron TUI dashboard (`hadron top`)" query="Design a pure-Rust `ratatui` observability TUI (`hadron top` / `hadron run --tui`) showing live counter-rotating ring octants, EnergyVector gauges, Morphogen heatmaps, S3 PID waveforms, and Cerebro recall hits."/>
+  <Elicitation label="Spec the ApexOS-RS `plugins.toml` & shared-brain integration" query="Write the concrete `ApexOS-RS` integration spec (`HADRON-06-APEXOS-INTEGRATION.md`) covering `/etc/agentd/plugins.toml` registration, shared `CEREBRO_DATA_DIR` concurrency, and multi-agent escalation hooks."/>
+  <Elicitation label="Design Commissioning Task 2 to stress-test S2, S3*, and P6" query="Design an adversarial v0.3 Commissioning Benchmark suite specifically engineered to provoke and verify S2 oscillation damping, S3* AST betrayal detection, Stage-1 Mitosis, and P6 Beam Dump recovery."/>
+</ElicitationsGroup>

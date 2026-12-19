@@ -1,44 +1,20 @@
-use hadron_core::{BunchWorktrees, FileMutation, HadronError, Result};
+use hadron_core::{
+    BunchWorktrees, FileMutation, HadronError, Result, validate_particle_deletion_path,
+    validate_particle_mutation_path,
+};
 use std::path::{Component, Path, PathBuf};
 use tokio::process::Command;
 use uuid::Uuid;
 
-/// Validates that `candidate` is a normalized relative path inside `owned_paths` with zero `..` or `.git` segments.
+/// Validates that `candidate` is a normalized relative mutation path inside `owned_paths`
+/// (including single-depth Stage-1 Cytokinesis subtrees while banning `mod.rs`).
 pub fn validate_owned_path(candidate: &Path, owned_paths: &[PathBuf]) -> Result<PathBuf> {
-    if candidate.is_absolute() {
-        return Err(HadronError::UnsafePath(candidate.to_path_buf()));
-    }
-    let mut normalized = PathBuf::new();
-    for comp in candidate.components() {
-        match comp {
-            Component::Normal(seg) => {
-                if seg == ".git" {
-                    return Err(HadronError::UnsafePath(candidate.to_path_buf()));
-                }
-                normalized.push(seg);
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(HadronError::UnsafePath(candidate.to_path_buf()));
-            }
-        }
-    }
-    if normalized.as_os_str().is_empty() {
-        return Err(HadronError::UnsafePath(candidate.to_path_buf()));
-    }
+    validate_particle_mutation_path(candidate, owned_paths)
+}
 
-    let allowed = owned_paths.iter().any(|owned| {
-        let owned_norm = normalize_rel(owned);
-        normalized == owned_norm || normalized.starts_with(&owned_norm)
-    });
-
-    if !allowed {
-        return Err(HadronError::OwnershipViolation {
-            attempted: normalized,
-            owned: owned_paths.to_vec(),
-        });
-    }
-    Ok(normalized)
+/// Validates that `candidate` is an unlocked single-depth Stage-1 Cytokinesis child deletion path.
+pub fn validate_owned_deletion(candidate: &Path, owned_paths: &[PathBuf]) -> Result<PathBuf> {
+    validate_particle_deletion_path(candidate, owned_paths)
 }
 
 fn normalize_rel(path: &Path) -> PathBuf {
@@ -51,16 +27,30 @@ fn normalize_rel(path: &Path) -> PathBuf {
     out
 }
 
-/// Writes `mutations` into `worktree_dir`, rejecting all mutations before touching disk if any path violates `owned_paths`.
+/// Atomically validates and applies `mutations` + `deletions` into `worktree_dir`, rejecting the
+/// entire batch before touching disk if any path violates `owned_paths` or Stage-1 Cytokinesis rules.
 pub fn apply_owned_mutations_sync(
     worktree_dir: &Path,
     owned_paths: &[PathBuf],
     mutations: &[FileMutation],
+    deletions: &[PathBuf],
 ) -> Result<()> {
     let mut validated: Vec<(PathBuf, &str)> = Vec::with_capacity(mutations.len());
     for m in mutations {
         let rel = validate_owned_path(&m.path, owned_paths)?;
         validated.push((worktree_dir.join(rel), m.content.as_str()));
+    }
+
+    let mut validated_deletes: Vec<PathBuf> = Vec::with_capacity(deletions.len());
+    for d in deletions {
+        let rel = validate_owned_deletion(d, owned_paths)?;
+        validated_deletes.push(worktree_dir.join(rel));
+    }
+
+    for del_target in validated_deletes {
+        if del_target.is_file() {
+            std::fs::remove_file(del_target)?;
+        }
     }
 
     for (dest, content) in validated {
@@ -83,7 +73,7 @@ pub fn seed_contract_files_sync(
         &worktrees.antimatter_dir,
         &worktrees.collider_dir,
     ] {
-        apply_owned_mutations_sync(dir, &allowed, contract_files)?;
+        apply_owned_mutations_sync(dir, &allowed, contract_files, &[])?;
     }
     Ok(())
 }
@@ -114,7 +104,12 @@ fn copy_selected_paths(src_root: &Path, dst_root: &Path, rel_paths: &[PathBuf]) 
             }
             std::fs::copy(&src, &dst)?;
         } else if src.is_dir() {
+            if dst.exists() {
+                let _ = std::fs::remove_dir_all(&dst);
+            }
             copy_dir_recursive(&src, &dst)?;
+        } else if norm.extension().is_none() && dst.is_dir() {
+            let _ = std::fs::remove_dir_all(&dst);
         }
     }
     Ok(())

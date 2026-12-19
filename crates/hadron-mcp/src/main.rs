@@ -241,23 +241,27 @@ async fn handle_accelerate(
     };
     let apply_on_extract = args["apply_on_extract"].as_bool().unwrap_or(false);
     let wait = args["wait"].as_bool().unwrap_or(true);
+    let mut cfg = state.config.clone();
+    if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
+        cfg.morphogens.mass_ceiling_loc = (ceiling as usize).max(20);
+    }
 
-    let memory = match build_memory_adapter(&state.config) {
+    let memory = match build_memory_adapter(&cfg) {
         Ok(m) => m,
         Err(e) => return tool_err(id, e.to_string()),
     };
     let sandbox = Arc::new(LocalSandboxAdapter::new(
-        state.config.data_dir.clone(),
-        state.config.sandbox.clone(),
-        state.config.vsm.forbid_unsafe,
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
     ));
-    let llm = match MultiProviderLlmClient::new(state.config.llm.clone()) {
+    let llm = match MultiProviderLlmClient::new(cfg.llm.clone()) {
         Ok(c) => Arc::new(c),
         Err(e) => return tool_err(id, e.to_string()),
     };
     let bus = Arc::new(BroadcastEventBus::default());
     let coord = Arc::new(OrganismCoordinator::new(
-        state.config.clone(),
+        cfg,
         memory,
         sandbox,
         llm,
@@ -500,6 +504,7 @@ fn advertised_tools() -> Value {
                     "workspace_path": { "type": "string", "description": "Target Rust repository path" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
+                    "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" },
                     "wait": { "type": "boolean", "description": "Stream progress and wait for completion (default true)" }
                 },
                 "required": ["task", "workspace_path"]

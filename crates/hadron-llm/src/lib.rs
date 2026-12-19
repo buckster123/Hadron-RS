@@ -152,6 +152,8 @@ Here is the bounded RF mutation:
                 ..Default::default()
             },
             request_mitosis: false,
+            cytokinesis_stem: None,
+            allowed_owned_paths: vec![],
         };
 
         let built = build_rf_cavity_prompt(&ctx);
@@ -161,5 +163,48 @@ Here is the bounded RF mutation:
         );
         assert!(built.user.contains("tests/kv_props.rs"));
         assert!(built.user.contains("UPSTREAM API UNSTABLE"));
+    }
+
+    #[test]
+    fn rf_response_parser_supports_stage1_cytokinesis_children_deletions_and_bans_mod_rs() {
+        let unlocked = vec![PathBuf::from("src/cache.rs"), PathBuf::from("src/cache")];
+
+        let split_ok = r#"{
+          "summary": "Split cache into store and eviction submodules",
+          "delete_files": ["src/cache/legacy.rs"],
+          "files": [
+            { "path": "src/cache.rs", "content": "mod store;\npub use store::*;" },
+            { "path": "src/cache/store.rs", "content": "pub struct CacheStore;" }
+          ]
+        }"#;
+        let parsed = parse_and_validate_rf_response(split_ok, Some(&unlocked), 500).unwrap();
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(
+            parsed.delete_files,
+            vec![PathBuf::from("src/cache/legacy.rs")]
+        );
+
+        // `src/cache/mod.rs` must be rejected to prevent rustc E0761!
+        let bad_mod_rs = r#"{
+          "summary": "Invalid mod.rs alongside cache.rs",
+          "files": [
+            { "path": "src/cache/mod.rs", "content": "pub struct Conflict;" }
+          ]
+        }"#;
+        assert!(matches!(
+            parse_and_validate_rf_response(bad_mod_rs, Some(&unlocked), 150).unwrap_err(),
+            HadronError::OwnershipViolation { .. }
+        ));
+
+        // Deleting anchor `src/cache.rs` must be rejected!
+        let bad_anchor_del = r#"{
+          "summary": "Attempted anchor delete",
+          "delete_files": ["src/cache.rs"],
+          "files": []
+        }"#;
+        assert!(matches!(
+            parse_and_validate_rf_response(bad_anchor_del, Some(&unlocked), 100).unwrap_err(),
+            HadronError::OwnershipViolation { .. }
+        ));
     }
 }

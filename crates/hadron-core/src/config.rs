@@ -264,6 +264,8 @@ impl Default for VsmConfig {
 #[serde(default)]
 pub struct PidConfig {
     pub target_failure_rate: f32,
+    pub alpha_up: f32,
+    pub alpha_down: f32,
     pub kp: f32,
     pub ki: f32,
     pub kd: f32,
@@ -273,10 +275,12 @@ pub struct PidConfig {
 impl Default for PidConfig {
     fn default() -> Self {
         Self {
-            target_failure_rate: 0.25,
-            kp: 1.2,
-            ki: 0.3,
-            kd: 0.4,
+            target_failure_rate: 0.15,
+            alpha_up: 0.60,
+            alpha_down: 0.45,
+            kp: 0.80,
+            ki: 0.25,
+            kd: 0.30,
             thrash_threshold: 0.35,
         }
     }
@@ -295,6 +299,7 @@ pub struct MorphogenConfig {
     pub atp_decay: f32,
     pub atp_diffusion: f32,
     pub mitosis_mass_threshold: f32,
+    pub mass_ceiling_loc: usize,
 }
 
 impl Default for MorphogenConfig {
@@ -310,6 +315,7 @@ impl Default for MorphogenConfig {
             atp_decay: 0.20,
             atp_diffusion: 0.15,
             mitosis_mass_threshold: 0.85,
+            mass_ceiling_loc: 600,
         }
     }
 }
@@ -537,8 +543,10 @@ mod tests {
         assert_eq!(cfg.rings.ps.max_orbits, 10);
         assert_eq!(cfg.rings.sps.min_frozen_contract_orbits, 2);
         assert_eq!(cfg.rings.lhc.max_orbits, 5);
-        assert!((cfg.vsm.pid.target_failure_rate - 0.25).abs() < 1e-6);
+        assert!((cfg.vsm.pid.target_failure_rate - 0.15).abs() < 1e-6);
+        assert!((cfg.vsm.pid.alpha_up - 0.60).abs() < 1e-6);
         assert!((cfg.morphogens.mitosis_mass_threshold - 0.85).abs() < 1e-6);
+        assert_eq!(cfg.morphogens.mass_ceiling_loc, 600);
         assert!(!cfg.llm.allow_tier_downshift);
     }
 

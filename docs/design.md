@@ -65,18 +65,23 @@ Therefore `hadron-cerebro` maps Hadron scopes onto Cerebro as follows:
 Every RF Cavity LLM response is parsed into deterministic JSON (extracting fenced ```` ```json ```` blocks or strict JSON):
 ```json
 {
-  "summary": "Implement LRU doubly-linked index with TTL expiry check on get_mut",
+  "summary": "Split cache core into store and ttl child modules via Stage-1 cytokinesis",
   "applied_skill_id": null,
   "contract_amendment_requested": null,
+  "delete_files": [],
   "files": [
     {
       "path": "src/cache.rs",
-      "content": "// full replacement Rust module source..."
+      "content": "// lean facade re-exporting child submodules..."
+    },
+    {
+      "path": "src/cache/store.rs",
+      "content": "// single-depth child module (<child> != \"mod\")..."
     }
   ]
 }
 ```
-Any entry in `files` whose normalized relative `path` contains `..`, is absolute, or is not in `particle.owned_paths` is **hard-rejected before touching disk**.
+Any entry in `files` whose normalized relative `path` contains `..`, is absolute, or is not in `particle.owned_paths` is **hard-rejected before touching disk**. When Stage-1 Cytokinesis unlocks `src/<stem>` on a compiling `Matter` particle (`mass >= 0.85 && kinetic == 1.0`), only single-depth `src/<stem>/<child>.rs` files (`<child> != "mod"`) are permitted, and `delete_files` may reap child `src/<stem>/<child>.rs` paths (never the anchor `src/<stem>.rs`).
 
 ---
 
@@ -86,7 +91,7 @@ Protocol: newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`"2024-11-05"` &
 
 | Tool Name | Input Schema | Output / Behavior |
 |---|---|---|
-| `hadron_accelerate` | `{ "task": string, "workspace_path": string, "target_ring"?: "linac"\|"ps"\|"sps"\|"lhc", "apply_on_extract"?: bool, "wait"?: bool }` | Injects task into `Linac`. `wait: false` returns `{ "run_id", "status": "circulating" }`; `wait: true` streams `notifications/progress` per orbit and returns final report + branch/diff. |
+| `hadron_accelerate` | `{ "task": string, "workspace_path": string, "target_ring"?: "linac"\|"ps"\|"sps"\|"lhc", "apply_on_extract"?: bool, "mass_ceiling_loc"?: int, "wait"?: bool }` | Injects task into `Linac`. `wait: false` returns `{ "run_id", "status": "circulating" }`; `wait: true` streams `notifications/progress` per orbit and returns final report + branch/diff. |
 | `hadron_status` | `{ "run_id"?: string }` | Active bunches, rings, per-particle `EnergyVector`, `MorphogenState`, `S3` PID state, and Algedonic alerts. |
 | `hadron_inspect_particle` | `{ "particle_id": string }` | Orbit history, `StructuredDiagnostic`s, `S3*` AST audit metrics, and current owned file paths. |
 | `hadron_intervene` | `{ "run_id": string, "action": "abort"\|"amend_contract"\|"force_extract"\|"trigger_s4_pivot", "note"?: string }` | VSM System 5 supervisory hook. |

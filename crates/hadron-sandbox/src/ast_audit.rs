@@ -22,7 +22,32 @@ fn deterministic_hash<T: Hash>(value: &T) -> u64 {
     FIXED_HASH_STATE.hash_one(value)
 }
 
-/// Audits a collection of relative Rust files inside `worktree_dir`.
+/// Expands any unlocked Stage-1 Cytokinesis directory prefixes (`src/<stem>`) into single-depth `*.rs` files.
+pub fn expand_audited_rs_paths(worktree_dir: &Path, rel_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut expanded = Vec::new();
+    for rel in rel_paths {
+        if rel.extension().and_then(|e| e.to_str()) == Some("rs") {
+            expanded.push(rel.clone());
+        } else if rel.extension().is_none() {
+            let dir = worktree_dir.join(rel);
+            if dir.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&dir)
+            {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                        expanded.push(rel.join(entry.file_name()));
+                    }
+                }
+            }
+        }
+    }
+    expanded.sort();
+    expanded.dedup();
+    expanded
+}
+
+/// Audits a collection of relative Rust files (and unlocked cytokinesis subtrees) inside `worktree_dir`.
 pub fn audit_worktree_paths(
     worktree_dir: &Path,
     rel_paths: &[PathBuf],
@@ -34,13 +59,9 @@ pub fn audit_worktree_paths(
     let mut canonical_stream = String::new();
     let mut pub_api_stream = String::new();
 
-    let mut sorted_paths = rel_paths.to_vec();
-    sorted_paths.sort();
+    let sorted_paths = expand_audited_rs_paths(worktree_dir, rel_paths);
 
     for rel in &sorted_paths {
-        if rel.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
         let full = worktree_dir.join(rel);
         if !full.exists() {
             continue;
@@ -52,6 +73,7 @@ pub fn audit_worktree_paths(
         combined.stub_fn_count += single.file_report.stub_fn_count;
         combined.assertion_count += single.file_report.assertion_count;
         combined.loc += single.file_report.loc;
+        combined.file_locs.push(single.file_report.loc);
         combined.branch_nodes += single.file_report.branch_nodes;
         combined.betrayals.extend(single.file_report.betrayals);
 

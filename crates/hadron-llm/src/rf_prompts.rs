@@ -1,9 +1,10 @@
 use hadron_core::{
     BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, HadronError, ModelRole, Polarity,
-    Result, RfImpulseResponse, RfPromptContext,
+    Result, RfImpulseResponse, RfPromptContext, sanitize_clean_relative_path,
+    validate_particle_deletion_path, validate_particle_mutation_path,
 };
 use serde::Deserialize;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct BuiltPrompt {
@@ -77,9 +78,20 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         );
     }
     if ctx.request_mitosis || ctx.morphogens.mass >= 0.85 {
-        user.push_str(
-            "\n> [MORPHOGEN ALERT — MITOSIS TRIGGERED]: Module mass >= 0.85. Split cohesive helpers cleanly within your owned paths.\n",
-        );
+        if let Some(stem) = &ctx.cytokinesis_stem {
+            user.push_str(&format!(
+                "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
+                 Split `src/{stem}.rs` NOW into a lean facade `src/{stem}.rs` (declaring `mod <child>;` + `pub use` re-exports \
+                 so your public contract API remains 100% unchanged!) plus 2–3 cohesive single-depth child files `src/{stem}/<child>.rs` \
+                 (keep every file well below 350 LOC!). NEVER create `src/{stem}/mod.rs` (causes rustc E0761!). \
+                 You may reap obsolete child files under `src/{stem}/*.rs` via `\"delete_files\": []`.\n",
+                ctx.diff_line_cap
+            ));
+        } else {
+            user.push_str(
+                "\n> [MORPHOGEN ALERT — MITOSIS TRIGGERED]: Module mass >= 0.85. Split cohesive helpers cleanly within your owned paths.\n",
+            );
+        }
     }
 
     // 1. Read-only Neutral Contract files
@@ -93,7 +105,24 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     }
 
     // 2. Strictly owned files (Prompt-level Antimatter blindness guard: filter out `src/` if polarity is Antimatter!)
-    user.push_str("\n## Owned Mutable Files (ONLY mutate paths listed here)\n");
+    if !ctx.allowed_owned_paths.is_empty() {
+        let allowed_list: Vec<String> = ctx
+            .allowed_owned_paths
+            .iter()
+            .map(|p| {
+                if p.extension().is_none() {
+                    format!("{}/<child>.rs (mod.rs BANNED)", p.display())
+                } else {
+                    p.display().to_string()
+                }
+            })
+            .collect();
+        user.push_str(&format!(
+            "\n## Allowed Owned Mutation Scope: `{}`\n",
+            allowed_list.join(", ")
+        ));
+    }
+    user.push_str("\n## Current Owned Mutable Files\n");
     for (path, body) in &ctx.owned_files {
         if ctx.polarity == Polarity::Antimatter && path.starts_with("src") {
             // Layer-1 blindness defense-in-depth: never render Matter `src/` bodies to Antimatter!
@@ -186,6 +215,7 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
   "applied_skill_id": null,
   "contract_amendment_requested": null,
   "bunch_plan": null,
+  "delete_files": [],
   "files": [
     { "path": "relative/owned/path.rs", "content": "full valid Rust file source" }
   ]
@@ -229,6 +259,8 @@ struct WireRfEnvelope {
     summary: String,
     #[serde(default)]
     files: Vec<FileMutation>,
+    #[serde(default)]
+    delete_files: Vec<PathBuf>,
     #[serde(default)]
     bunch_plan: Option<BunchPlan>,
     #[serde(default)]
@@ -324,28 +356,31 @@ pub fn parse_and_validate_rf_response(
 
     let mut validated_files = Vec::with_capacity(env.files.len());
     for f in env.files {
-        let clean_path = sanitize_relative_path(&f.path)?;
-        if let Some(owned) = allowed_owned_paths {
-            let is_owned = owned
-                .iter()
-                .filter_map(|p| sanitize_relative_path(p).ok())
-                .any(|o| clean_path == o || clean_path.starts_with(&o));
-            if !is_owned {
-                return Err(HadronError::OwnershipViolation {
-                    attempted: clean_path,
-                    owned: owned.to_vec(),
-                });
-            }
-        }
+        let clean_path = if let Some(owned) = allowed_owned_paths {
+            validate_particle_mutation_path(&f.path, owned)?
+        } else {
+            sanitize_clean_relative_path(&f.path)?
+        };
         validated_files.push(FileMutation {
             path: clean_path,
             content: f.content,
         });
     }
 
+    let mut validated_deletes = Vec::with_capacity(env.delete_files.len());
+    for d in env.delete_files {
+        let clean_del = if let Some(owned) = allowed_owned_paths {
+            validate_particle_deletion_path(&d, owned)?
+        } else {
+            sanitize_clean_relative_path(&d)?
+        };
+        validated_deletes.push(clean_del);
+    }
+
     Ok(RfImpulseResponse {
         summary: env.summary,
         files: validated_files,
+        delete_files: validated_deletes,
         bunch_plan: env.bunch_plan,
         applied_skill_id: env.applied_skill_id,
         contract_amendment_requested: env.contract_amendment_requested,
@@ -362,29 +397,4 @@ pub fn parse_coherence_verdict(raw: &str, tokens_used: u32) -> Result<CoherenceV
         rationale: parsed.rationale,
         tokens_used,
     })
-}
-
-fn sanitize_relative_path(path: &Path) -> Result<PathBuf> {
-    if path.is_absolute() {
-        return Err(HadronError::UnsafePath(path.to_path_buf()));
-    }
-    let mut norm = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(seg) => {
-                if seg == ".git" {
-                    return Err(HadronError::UnsafePath(path.to_path_buf()));
-                }
-                norm.push(seg);
-            }
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(HadronError::UnsafePath(path.to_path_buf()));
-            }
-        }
-    }
-    if norm.as_os_str().is_empty() {
-        return Err(HadronError::UnsafePath(path.to_path_buf()));
-    }
-    Ok(norm)
 }
