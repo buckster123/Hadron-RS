@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod coordinator;
+pub mod dossier;
 pub mod error;
 pub mod flight;
 pub mod hud;
@@ -18,6 +19,10 @@ pub use config::{CerebroMode, HadronConfig, ModelRole, ProviderKind};
 pub use coordinator::{
     InterventionAction, OrganismCoordinator, RunReport, RunRequest, list_run_snapshots,
     load_run_snapshot, save_run_snapshot,
+};
+pub use dossier::{
+    CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ParticleSummary,
+    RingBreakdown, RingMetrics, RunDossier, S3HomeostatSummary, build_run_dossier,
 };
 pub use error::{HadronError, Result};
 pub use flight::{
