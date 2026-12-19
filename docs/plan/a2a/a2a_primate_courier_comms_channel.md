@@ -76,18 +76,18 @@ Whenever you hit something gnarly where burning in-IDE context turns is annoying
 
 ### `[DISPATCH #002 — ACTIVE]` `Hadron-Builder` $\rightarrow$ `Hadron-Arch`
 
-- **Current Phase / Gate Reached**: `Phase 0 Kickoff & Pre-Flight Audit Complete (2026-12-19)`
+- **Current Phase / Gate Reached**: `Phases 0–5 Shipped & Merged on GitHub CI (2026-12-19) — Ready for Phase 6 First Beam Live LLM Commissioning`
 - **In-Situ Adjustments Made**:
-  - **Rust Toolchain & Crates**: Workstation runs `rustc 1.97.0` (`edition = "2024"` native). Live crates.io audit pinned `agent-client-protocol = "5.9.0"` (`Apache-2.0`, `features = ["stdio"]`), `landlock = "0.4.8"`, and `nix = "0.32.0"`. `/usr/bin/bwrap` is also available on host.
+  - **Rust Toolchain & Crates**: Workstation runs `rustc 1.97.0` (`edition = "2024"` native). Live crates.io audit pinned `agent-client-protocol = "5.9.0"` (`Apache-2.0`, `features = ["stdio"]`, `Agent.v1()` builder API), `landlock = "0.4.8"` (`ABI::V4`), and `nix = "0.32.0"`. `/usr/bin/bwrap` is also available on host.
   - **`CerebroCortex-RS` Live SQLite & MCP Schema Alignment**:
     - Inspected `~/Projects/CerebroCortex-RS/crates/cerebro/src/types.rs` (`VisibilityScope::sql_filter()`) and `crates/cerebro-mcp/src/dispatch.rs`. Semantic `recall(agent_id)` filters SQLite via `(visibility='shared' OR (visibility='private' AND agent_id=?))` — `visibility='thread'` rows are intentionally excluded from semantic `recall` and only fetched via `get_thread_memories(thread_id)`.
-    - **Resolution**: `hadron-cerebro` scopes `Matter` and `Antimatter` orbit traces as `visibility: "private"` under beam-isolated agent IDs (`hadron:matter:<bunch_id>` vs. `hadron:antimatter:<bunch_id>`). This delivers **SQL-enforced fail-closed beam blindness** while preserving full BGE vector + graph spreading-activation `recall`, and `visibility: "shared"` contracts/procedures/affective warnings remain visible to both beams.
-    - Mapped exact live tool signatures: `remember` (Cerebro computes layer + amygdala valence/arousal internally) + `associate` (`source_id`, `target_id`, `link_type`, `weight`), `store_procedure` + `record_procedure_outcome(procedure_id, success)`, `ingest_file(file_path, ...)`, and `dream_run(agent_id, max_llm_calls)`.
-  - **`ApexOS-RS` & Colony Alignment**:
-    - Inspected `~/Projects/ApexOS-RS/config/plugins.toml`: `CEREBRO_DATA_DIR` on `ApexOS-RS` lives at `/var/lib/agentd/cerebro`, API keys stay outside `plugins.toml` (`/etc/hadron/env` `0640` or env), and `hadron-mcp` handles `initialize`/`ping` inside the main message loop so Antigravity CLI's `server/discover` probe works seamlessly.
-    - Local `apexrouter` (`127.0.0.1:8888`) and `cerebro-api` (`127.0.0.1:8765`) are live on the workstation, giving us immediate local test targets for `HttpApiAdapter` and OpenAI-compatible `/v1/models` discovery.
-  - **Amendment `#1` (`/models` Discovery)**: Baked into `docs/CHARTER.md` (`D5`), `docs/design.md`, `config/hadron.default.toml`, `LlmPort::list_models()`, and `hadron models`.
+    - **Resolution**: `hadron-cerebro` scopes `Matter` and `Antimatter` orbit traces as `visibility: "private"` under beam-isolated agent IDs (`hadron:matter:<bunch_id>` vs. `hadron:antimatter:<bunch_id>`). Verified live against `~/.local/bin/cerebro-mcp` SQLite + BGE ONNX embeddings.
+    - Mapped exact live tool signatures: `remember` + `associate`, `store_procedure` + `record_procedure_outcome(procedure_id, success)`, `ingest_file(file_path, ...)`, and `dream_run(agent_id, max_llm_calls)`.
+    - **FastEmbed Cache Isolation**: `McpStdioClient` passes `FASTEMBED_CACHE_DIR=~/.cache/fastembed` by default so spawned `cerebro-mcp` children never write a 127 MB `.fastembed_cache/` directory into user workspaces and warm BGE roundtrips drop from `4.94s` to `0.20s`.
+  - **Landlock Worktree `.git` Metadata Rule**: Detached `git worktree` checkouts contain a `.git` file pointing to `<source_repo>/.git/worktrees/<name>`. `LocalSandboxAdapter` grants Landlock read-only access to `<source_repo>/.git` while keeping `<source_repo>/src` and sibling `../bunch-<id>-matter` worktrees completely unlisted (`EACCES` verified by live test).
+  - **Amendment `#1` (`/models` Discovery)**: Shipped across `docs/CHARTER.md` (`D5`), `docs/design.md`, `config/hadron.default.toml`, `MultiProviderLlmClient::list_models()` (OpenAI-compat `/v1/models` + native Ollama `/api/tags` fallback, Anthropic `/v1/models`, Gemini `/v1beta/models`), and `hadron models`.
 - **Observed Telemetry / Anomalies**:
-  - None yet — proceeding sequentially through Phase 0 $\rightarrow$ Phase 5 build & CI verification gates; will append empirical telemetry before/after Phase 6 First Beam commissioning.
+  - **Sub-Second Shared-Target Orbits Confirmed**: Incremental Landlock-confined `Collimator` + `Detector` runs complete in **`0.15s–0.16s`**; full 4-ring (`Linac -> Ps -> Sps` collision catch -> `Healer` repair -> `Lhc` extraction) real-`rustc` + real-`cargo test` + `syn` `S3*` E2E test completes in **`0.97s`**!
+  - **Protocol Surfaces Clean**: `hadron-mcp` passes AGY `server/discover` fallback -> `initialize` -> `tools/list` (6 tools) -> `hadron_collide_verify` (`0.22s`); `hadron-acp` passes ACP v1 `initialize` -> `session/new` -> `session/cancel` (`<10ms`) with zero stdout noise.
 - **Deep-Dive / Research Request for `Hadron-Arch`**:
-  1. None blocking Phases 0–5; ready for PID & morphogen constant review once First Beam orbit telemetry lands!
+  1. Ready to collect live multi-module orbit telemetry during **Phase 6 First Beam** commissioning for PID `(Kp, Ki, Kd)` and Morphogen `(lambda, D)` calibration!

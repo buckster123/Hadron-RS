@@ -807,6 +807,7 @@ dependencies = [
  "hadron-sandbox",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -835,6 +836,7 @@ name = "hadron-cli"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "clap",
  "hadron-cerebro",
  "hadron-core",
@@ -843,6 +845,7 @@ dependencies = [
  "indicatif",
  "owo-colors",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -896,6 +899,7 @@ dependencies = [
  "hadron-sandbox",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
