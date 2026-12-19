@@ -1,5 +1,134 @@
-use anyhow::Result;
-use hadron_core::HadronConfig;
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use hadron_cerebro::{
+    build_memory_adapter, discover_cerebro_binary, install_cerebro_from_git,
+    verify_cerebro_roundtrip,
+};
+use hadron_core::config::default_user_config_path;
+use hadron_core::{
+    BroadcastEventBus, EventSink, HadronConfig, HadronEvent, LandlockStatus, LlmPort, MemoryScope,
+    OrganismCoordinator, ProviderKind, RecallQuery, RingKind, RunRequest, SandboxPort,
+    list_run_snapshots, load_run_snapshot, save_run_snapshot,
+};
+use hadron_llm::MultiProviderLlmClient;
+use hadron_sandbox::LocalSandboxAdapter;
+use owo_colors::OwoColorize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::process::Command;
+use uuid::Uuid;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hadron",
+    version,
+    about = "Hadron-RS — Autonomous Cybernetic Particle Accelerator (Linac -> PS -> SPS -> LHC)"
+)]
+struct Cli {
+    /// Optional explicit path to `hadron.toml`
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliRing {
+    Linac,
+    Ps,
+    Sps,
+    Lhc,
+}
+
+impl From<CliRing> for RingKind {
+    fn from(v: CliRing) -> Self {
+        match v {
+            CliRing::Linac => RingKind::Linac,
+            CliRing::Ps => RingKind::Ps,
+            CliRing::Sps => RingKind::Sps,
+            CliRing::Lhc => RingKind::Lhc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliProvider {
+    OpenaiCompat,
+    Anthropic,
+    Gemini,
+}
+
+impl From<CliProvider> for ProviderKind {
+    fn from(v: CliProvider) -> Self {
+        match v {
+            CliProvider::OpenaiCompat => ProviderKind::OpenAiCompat,
+            CliProvider::Anthropic => ProviderKind::Anthropic,
+            CliProvider::Gemini => ProviderKind::Gemini,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Discover or install `cerebro-mcp`, initialize user config, and verify live roundtrip
+    Setup {
+        #[arg(long)]
+        install_cerebro: bool,
+    },
+    /// Verify rustc, clippy, git worktrees, Landlock ABI, Cerebro companion, and LLM settings
+    Doctor,
+    /// Query live `/models` endpoints dynamically and show configured role bindings
+    Models {
+        #[arg(long, value_enum)]
+        provider: Option<CliProvider>,
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+    /// Accelerate a coding task through Linac -> PS -> SPS -> LHC
+    Run {
+        task: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, value_enum, default_value = "lhc")]
+        target_ring: CliRing,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        max_budget_usd: Option<f32>,
+    },
+    /// Resume a previously persisted run toward its target ring
+    Resume { run_id: Uuid },
+    /// Show ring occupancy, EnergyVector bars, Morphogen heat, and VSM S3 PID state
+    Status {
+        #[arg(long)]
+        run: Option<Uuid>,
+    },
+    /// List Neutral, Matter, and Antimatter particles for a run
+    Particles {
+        #[arg(long)]
+        run: Option<Uuid>,
+    },
+    /// Inspect AST hash history, active diagnostics, and orbit snapshots of a particle
+    Inspect { particle_id: Uuid },
+    /// Trigger System 5 manual Algedonic halt on a run snapshot
+    Abort {
+        run_id: Uuid,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Query Hadron memories from CerebroCortex-RS
+    Recall {
+        query: String,
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+    },
+    /// Trigger CerebroCortex-RS dream consolidation cycle
+    Dream {
+        #[arg(long)]
+        agent_id: Option<String>,
+    },
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -11,11 +140,501 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    let cfg = HadronConfig::load(None)?;
+    let cli = Cli::parse();
+    let mut cfg = HadronConfig::load(cli.config.as_deref())?;
+
+    match cli.command {
+        Commands::Setup { install_cerebro } => cmd_setup(&cfg, install_cerebro).await,
+        Commands::Doctor => cmd_doctor(&cfg).await,
+        Commands::Models { provider, base_url } => {
+            if let Some(p) = provider {
+                cfg.llm.provider = p.into();
+            }
+            if let Some(u) = base_url {
+                cfg.llm.base_url = u;
+            }
+            cmd_models(&cfg).await
+        }
+        Commands::Run {
+            task,
+            repo,
+            target_ring,
+            apply,
+            max_budget_usd,
+        } => {
+            if let Some(b) = max_budget_usd {
+                cfg.max_budget_usd = b;
+            }
+            cmd_run(cfg, task, repo, target_ring.into(), apply).await
+        }
+        Commands::Resume { run_id } => {
+            let snap = load_run_snapshot(&cfg.data_dir, run_id)?;
+            println!(
+                "{} Resuming run {} (`{}`)",
+                "⚛".cyan().bold(),
+                run_id,
+                snap.task
+            );
+            cmd_run(cfg, snap.task, snap.workspace_path, snap.target_ring, false).await
+        }
+        Commands::Status { run } => cmd_status(&cfg, run),
+        Commands::Particles { run } => cmd_particles(&cfg, run),
+        Commands::Inspect { particle_id } => cmd_inspect(&cfg, particle_id),
+        Commands::Abort { run_id, note } => cmd_abort(&cfg, run_id, note),
+        Commands::Recall { query, limit } => cmd_recall(&cfg, &query, limit).await,
+        Commands::Dream { agent_id } => cmd_dream(&cfg, agent_id.as_deref()).await,
+    }
+}
+
+async fn cmd_setup(cfg: &HadronConfig, install_cerebro: bool) -> Result<()> {
+    println!("{}", "⚛ Hadron-RS Companion Setup".cyan().bold());
+    let bin = match discover_cerebro_binary(cfg.cerebro.binary_path.as_deref()) {
+        Some(found) => {
+            println!("  {} cerebro-mcp found at {}", "✓".green(), found.display());
+            found
+        }
+        None if install_cerebro => {
+            println!("  {} Installing cerebro-mcp from GitHub...", "→".yellow());
+            let installed = install_cerebro_from_git().await?;
+            println!(
+                "  {} Installed cerebro-mcp at {}",
+                "✓".green(),
+                installed.display()
+            );
+            installed
+        }
+        None => {
+            bail!(
+                "cerebro-mcp not found on PATH. Re-run `hadron setup --install-cerebro` or set HADRON_CEREBRO_BIN."
+            );
+        }
+    };
+
+    let cerebro_dir = cfg.effective_cerebro_data_dir();
+    std::fs::create_dir_all(&cerebro_dir)?;
+    let tools = verify_cerebro_roundtrip(&bin, &cerebro_dir).await?;
     println!(
-        "hadron v{} (data_dir: {})",
-        env!("CARGO_PKG_VERSION"),
-        cfg.data_dir.display()
+        "  {} Verified live cerebro-mcp roundtrip ({} tools advertised, data_dir: {})",
+        "✓".green(),
+        tools.len(),
+        cerebro_dir.display()
+    );
+
+    let user_cfg_path = default_user_config_path();
+    if !user_cfg_path.exists() {
+        if let Some(parent) = user_cfg_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(
+            &user_cfg_path,
+            include_str!("../../../config/hadron.default.toml"),
+        )?;
+        println!(
+            "  {} Wrote default config to {}",
+            "✓".green(),
+            user_cfg_path.display()
+        );
+    } else {
+        println!(
+            "  {} Existing config preserved at {}",
+            "•".blue(),
+            user_cfg_path.display()
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
+    println!(
+        "{} (v{})",
+        "⚛ Hadron-RS System Doctor".cyan().bold(),
+        env!("CARGO_PKG_VERSION")
+    );
+
+    for (label, prog, args) in [
+        ("rustc", "rustc", &["--version"][..]),
+        ("clippy", "cargo", &["clippy", "--version"][..]),
+        ("git", "git", &["--version"][..]),
+    ] {
+        match Command::new(prog).args(args).output().await {
+            Ok(out) if out.status.success() => {
+                let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                println!("  {} {:<14} {}", "✓".green(), label, ver);
+            }
+            _ => println!("  {} {:<14} MISSING", "✗".red(), label),
+        }
+    }
+
+    let sandbox = LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    );
+    match sandbox.landlock_status() {
+        LandlockStatus::Enforced { abi_version } => println!(
+            "  {} {:<14} Enforced (Linux Landlock ABI v{})",
+            "✓".green(),
+            "sandbox",
+            abi_version
+        ),
+        LandlockStatus::DisabledByConfig => {
+            println!("  {} {:<14} Disabled by config", "!".yellow(), "sandbox")
+        }
+        LandlockStatus::Unsupported { reason } => println!(
+            "  {} {:<14} Fallback env_clear mode ({})",
+            "!".yellow(),
+            "sandbox",
+            reason
+        ),
+    }
+
+    match discover_cerebro_binary(cfg.cerebro.binary_path.as_deref()) {
+        Some(bin) => {
+            let cerebro_dir = cfg.effective_cerebro_data_dir();
+            match verify_cerebro_roundtrip(&bin, &cerebro_dir).await {
+                Ok(tools) => println!(
+                    "  {} {:<14} {} ({} MCP tools live)",
+                    "✓".green(),
+                    "cerebro-mcp",
+                    bin.display(),
+                    tools.len()
+                ),
+                Err(e) => println!(
+                    "  {} {:<14} {} (handshake error: {})",
+                    "!".yellow(),
+                    "cerebro-mcp",
+                    bin.display(),
+                    e
+                ),
+            }
+        }
+        None => println!(
+            "  {} {:<14} not found (run `hadron setup --install-cerebro`)",
+            "!".yellow(),
+            "cerebro-mcp"
+        ),
+    }
+
+    // Secrets hygiene: NEVER print API key values — report presence & byte length only!
+    let key_status = match std::env::var(&cfg.llm.api_key_env) {
+        Ok(val) if !val.trim().is_empty() => format!("SET ({} chars)", val.trim().len()),
+        _ => "UNSET (loopback/local endpoints still usable)".to_string(),
+    };
+    println!(
+        "  {} {:<14} provider={} base_url={} model={} {}=[{}]",
+        "•".cyan(),
+        "rf-cavity",
+        cfg.llm.provider.as_str(),
+        cfg.llm.base_url,
+        cfg.llm.default_model,
+        cfg.llm.api_key_env,
+        key_status
     );
     Ok(())
+}
+
+async fn cmd_models(cfg: &HadronConfig) -> Result<()> {
+    println!(
+        "{} ({} @ {})",
+        "⚛ Live /models Discovery".cyan().bold(),
+        cfg.llm.provider.as_str(),
+        cfg.llm.base_url
+    );
+    println!(
+        "  Role bindings: default=`{}` fast_override=`{:?}` deep_override=`{:?}` allow_tier_downshift={}",
+        cfg.llm.default_model,
+        cfg.llm.fast_override,
+        cfg.llm.deep_override,
+        cfg.llm.allow_tier_downshift
+    );
+
+    let client = MultiProviderLlmClient::new(cfg.llm.clone())?;
+    let models = client.list_models().await?;
+    println!("  Discovered {} models:", models.len());
+    for m in models.iter().take(50) {
+        let active_marker = if m.id == cfg.llm.default_model {
+            " [ACTIVE DEFAULT]".green().bold().to_string()
+        } else {
+            String::new()
+        };
+        let label = m
+            .display_name
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        println!("    - {}{}{}", m.id, label, active_marker);
+    }
+    Ok(())
+}
+
+async fn cmd_run(
+    cfg: HadronConfig,
+    task: String,
+    repo: PathBuf,
+    target_ring: RingKind,
+    apply: bool,
+) -> Result<()> {
+    let workspace_path = std::fs::canonicalize(&repo)
+        .with_context(|| format!("failed resolving repo path '{}'", repo.display()))?;
+
+    let memory = build_memory_adapter(&cfg)?;
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(MultiProviderLlmClient::new(cfg.llm.clone())?);
+    let bus = Arc::new(BroadcastEventBus::default());
+    let mut rx = bus.subscribe();
+
+    let telemetry_handle = tokio::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            match ev {
+                HadronEvent::RunStarted {
+                    run_id,
+                    target_ring,
+                    ..
+                } => {
+                    println!(
+                        "{} Run {} injected -> target ring `{}`",
+                        "⚛".cyan().bold(),
+                        run_id,
+                        target_ring.as_str()
+                    );
+                }
+                HadronEvent::RingTransition { from, to, .. } => {
+                    println!(
+                        "  {} Ring transition: {} -> {}",
+                        "⇒".green().bold(),
+                        from.as_str().to_uppercase(),
+                        to.as_str().to_uppercase()
+                    );
+                }
+                HadronEvent::OrbitCompleted {
+                    module_name,
+                    polarity,
+                    ring,
+                    orbit,
+                    energy,
+                    composite,
+                    morphogens,
+                    ..
+                } => {
+                    println!(
+                        "  [{} · {} · orbit {}] `{}` E_comp={:.2} (K={:.2} F={:.2} L={:.2} C={:.2}) morph(churn={:.2} inflam={:.2} mass={:.2})",
+                        ring.as_str(),
+                        polarity.as_str(),
+                        orbit,
+                        module_name,
+                        composite,
+                        energy.kinetic,
+                        energy.focus,
+                        energy.luminosity,
+                        energy.coherence,
+                        morphogens.churn,
+                        morphogens.inflammation,
+                        morphogens.mass
+                    );
+                }
+                HadronEvent::ParticleQuarantined {
+                    particle_id,
+                    fingerprint,
+                    ..
+                } => {
+                    println!(
+                        "  {} Quarantine engaged on {}: `{}`",
+                        "⚕".yellow().bold(),
+                        particle_id,
+                        fingerprint
+                    );
+                }
+                HadronEvent::ParticleFission {
+                    parent_id, mass, ..
+                } => {
+                    println!(
+                        "  {} Mitosis requested on {} (mass={:.2})",
+                        "✂".magenta().bold(),
+                        parent_id,
+                        mass
+                    );
+                }
+                HadronEvent::AlgedonicAlert {
+                    severity, message, ..
+                } => {
+                    println!(
+                        "  {} [ALGEDONIC {}] {}",
+                        "!".red().bold(),
+                        severity,
+                        message
+                    );
+                }
+                HadronEvent::RunCompleted {
+                    extracted,
+                    total_orbits,
+                    total_tokens,
+                    ..
+                } => {
+                    println!(
+                        "{} Run finished (extracted={}, orbits={}, tokens={})",
+                        "⚛".cyan().bold(),
+                        extracted,
+                        total_orbits,
+                        total_tokens
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm, bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            task,
+            workspace_path,
+            target_ring,
+            apply_on_extract: apply,
+        })
+        .await?;
+
+    let _ = telemetry_handle.await;
+
+    if let Some(diff) = &report.extracted_diff
+        && !diff.trim().is_empty()
+    {
+        println!("\n{}\n{}", "--- Extracted Diff ---".green().bold(), diff);
+    }
+    Ok(())
+}
+
+fn cmd_status(cfg: &HadronConfig, run_id: Option<Uuid>) -> Result<()> {
+    let snap = resolve_snapshot(cfg, run_id)?;
+    println!(
+        "{} Run {} [{}]",
+        "⚛ Hadron Status".cyan().bold(),
+        snap.run_id,
+        snap.status
+    );
+    println!("  Task:       {}", snap.task);
+    println!("  Workspace:  {}", snap.workspace_path.display());
+    println!(
+        "  VSM S3 PID: u={:.3} permits={} diff_cap={} lines tokens={}",
+        snap.pid_output, snap.active_permits, snap.current_diff_cap, snap.total_tokens_used
+    );
+    for b in &snap.bunches {
+        println!(
+            "  Bunch {} @ ring `{}` (frozen_contract_orbits={}, matter={}, antimatter={})",
+            b.id,
+            b.current_ring.as_str(),
+            b.contract_frozen_orbits,
+            b.matter_particles.len(),
+            b.antimatter_particles.len()
+        );
+    }
+    Ok(())
+}
+
+fn cmd_particles(cfg: &HadronConfig, run_id: Option<Uuid>) -> Result<()> {
+    let snap = resolve_snapshot(cfg, run_id)?;
+    let ring = snap
+        .bunches
+        .first()
+        .map(|b| b.current_ring)
+        .unwrap_or(snap.target_ring);
+    println!(
+        "{:<38} {:<12} {:<18} {:<7} {:<8}",
+        "PARTICLE_ID", "POLARITY", "MODULE", "ORBITS", "E_COMP"
+    );
+    for p in &snap.particles {
+        println!(
+            "{:<38} {:<12} {:<18} {:<7} {:.3}",
+            p.id,
+            p.polarity.as_str(),
+            p.module_name,
+            p.orbit_count,
+            p.energy.composite(ring)
+        );
+    }
+    Ok(())
+}
+
+fn cmd_inspect(cfg: &HadronConfig, particle_id: Uuid) -> Result<()> {
+    let snapshots = list_run_snapshots(&cfg.data_dir)?;
+    for snap in snapshots {
+        if let Some(p) = snap.particles.into_iter().find(|p| p.id == particle_id) {
+            println!("{}", serde_json::to_string_pretty(&p)?);
+            return Ok(());
+        }
+    }
+    bail!(
+        "particle '{}' not found in {}",
+        particle_id,
+        cfg.data_dir.display()
+    )
+}
+
+fn cmd_abort(cfg: &HadronConfig, run_id: Uuid, note: Option<String>) -> Result<()> {
+    let mut snap = load_run_snapshot(&cfg.data_dir, run_id)?;
+    snap.status = "aborted".to_string();
+    snap.algedonic_alerts
+        .push(note.unwrap_or_else(|| "Manual CLI System 5 abort".to_string()));
+    save_run_snapshot(&cfg.data_dir, &snap)?;
+    println!("{} Marked run {} as aborted", "✓".green(), run_id);
+    Ok(())
+}
+
+async fn cmd_recall(cfg: &HadronConfig, query: &str, limit: usize) -> Result<()> {
+    let adapter = build_memory_adapter(cfg)?;
+    let hits = adapter
+        .recall(RecallQuery {
+            query: query.to_string(),
+            scope: MemoryScope::Shared {
+                role_agent_id: "HADRON".to_string(),
+            },
+            shared_only: false,
+            memory_types: None,
+            tags_filter: Vec::new(),
+            limit,
+        })
+        .await?;
+    for h in hits {
+        let champ = if h.is_skill_champion {
+            " [CHAMPION]"
+        } else {
+            ""
+        };
+        println!(
+            "- [{} · score {:.3}{}] {}: {}",
+            h.memory_type.as_str(),
+            h.score,
+            champ,
+            h.id,
+            h.content
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_dream(cfg: &HadronConfig, agent_id: Option<&str>) -> Result<()> {
+    let adapter = build_memory_adapter(cfg)?;
+    let rep = adapter.trigger_dream(agent_id).await?;
+    println!("{} {}", "✓".green(), rep.summary);
+    Ok(())
+}
+
+fn resolve_snapshot(
+    cfg: &HadronConfig,
+    explicit: Option<Uuid>,
+) -> Result<hadron_core::RunStateSnapshot> {
+    if let Some(id) = explicit {
+        return Ok(load_run_snapshot(&cfg.data_dir, id)?);
+    }
+    let all = list_run_snapshots(&cfg.data_dir)?;
+    all.into_iter().next().ok_or_else(|| {
+        anyhow::anyhow!(
+            "no runs recorded yet in {}",
+            cfg.data_dir.join("runs").display()
+        )
+    })
 }

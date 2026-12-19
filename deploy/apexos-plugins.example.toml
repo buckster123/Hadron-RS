@@ -1,0 +1,18 @@
+# /etc/agentd/plugins.toml — Zero-Code Drop-In Snippet for ApexOS-RS
+#
+# Hadron-RS runs as an out-of-process stdio MCP server (`hadron-mcp`) sharing
+# ApexOS-RS's live `CEREBRO_DATA_DIR` SQLite brain via PRAGMA data_version cache sync.
+# Keep LLM API keys OUT of this file (load via `/etc/hadron/env` 0640 or agentd secret store).
+
+[[plugin]]
+id      = "hadron"
+cmd     = "/usr/local/bin/hadron-mcp"
+args    = []
+restart = "always"
+
+[plugin.env]
+CEREBRO_DATA_DIR    = "/var/lib/agentd/cerebro"
+FASTEMBED_CACHE_DIR = "/var/lib/agentd/cerebro/models"
+HADRON_CEREBRO_BIN  = "/usr/local/bin/cerebro-mcp"
+HADRON_DATA_DIR     = "/var/lib/agentd/hadron"
+RUST_LOG            = "warn"
