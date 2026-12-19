@@ -31,7 +31,7 @@ crates/
   hadron-mcp/       # `hadron-mcp` JSON-RPC 2.0 MCP-over-stdio server (ApexOS-RS drop-in)
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
 config/hadron.default.toml
-docs/CHARTER.md     # Binding decisions D1-D10, scope fence, phase gates
+docs/CHARTER.md     # Binding decisions D1-D14, scope fence, phase gates
 docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle)
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching a subsystem
 BACKLOG.md          # Slice ledger S0-S6 + post-v0.2 parking
@@ -41,7 +41,7 @@ BACKLOG.md          # Slice ledger S0-S6 + post-v0.2 parking
 
 ## 2. Locked Decisions
 
-Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D10` holds full rationale):
+Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D14` holds full rationale):
 
 - **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.88+`), single 8-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
 - **Deterministic Physics, Bounded RF Impulses (`D2`):** `S2`, `S3`, `S3*`, `P3`/`P7` Collimator, `P6` Beam Dump, and `petgraph` morphogens use **zero LLM calls**. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
@@ -101,7 +101,7 @@ All builder Cerebro calls in this repo use **`agent_id="HADRON"`**:
 
 | File | Load when working on |
 |---|---|
-| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D10`, scope fence, phase gates** |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D14`, scope fence, phase gates** |
 | [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
 | [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S6` and post-v0.2 parking |
