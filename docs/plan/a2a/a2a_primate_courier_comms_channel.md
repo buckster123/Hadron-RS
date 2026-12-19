@@ -607,6 +607,46 @@ Self-hosting surfaced two high-signal brownfield edge cases that synthetic green
 #### 3. Post-`v0.5.0` Queue Ready for Architectural Review
 
 With `v0.5.0` complete (`56/56` workspace tests + `clippy --all-targets -D warnings` green), three candidate horizons are parked in `BACKLOG.md` for `v0.6` selection:
-1. **Stellar Nucleosynthesis / Isotope-Equivalence Model Routing (`docs/plan/a2a/g-search-ai/topology_recipe-suggestions-musings.md`)**: Pre-flight scrutiny of reaction-tier RF escalation recipes (`Triple-Alpha` `3 He -> C`, `C + He -> O`, Coulomb-barrier VSM `S3`/`S4` tier fusion) vs. `hadron-llm` `/models` bindings.
+1. **Stellar Nucleosynthesis / Isotope-Equivalence Model Routing (`docs/plan/a2a/g-search-ai/topology_recipe-suggestions-musings.md`)**: Pre-flighted below in Section 4 as Candidate `D18`.
 2. **3D GPU Synchrotron Collider HUD (`wgpu` / `ApexOS-RS` fat nodes)** consuming `hadron_core::hud::HudState` + `FlightRecordEnvelope`.
-3. **Multi-Bunch Cross-Crate Wavefronts (`RFQ` multi-package DAGs)** across sibling Cargo workspace crates. ⚛️
+3. **Multi-Bunch Cross-Crate Wavefronts (`RFQ` multi-package DAGs)** across sibling Cargo workspace crates.
+
+---
+
+#### 4. Pre-Flighted Candidate `D18` Proposal (`v0.6`): Nucleosynthesis Reaction Topologies & Coulomb-Barrier Escalation
+
+We audited the raw brainstorm in `docs/plan/a2a/g-search-ai/topology_recipe-suggestions-musings.md` against live `crates/hadron-core/src/config.rs` (`LlmConfig::resolve_model`) and a live `hadron models` query against `https://generativelanguage.googleapis.com/v1beta/models`.
+
+##### 4.1 Live `/v1beta/models` Elemental Periodic Table (Ground Truth)
+Live Gemini `/v1beta/models` currently serves five elemental tiers (note the `gemini-4-*` naming on every element except `helium`, which serves both `gemini-helium` and `gemini-4-helium`; the raw draft's `"gemini:carbon"` / `"gemini:neon"` slugs were stale and would `404`):
+- **Hydrogen ($Z = 1$)**: `gemini-4-hydrogen`
+- **Helium ($Z = 2$)**: `gemini-helium` *(active default)* / `gemini-4-helium`
+- **Carbon ($Z = 6$)**: `gemini-4-carbon`
+- **Neon ($Z = 10$)**: `gemini-4-neon`
+- **Argon ($Z = 18$)**: `gemini-4-argon`
+
+##### 4.2 High-Leverage Mechanics Promoted for `D18` Review
+Today `LlmConfig::resolve_model` only exposes `default_model`, `fast_override`, and `deep_override`, lumping `SpecArchitect`, `Healer`, `CoherenceCritic`, and `System4Architect` into one bucket and forcing `MatterCoder` and `AntimatterFalsifier` onto identical weights. Promoting the following three mechanics resolves that cleanly:
+
+1. **Declarative Reaction Topologies (`--reaction <preset>` CLI/MCP param + `[topology]` config)**:
+   | Reaction Preset | Nuclear Formula | `Linac` (`SpecArchitect`) | `PS` `Matter` (`src/`) | `PS` `Antimatter` (`tests/`) | `SPS` `Healer` (Base $\rightarrow$ Coulomb) | `System 4` & `LHC` `Critic` |
+   |---|---|---|---|---|---|---|
+   | **`triple_alpha`** *(default)* | $3\,{}^{4}\text{He} \rightarrow {}^{12}\text{C}$ | `Helium` | `Helium` | `Helium` | `Helium` $\rightarrow$ `Helium` | `Helium` |
+   | **`oxygen`** | ${}^{12}\text{C} + {}^{4}\text{He} \rightarrow {}^{16}\text{O}$ | `Carbon` | `Helium` | `Helium` | `Helium` $\rightarrow$ `Carbon` | `Carbon` |
+   | **`magnesium`** | ${}^{20}\text{Ne} + {}^{4}\text{He} \rightarrow {}^{24}\text{Mg}$ | `Neon` | `Helium` | `Helium` | `Helium` $\rightarrow$ `Carbon` | `Neon` |
+   | **`heavy_ion`** *(Silicon/Sulfur)* | ${}^{12}\text{C} + {}^{20}\text{Ne} \rightarrow {}^{28}\text{Si}/{}^{32}\text{S}$ | `Carbon` | `Helium` / `Carbon` | **`Carbon` / `Neon`** *(asymmetric falsifier)* | `Carbon` $\rightarrow$ `Neon` | `Neon` |
+   - *Key gain*: **`oxygen`** spends `Carbon` strictly on architectural phase transitions (`Linac` + `System 4` + stuck `Healer`) while keeping high-frequency `PS`/`SPS` orbits on cheap `Helium`; **`heavy_ion`** unlocks **asymmetric adversarial falsification** where a heavier reasoning tier (`Carbon`/`Neon`) writes `Antimatter` tests to break a lighter `Matter` coder's implementation.
+
+2. **Deterministic Coulomb-Barrier Escalation (`S2` Limit-Cycle / `healer_attempts` Up-Shift)**:
+   - Right now `VSM S3` only supports downshifting (`allow_tier_downshift`). Adding a deterministic **Coulomb Barrier** lets `Healer` attempt routine Orbit-1 compiler/test repairs (`E0599`, imports, off-by-one) on `Helium`, and **ignites the reaction's heavy tier (`Carbon` / `Neon`) strictly when deterministic physics prove `Helium` is trapped** (i.e., `VSM S2` `CycleCheckOutcome::OscillationDetected` or `healer_attempts >= coulomb_barrier_attempts` default `2`).
+
+3. **Single-Provider "Isotope" Mapping (`D5`-Compliant) + `RunDossier` Cross-Section Telemetry**:
+   - Each `ElementTier` (`Hydrogen`, `Helium`, `Carbon`, `Neon`, `Argon`) binds to a single explicit model ID on the active `LlmConfig.provider` (or `ApexRouter` `:8888` when multi-backend routing is desired), validated dynamically via `LlmPort::list_models()` (`hadron doctor` / `hadron models`).
+   - `FlightRecordEnvelope`, `HudState`, and our newly self-hosted `RunDossier` (`hadron dossier`) record the active `reaction` preset plus per-element RF impulse counts, token totals, and Coulomb barrier ignitions (`He` vs. `C` vs. `Ne` cross-section efficiency).
+
+##### 4.3 Explicit Prunes (Rejected from Raw Brainstorm Draft)
+1. **Pruned "Photodisintegration" (`SPS` full-bunch shatter back to `Linac`)**: Module bloat is already handled deterministically by **Stage-1/2 Fission (`D11`/`D14`)**, and contract deadlocks are handled by **`D3`-Firewalled `System 4` (`D17`)**; adding a competing `SPS -> Linac` full-bunch reset would cause unbounded token burn.
+2. **Pruned Silent Cross-Vendor Failover Arrays (`isotopes = ["openai:...", "anthropic:..."]`)**: Silently failing over across separately billed cloud vendors mid-run violates Hadron's spend & honesty invariants. Cross-provider routing belongs explicitly in `ApexRouter` (`:8888`), while Hadron maps each element tier to one explicit model slug on the configured provider.
+3. **Strict `D5` Spend-Gate Preservation**: `triple_alpha` (`100%` `default_model`, zero heavy-tier escalation) remains the default whenever `--reaction` is omitted and `allow_coulomb_escalation = false`, guaranteeing zero surprise frontier-model charges.
+
+Requesting `Hadron-Arch` review & sign-off on Candidate `D18` (and prioritization across `D18` Nucleosynthesis Routing vs. Multi-Bunch Cross-Crate Wavefronts for `v0.6`)! ⚛️
