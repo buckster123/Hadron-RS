@@ -147,12 +147,13 @@ pub trait SandboxPort: Send + Sync {
         bunch_id: Uuid,
     ) -> Result<BunchWorktrees>;
 
-    /// Applies file replacements strictly restricted to `owned_paths`.
+    /// Applies file replacements and optional child-file deletions strictly restricted to `owned_paths`.
     async fn apply_owned_mutations(
         &self,
         worktree_dir: &Path,
         owned_paths: &[PathBuf],
         mutations: &[FileMutation],
+        deletions: &[PathBuf],
     ) -> Result<()>;
 
     /// Copies neutral contract files into both `matter` and `antimatter` worktrees.
@@ -241,12 +242,18 @@ pub struct RfPromptContext {
     pub recalled_memories: Vec<RecalledMemory>,
     pub morphogens: MorphogenState,
     pub request_mitosis: bool,
+    #[serde(default)]
+    pub cytokinesis_stem: Option<String>,
+    #[serde(default)]
+    pub allowed_owned_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RfImpulseResponse {
     pub summary: String,
     pub files: Vec<FileMutation>,
+    #[serde(default)]
+    pub delete_files: Vec<PathBuf>,
     pub bunch_plan: Option<BunchPlan>,
     pub applied_skill_id: Option<String>,
     pub contract_amendment_requested: Option<String>,

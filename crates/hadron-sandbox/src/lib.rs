@@ -77,8 +77,9 @@ impl SandboxPort for LocalSandboxAdapter {
         worktree_dir: &Path,
         owned_paths: &[PathBuf],
         mutations: &[FileMutation],
+        deletions: &[PathBuf],
     ) -> Result<()> {
-        worktree::apply_owned_mutations_sync(worktree_dir, owned_paths, mutations)
+        worktree::apply_owned_mutations_sync(worktree_dir, owned_paths, mutations, deletions)
     }
 
     async fn seed_contract_files(
@@ -387,7 +388,7 @@ fn sneaky_muted_test() {
     }
 
     #[test]
-    fn file_ownership_guard_rejects_traversal_and_unowned_files() {
+    fn file_ownership_guard_rejects_traversal_unowned_files_and_cytokinesis_mod_rs() {
         let tmp = tempfile::tempdir().unwrap();
         let owned = vec![PathBuf::from("src/cache.rs")];
 
@@ -396,7 +397,9 @@ fn sneaky_muted_test() {
             path: PathBuf::from("../secret.rs"),
             content: "// bad".to_string(),
         }];
-        assert!(worktree::apply_owned_mutations_sync(tmp.path(), &owned, &bad_traversal).is_err());
+        assert!(
+            worktree::apply_owned_mutations_sync(tmp.path(), &owned, &bad_traversal, &[]).is_err()
+        );
 
         // Unowned sibling file rejected atomically before touching disk
         let bad_sibling = vec![
@@ -409,11 +412,65 @@ fn sneaky_muted_test() {
                 content: "// unauthorized contract tamper".to_string(),
             },
         ];
-        assert!(worktree::apply_owned_mutations_sync(tmp.path(), &owned, &bad_sibling).is_err());
+        assert!(
+            worktree::apply_owned_mutations_sync(tmp.path(), &owned, &bad_sibling, &[]).is_err()
+        );
         assert!(
             !tmp.path().join("src/cache.rs").exists(),
             "atomic validation must reject entire batch before writing any file"
         );
+
+        // Stage-1 Cytokinesis unlocked: `src/cache` allows `src/cache/store.rs`, bans `src/cache/mod.rs`
+        // (against rustc E0761), bans nested `src/cache/deep/sub.rs`, and bans deleting anchor `src/cache.rs`!
+        let unlocked = vec![PathBuf::from("src/cache.rs"), PathBuf::from("src/cache")];
+        let valid_split = vec![
+            FileMutation {
+                path: PathBuf::from("src/cache.rs"),
+                content: "mod store;\npub use store::*;".to_string(),
+            },
+            FileMutation {
+                path: PathBuf::from("src/cache/store.rs"),
+                content: "pub struct Store;".to_string(),
+            },
+        ];
+        worktree::apply_owned_mutations_sync(tmp.path(), &unlocked, &valid_split, &[]).unwrap();
+        assert!(tmp.path().join("src/cache/store.rs").is_file());
+
+        let banned_mod_rs = vec![FileMutation {
+            path: PathBuf::from("src/cache/mod.rs"),
+            content: "// triggers E0761!".to_string(),
+        }];
+        assert!(
+            worktree::apply_owned_mutations_sync(tmp.path(), &unlocked, &banned_mod_rs, &[])
+                .is_err()
+        );
+
+        let banned_deep = vec![FileMutation {
+            path: PathBuf::from("src/cache/deep/sub.rs"),
+            content: "// too deep!".to_string(),
+        }];
+        assert!(
+            worktree::apply_owned_mutations_sync(tmp.path(), &unlocked, &banned_deep, &[]).is_err()
+        );
+
+        // Deleting anchor `src/cache.rs` must be rejected; deleting child `src/cache/store.rs` succeeds!
+        assert!(
+            worktree::apply_owned_mutations_sync(
+                tmp.path(),
+                &unlocked,
+                &[],
+                &[PathBuf::from("src/cache.rs")]
+            )
+            .is_err()
+        );
+        worktree::apply_owned_mutations_sync(
+            tmp.path(),
+            &unlocked,
+            &[],
+            &[PathBuf::from("src/cache/store.rs")],
+        )
+        .unwrap();
+        assert!(!tmp.path().join("src/cache/store.rs").exists());
     }
 
     #[tokio::test]

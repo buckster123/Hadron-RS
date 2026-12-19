@@ -182,6 +182,43 @@ async fn main() -> Result<()> {
                                     ),
                                 );
                             }
+                            HadronEvent::ParticleFission {
+                                unlocked_subtree: Some(sub),
+                                mass,
+                                max_file_loc,
+                                ..
+                            } => {
+                                let _ = send_text_chunk(
+                                    &cx_stream,
+                                    &sid_stream,
+                                    format!(
+                                        "✂ Stage-1 Cytokinesis unlocked `{sub}` (`mass={mass:.2}`, `max_file_loc={max_file_loc}`)\n"
+                                    ),
+                                );
+                            }
+                            HadronEvent::S3HomeostatWave {
+                                ring,
+                                wave,
+                                u_output,
+                                ema_failure,
+                                active_permits,
+                                diff_line_cap,
+                                ..
+                            } => {
+                                let _ = send_text_chunk(
+                                    &cx_stream,
+                                    &sid_stream,
+                                    format!(
+                                        "⚙ `[{} · s3 · wave {}]` u={:+.3} ema_fail={:.3} permits={} diff_cap={}\n",
+                                        ring.as_str(),
+                                        wave,
+                                        u_output,
+                                        ema_failure,
+                                        active_permits,
+                                        diff_line_cap
+                                    ),
+                                );
+                            }
                             HadronEvent::RunCompleted { .. } => break,
                             _ => {}
                         }

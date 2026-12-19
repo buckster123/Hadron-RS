@@ -22,9 +22,10 @@ pub use model::{
     AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,
     DetectorReport, DiagnosticLevel, DumpReason, EnergyVector, FileMutation, HadronEvent,
     MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule, Polarity,
-    RingKind, RunStateSnapshot, StructuredDiagnostic,
+    RingKind, RunStateSnapshot, StructuredDiagnostic, sanitize_clean_relative_path,
+    validate_particle_deletion_path, validate_particle_mutation_path,
 };
-pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, tick_morphogens};
+pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 pub use ports::{
     BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
     DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort, MemoryScope, ModelDescriptor,
@@ -33,6 +34,6 @@ pub use ports::{
 };
 pub use vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, BunchSchedule,
-    CycleCheckOutcome, HomeostaticDirective, System3PidController, record_ast_hash_and_check_cycle,
-    schedule_bunch_particles,
+    CycleCheckOutcome, HomeostaticDirective, S3Homeostat, System3PidController,
+    record_ast_hash_and_check_cycle, schedule_bunch_particles,
 };

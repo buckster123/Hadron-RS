@@ -12,6 +12,11 @@ A row gets its `✅` when the slice is **merged, passes CI, and is verified live
 - [x] **S5 — Phase 5 (`hadron-cli`, `hadron-mcp`, `hadron-acp` Frontends)**: Full CLI (`setup`, `doctor`, `models`, `run`, `resume`, `status`, `particles`, `inspect`, `abort`, `recall`, `dream`), 6-tool MCP stdio server + `deploy/apexos-plugins.example.toml`, ACP `5.9` stdio server, live subprocess wire verification + real `rustc`/`Landlock` multi-ring collision E2E test (`2026-12-19`).
 - [x] **S6 — Phase 6 ("First Beam" Live Commissioning)**: End-to-end live `gemini-helium` + live `cerebro-mcp` multi-module benchmark (`Run b1021d41-a4dd-402c-a2c4-b121c8eaac25`, `14` orbits, `486,487` tokens, `E_comp = 0.993` across `contract::root`, `cache`, and `snapshot`) verifying all 5 physical invariants: `Linac` 2-orbit contract freeze, blind `Antimatter` `proptest` reference-model generation (`24/24` tests + `clippy -D warnings` clean), deterministic Orbit-1 → Orbit-3 self-healing + VSM `S3` PID throttling (`permits: 4 -> 1`, `diff_cap: 150 -> 60`), zero `S3*` betrayals, and `hadron recall` / `hadron dream` consolidation (`2026-12-19`).
 
+## v0.3 — Stage-1 Subtree Cytokinesis & VSM `S3Homeostat` Asymmetric Wave-EMA
+
+- [ ] **S7 — Stage-1 Subtree Cytokinesis (`D11`)**: Dynamic `src/<stem>/<child>.rs` single-depth ownership unlock (`mod.rs` banned against `E0761`), child-only `delete_files`, `max_single_file_loc` `mass` quenching (`mass_ceiling_loc`), and 2-orbit Cytokinesis `diff_cap` exemption.
+- [ ] **S8 — VSM `S3Homeostat` Wave-EMA & Live Cytokinesis Commissioning (`DISPATCH #004`)**: Bunch-normalized Asymmetric Wave-EMA (`0.35x` Orbit-1 cold-start weight, Clippy-only polish exemption, 75% leaky anti-windup, AIMD `4 -> 2 -> 4` rebound) + live `gemini-helium` cytokinesis beam verification.
+
 ## Post-v0.2 Parking
 
 - **`ApexSupervisorMemoryAdapter`**: Direct `ApexOS-RS` internal bus adapter avoiding a second `cerebro-mcp` reader process on memory-constrained Raspberry Pi 5 nodes.

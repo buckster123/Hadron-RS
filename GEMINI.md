@@ -10,7 +10,7 @@ description: "Project operating charter for Hadron-RS — locked decisions, 7-cr
 
 Bootstrapped `2026-12-19` from `~/Projects/Launchpad-RS/`. Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D10`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D11`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../CerebroCortex-RS` (external cognitive substrate via `hadron-cerebro`, never forked) · `../ApexOS-RS` (downstream `/etc/agentd/plugins.toml` plugin host).
 
@@ -49,6 +49,7 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D10` holds full rationa
 - **Dynamic `/models` Discovery & Role Respect (`D5`):** `hadron-llm` queries live `/models` endpoints (OpenAI-compat/Ollama/ApexRouter, Anthropic, Gemini). `S3` respects user frontier model choices and never downgrades model tiers unless `allow_tier_downshift = true`.
 - **Sacred Stdio & Sanitized Sandboxes (`D6`, `D7`):** Zero `println!` outside `hadron-cli` (`tracing` → `stderr` only). Subprocess `cargo` checks/tests always call `Command::env_clear()` with an explicit non-secret env allowlist.
 - **Autonomous Green-CI Merge (`D10`):** Feature slices branch off fresh `origin/main` (`feat/…`, `fix/…`), open a PR via `gh pr create`, and may be merged autonomously once both local verification gates and GitHub Actions CI are green.
+- **Stage-1 Cytokinesis & Wave-EMA `S3Homeostat` (`D11`):** Compiling `Matter` modules hitting `mass >= 0.85` unlock single-depth `src/<stem>/<child>.rs` (`mod.rs` banned to prevent `E0761`) with `max_single_file_loc` mass quenching and a 2-orbit `diff_cap` exemption; `S3` uses bunch-normalized Asymmetric Wave-EMA + AIMD permit rebound.
 
 ---
 

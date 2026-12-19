@@ -314,6 +314,7 @@ impl LlmPort for MultiProviderLlmClient {
 
         let owned_filter: Option<Vec<PathBuf>> = match ctx.role {
             ModelRole::SpecArchitect | ModelRole::System4Architect => None,
+            _ if !ctx.allowed_owned_paths.is_empty() => Some(ctx.allowed_owned_paths.clone()),
             _ => Some(ctx.owned_files.keys().cloned().collect()),
         };
 
@@ -377,6 +378,7 @@ impl LlmPort for ScriptedMockLlmClient {
 
         let owned_filter: Option<Vec<PathBuf>> = match ctx.role {
             ModelRole::SpecArchitect | ModelRole::System4Architect => None,
+            _ if !ctx.allowed_owned_paths.is_empty() => Some(ctx.allowed_owned_paths.clone()),
             _ => Some(ctx.owned_files.keys().cloned().collect()),
         };
 

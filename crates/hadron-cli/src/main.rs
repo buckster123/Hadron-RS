@@ -96,6 +96,9 @@ enum Commands {
         apply: bool,
         #[arg(long)]
         max_budget_usd: Option<f32>,
+        /// Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (`mass >= 0.85`)
+        #[arg(long)]
+        mass_ceiling_loc: Option<usize>,
     },
     /// Resume a previously persisted run toward its target ring
     Resume { run_id: Uuid },
@@ -161,9 +164,13 @@ async fn main() -> Result<()> {
             target_ring,
             apply,
             max_budget_usd,
+            mass_ceiling_loc,
         } => {
             if let Some(b) = max_budget_usd {
                 cfg.max_budget_usd = b;
+            }
+            if let Some(loc) = mass_ceiling_loc {
+                cfg.morphogens.mass_ceiling_loc = loc.max(20);
             }
             cmd_run(cfg, task, repo, target_ring.into(), apply).await
         }
@@ -457,13 +464,51 @@ async fn cmd_run(
                     );
                 }
                 HadronEvent::ParticleFission {
-                    parent_id, mass, ..
+                    parent_id,
+                    mass,
+                    unlocked_subtree,
+                    max_file_loc,
+                    ..
+                } => {
+                    if let Some(sub) = unlocked_subtree {
+                        println!(
+                            "  {} Stage-1 Cytokinesis unlocked `{}` on {} (mass={:.2}, max_file_loc={})",
+                            "✂".magenta().bold(),
+                            sub,
+                            parent_id,
+                            mass,
+                            max_file_loc
+                        );
+                    } else {
+                        println!(
+                            "  {} Mitosis requested on {} (mass={:.2}, max_file_loc={})",
+                            "✂".magenta().bold(),
+                            parent_id,
+                            mass,
+                            max_file_loc
+                        );
+                    }
+                }
+                HadronEvent::S3HomeostatWave {
+                    ring,
+                    wave,
+                    u_output,
+                    ema_failure,
+                    active_permits,
+                    diff_line_cap,
+                    consecutive_green_waves,
+                    ..
                 } => {
                     println!(
-                        "  {} Mitosis requested on {} (mass={:.2})",
-                        "✂".magenta().bold(),
-                        parent_id,
-                        mass
+                        "  {} [{} · s3 · wave {}] u={:+.3} ema_fail={:.3} permits={} diff_cap={} green_waves={}",
+                        "⚙".blue().bold(),
+                        ring.as_str(),
+                        wave,
+                        u_output,
+                        ema_failure,
+                        active_permits,
+                        diff_line_cap,
+                        consecutive_green_waves
                     );
                 }
                 HadronEvent::AlgedonicAlert {

@@ -27,6 +27,7 @@ Hadron-RS is a standalone pure-Rust autonomous software engineering engine model
 - **D8 (2026-12-19) — Dual Sync/Async MCP Surface (`ApexOS-RS` Ready).** `hadron-mcp` uses hand-rolled newline-delimited JSON-RPC 2.0 (`2024-11-05` / `2025-03-26` compatible), handles `initialize` and `ping` inside the main loop (supporting `agy` CLI `server/discover`), and supports both `wait: true` progress streaming and `wait: false` non-blocking run handles.
 - **D9 (2026-12-19) — Repo-Scoped Cerebro Builder Identity (`HADRON`).** Development sessions in this repository use `agent_id = "HADRON"` in `CerebroCortex-RS` so Hadron's engineering history stays cleanly attributable while sharing colony-wide procedures.
 - **D10 (2026-12-19) — Public Repo & Autonomous Green-CI PR Merges.** Built in public at `buckster123/Hadron-RS`. Every post-bootstrap slice branches off `origin/main`, opens a PR via `gh pr create`, and is authorized to merge autonomously once local verification gates and GitHub Actions CI are green.
+- **D11 (2026-12-19, `v0.3`) — Stage-1 Subtree Cytokinesis (`mod.rs` Ban) & Asymmetric Wave-EMA `S3Homeostat`.** When a compiling (`kinetic == 1.0`) `Matter` particle owning `src/<stem>.rs` (`<stem>` not `lib`/`main`/`mod`) hits `mass >= 0.85`, Hadron unlocks single-depth child module ownership `src/<stem>/<child>.rs` (`<child> != "mod"` to prevent `rustc E0761`), grants a 2-revolution `diff_cap` exemption (`max(diff_cap, max_single_file_loc * 2)`), computes `mass` from `max_single_file_loc / mass_ceiling_loc` (plus sprawl penalty past 5 files) so splitting quenches `mass` automatically, and drives VSM System 3 via bunch-normalized Asymmetric Wave-EMA (`0.35x` Orbit-1 cold-start weight, 75% leaky anti-windup, AIMD fast rebound).
 
 ## Phases & Checkable Gates
 
@@ -55,3 +56,4 @@ Hadron-RS is a standalone pure-Rust autonomous software engineering engine model
 ## Amendments
 
 - **2026-12-19** — Charter adopted (`D1`–`D10`), incorporating `Hadron-Arch` Dispatch `#001` dynamic `/models` amendment and live `CerebroCortex-RS` / crates.io pre-flight audit findings.
+- **2026-12-19 (`v0.3`)** — Added `D11` (`Hadron-Arch` Dispatch `#003` Stage-1 Subtree Cytokinesis + `S3Homeostat` Asymmetric Wave-EMA) following Phase 6 First Beam empirical telemetry.

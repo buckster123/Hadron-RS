@@ -57,10 +57,12 @@ ast_hash_window = 8
 max_healer_attempts = 2
 
 [vsm.pid]
-target_failure_rate = 0.25
-kp = 1.2
-ki = 0.3
-kd = 0.4
+target_failure_rate = 0.15
+alpha_up = 0.60
+alpha_down = 0.45
+kp = 0.80
+ki = 0.25
+kd = 0.30
 thrash_threshold = 0.35
 
 [morphogens]
@@ -74,6 +76,7 @@ inflammation_heal_relief = 0.50
 atp_decay = 0.20
 atp_diffusion = 0.15
 mitosis_mass_threshold = 0.85
+mass_ceiling_loc = 600
 
 [sandbox]
 collimator_timeout_secs = 60

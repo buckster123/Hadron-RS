@@ -187,13 +187,15 @@ impl OrganismCoordinator {
                 recalled_memories: Vec::new(),
                 morphogens: contract_particle.morphogens,
                 request_mitosis: false,
+                cytokinesis_stem: None,
+                allowed_owned_paths: Vec::new(),
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
                 Ok(v) => v,
                 Err(e) if is_recoverable_rf_error(&e) => {
                     contract_particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
-                    let _ = pid.observe_orbit(true, 0.0);
+                    let _ = pid.observe_orbit_wave(contract_particle.orbit_count, true, 1, 0.0);
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -259,7 +261,7 @@ impl OrganismCoordinator {
             contract_particle.active_diagnostics = col.diagnostics;
             contract_particle.last_pub_api_hash = col.ast_audit.pub_api_hash;
 
-            let dir = pid.observe_orbit(!col.compiled, 0.0);
+            let dir = pid.observe_orbit_wave(contract_particle.orbit_count, !col.compiled, 1, 0.0);
             downshift_requested = dir.request_tier_downshift;
 
             let comp = contract_particle.energy.composite(RingKind::Linac);
@@ -424,8 +426,9 @@ impl OrganismCoordinator {
 
         let mut ps_cleared = false;
         let mut mitosis_flags: HashMap<Uuid, bool> = HashMap::new();
+        let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
 
-        for _ in 0..self.config.rings.ps.max_orbits {
+        for ps_wave in 1..=self.config.rings.ps.max_orbits {
             self.check_cancelled()?;
             let sched = schedule_bunch_particles(
                 &mut beam_particles,
@@ -436,13 +439,36 @@ impl OrganismCoordinator {
                 break;
             }
 
+            let bunch_active_count = sched
+                .ordered_ready
+                .iter()
+                .filter(|&&pid_cand| {
+                    beam_particles
+                        .iter()
+                        .find(|p| p.id == pid_cand)
+                        .is_some_and(|p| {
+                            !is_particle_ps_ready(
+                                p,
+                                self.config.rings.ps.min_focus,
+                                mitosis_threshold,
+                            )
+                        })
+                })
+                .count()
+                .max(1);
+            pid.begin_wave();
+
             let mut impulses: HashMap<Uuid, OrbitMorphogenImpulse> = HashMap::new();
 
             for pid_to_run in sched.ordered_ready {
                 let Some(p_idx) = beam_particles.iter().position(|p| p.id == pid_to_run) else {
                     continue;
                 };
-                if is_particle_ps_ready(&beam_particles[p_idx], self.config.rings.ps.min_focus) {
+                if is_particle_ps_ready(
+                    &beam_particles[p_idx],
+                    self.config.rings.ps.min_focus,
+                    mitosis_threshold,
+                ) {
                     continue;
                 }
 
@@ -455,6 +481,7 @@ impl OrganismCoordinator {
                         &frozen_contract_mem_id,
                         &mut beam_particles[p_idx],
                         &mut pid,
+                        bunch_active_count,
                         &mut downshift_requested,
                         mitosis_flags.get(&pid_to_run).copied().unwrap_or(false),
                         &mut total_tokens,
@@ -464,20 +491,36 @@ impl OrganismCoordinator {
                 impulses.insert(pid_to_run, imp);
             }
 
+            let (u_out, active_permits, diff_line_cap) = pid.current_state();
+            self.events.emit(HadronEvent::S3HomeostatWave {
+                run_id,
+                ring: RingKind::Ps,
+                wave: ps_wave,
+                u_output: u_out,
+                ema_failure: pid.ema_failure(),
+                active_permits,
+                diff_line_cap,
+                consecutive_green_waves: pid.consecutive_green_waves(),
+            });
+
             let morph_rep = tick_morphogens(
                 &mut beam_particles,
                 &bunch.dependency_edges,
                 &impulses,
                 &self.config.morphogens,
             );
+            mitosis_flags.clear();
             for m_id in morph_rep.mitosis_candidates {
                 mitosis_flags.insert(m_id, true);
-                if let Some(p) = beam_particles.iter().find(|p| p.id == m_id) {
+                if let Some(p) = beam_particles.iter_mut().find(|p| p.id == m_id) {
+                    let unlocked_stem = p.try_unlock_cytokinesis(mitosis_threshold);
                     self.events.emit(HadronEvent::ParticleFission {
                         run_id,
                         parent_id: m_id,
                         children: Vec::new(),
                         mass: p.morphogens.mass,
+                        unlocked_subtree: unlocked_stem.as_ref().map(|s| format!("src/{s}/*.rs")),
+                        max_file_loc: p.max_single_file_loc,
                     });
                 }
             }
@@ -502,9 +545,9 @@ impl OrganismCoordinator {
                 break;
             }
 
-            let all_ready = beam_particles
-                .iter()
-                .all(|p| is_particle_ps_ready(p, self.config.rings.ps.min_focus));
+            let all_ready = beam_particles.iter().all(|p| {
+                is_particle_ps_ready(p, self.config.rings.ps.min_focus, mitosis_threshold)
+            });
             if all_ready {
                 ps_cleared = true;
                 break;
@@ -753,6 +796,11 @@ impl OrganismCoordinator {
                     recalled_memories: remedies,
                     morphogens: p.morphogens,
                     request_mitosis: false,
+                    cytokinesis_stem: p
+                        .cytokinesis_unlocked
+                        .then(|| p.primary_cytokinesis_stem())
+                        .flatten(),
+                    allowed_owned_paths: p.owned_paths.clone(),
                 };
 
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -766,7 +814,7 @@ impl OrganismCoordinator {
                 };
                 total_tokens += u64::from(rf.tokens_used);
                 self.sandbox
-                    .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files)
+                    .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files, &rf.delete_files)
                     .await?;
 
                 pending_heal_audit = Some((
@@ -969,6 +1017,7 @@ impl OrganismCoordinator {
         frozen_contract_mem_id: &str,
         particle: &mut Particle,
         pid: &mut System3PidController,
+        bunch_active_count: usize,
         downshift_requested: &mut bool,
         request_mitosis: bool,
         total_tokens: &mut u64,
@@ -1011,6 +1060,27 @@ impl OrganismCoordinator {
         };
 
         let (_, _, diff_cap) = pid.current_state();
+        // Stage-1 Cytokinesis diff_cap exemption: moving 300+ lines into `src/<stem>/*.rs` requires
+        // >= `2 * max_single_file_loc` lines for up to 2 mitosis revolutions.
+        let cytokinesis_active = particle.cytokinesis_unlocked
+            && particle.morphogens.mass >= self.config.morphogens.mitosis_mass_threshold
+            && particle.energy.kinetic >= 1.0
+            && particle.cytokinesis_orbits_used < 2;
+        let (effective_diff_cap, effective_mitosis, cytokinesis_stem) = if cytokinesis_active {
+            particle.cytokinesis_orbits_used += 1;
+            let expanded = diff_cap.max(particle.max_single_file_loc.saturating_mul(2).max(600));
+            (expanded, true, particle.primary_cytokinesis_stem())
+        } else {
+            (
+                diff_cap,
+                request_mitosis,
+                particle
+                    .cytokinesis_unlocked
+                    .then(|| particle.primary_cytokinesis_stem())
+                    .flatten(),
+            )
+        };
+
         let model_id = self
             .config
             .llm
@@ -1029,7 +1099,7 @@ impl OrganismCoordinator {
             role,
             model_id,
             temperature: temp,
-            diff_line_cap: diff_cap,
+            diff_line_cap: effective_diff_cap,
             task_goal: task_goal.to_string(),
             module_name: particle.module_name.clone(),
             ring: RingKind::Ps,
@@ -1039,7 +1109,9 @@ impl OrganismCoordinator {
             active_diagnostics: particle.active_diagnostics.clone(),
             recalled_memories: recalled,
             morphogens: particle.morphogens,
-            request_mitosis,
+            request_mitosis: effective_mitosis,
+            cytokinesis_stem,
+            allowed_owned_paths: particle.owned_paths.clone(),
         };
 
         let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -1047,7 +1119,12 @@ impl OrganismCoordinator {
             Err(e) if is_recoverable_rf_error(&e) => {
                 particle.energy.kinetic = 0.0;
                 particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
-                let dir = pid.observe_orbit(true, particle.morphogens.atp_pressure);
+                let dir = pid.observe_orbit_wave(
+                    particle.orbit_count,
+                    true,
+                    bunch_active_count,
+                    particle.morphogens.atp_pressure,
+                );
                 *downshift_requested = dir.request_tier_downshift;
                 self.events.emit(HadronEvent::OrbitCompleted {
                     run_id: particle.run_id,
@@ -1071,7 +1148,7 @@ impl OrganismCoordinator {
         *total_tokens += u64::from(rf.tokens_used);
 
         self.sandbox
-            .apply_owned_mutations(wt_dir, &particle.owned_paths, &rf.files)
+            .apply_owned_mutations(wt_dir, &particle.owned_paths, &rf.files, &rf.delete_files)
             .await?;
 
         // 3. Octant::Collimator (Zero-Token Rust Gate + S3* AST Audit)
@@ -1186,11 +1263,19 @@ impl OrganismCoordinator {
             .await;
 
         let orbit_failed = !col.compiled || has_betrayal;
-        let dir = pid.observe_orbit(orbit_failed, particle.morphogens.atp_pressure);
+        let s2_oscillation = matches!(cycle, CycleCheckOutcome::OscillationDetected { .. });
+        // Do NOT classify Clippy-only polish passes (`kinetic == 1.0 && focus < min_focus`) as hard failures!
+        let is_hard_failure = kinetic == 0.0 || has_betrayal || s2_oscillation;
+        let dir = pid.observe_orbit_wave(
+            particle.orbit_count,
+            is_hard_failure,
+            bunch_active_count,
+            particle.morphogens.atp_pressure,
+        );
         *downshift_requested = dir.request_tier_downshift;
 
         if let CycleCheckOutcome::OscillationDetected { repeated_hash } = cycle
-            && orbit_failed
+            && (orbit_failed || kinetic < 1.0)
         {
             if is_quarantined {
                 particle.status = ParticleStatus::Apoptosed {
@@ -1239,6 +1324,7 @@ impl OrganismCoordinator {
             had_trauma: orbit_failed,
             healed: is_quarantined && !orbit_failed && delta_e > 0.0,
             loc: col.ast_audit.loc,
+            file_locs: col.ast_audit.file_locs,
             branch_nodes: col.ast_audit.branch_nodes,
             orbit_tokens: rf.tokens_used,
             delta_energy: delta_e,
@@ -1408,8 +1494,11 @@ impl OrganismCoordinator {
     }
 }
 
-fn is_particle_ps_ready(p: &Particle, min_focus: f32) -> bool {
-    p.energy.kinetic >= 1.0 && p.energy.focus >= min_focus
+fn is_particle_ps_ready(p: &Particle, min_focus: f32, mitosis_threshold: f32) -> bool {
+    let awaiting_cytokinesis = p.cytokinesis_unlocked
+        && p.morphogens.mass >= mitosis_threshold
+        && p.cytokinesis_orbits_used < 1;
+    p.energy.kinetic >= 1.0 && p.energy.focus >= min_focus && !awaiting_cytokinesis
 }
 
 fn is_recoverable_rf_error(err: &HadronError) -> bool {
@@ -1449,8 +1538,32 @@ fn read_existing_files(root: &Path, rel_paths: &[PathBuf]) -> BTreeMap<PathBuf, 
     let mut out = BTreeMap::new();
     for rel in rel_paths {
         let full = root.join(rel);
-        let content = std::fs::read_to_string(&full).unwrap_or_default();
-        out.insert(rel.clone(), content);
+        if rel.extension().is_none() {
+            if full.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&full)
+            {
+                let mut children: Vec<PathBuf> = entries
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                            && p.file_stem().and_then(|s| s.to_str()) != Some("mod")
+                    })
+                    .collect();
+                children.sort();
+                for child_full in children {
+                    if let Some(fname) = child_full.file_name() {
+                        let child_rel = rel.join(fname);
+                        let content = std::fs::read_to_string(&child_full).unwrap_or_default();
+                        out.insert(child_rel, content);
+                    }
+                }
+            }
+        } else {
+            let content = std::fs::read_to_string(&full).unwrap_or_default();
+            out.insert(rel.clone(), content);
+        }
     }
     out
 }
@@ -1573,7 +1686,14 @@ mod tests {
             worktree_dir: &Path,
             _owned_paths: &[PathBuf],
             mutations: &[FileMutation],
+            deletions: &[PathBuf],
         ) -> Result<()> {
+            for d in deletions {
+                let target = worktree_dir.join(d);
+                if target.is_file() {
+                    std::fs::remove_file(target)?;
+                }
+            }
             for m in mutations {
                 let dst = worktree_dir.join(&m.path);
                 if let Some(p) = dst.parent() {
@@ -1594,7 +1714,8 @@ mod tests {
                 &worktrees.antimatter_dir,
                 &worktrees.collider_dir,
             ] {
-                self.apply_owned_mutations(dir, &[], contract_files).await?;
+                self.apply_owned_mutations(dir, &[], contract_files, &[])
+                    .await?;
             }
             Ok(())
         }
@@ -1655,6 +1776,7 @@ mod tests {
                         0
                     },
                     loc: 25,
+                    file_locs: vec![25],
                     branch_nodes: 2,
                     canonical_ast_hash: content.len() as u64 + 100,
                     pub_api_hash: 42,
@@ -1784,6 +1906,7 @@ mod tests {
                         path: PathBuf::from("src/lib.rs"),
                         content: "pub mod impl_mod; pub trait Adder { fn add(&self, a: u32, b: u32) -> u32 { todo!() } }".into(),
                     }],
+                    delete_files: Vec::new(),
                     bunch_plan: Some(BunchPlan {
                         goal_summary: "Saturating adder".into(),
                         contract_paths: vec![PathBuf::from("src/lib.rs")],
@@ -1804,6 +1927,7 @@ mod tests {
                         path: PathBuf::from("src/impl_mod.rs"),
                         content: "pub fn add(a: u32, b: u32) -> u32 { a + b + 1 } // BUGGY_V1".into(),
                     }],
+                    delete_files: Vec::new(),
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
@@ -1821,6 +1945,7 @@ mod tests {
                             path: PathBuf::from("tests/adversarial.rs"),
                             content: "#[test] fn check() { assert_eq!(2 + 3, 5); }".into(),
                         }],
+                        delete_files: Vec::new(),
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
@@ -1833,6 +1958,7 @@ mod tests {
                         path: PathBuf::from("src/impl_mod.rs"),
                         content: "pub fn add(a: u32, b: u32) -> u32 { a.saturating_add(b) } // HEALED_V2".into(),
                     }],
+                    delete_files: Vec::new(),
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
