@@ -1,0 +1,307 @@
+use hadron_core::{
+    BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, HadronError, ModelRole, Polarity,
+    Result, RfImpulseResponse, RfPromptContext,
+};
+use serde::Deserialize;
+use std::path::{Component, Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct BuiltPrompt {
+    pub system: String,
+    pub user: String,
+}
+
+/// Deterministic prompt builder for all 5 RF Cavity operational roles (`Linac`, `Matter`,
+/// `Antimatter`, `Healer`, `System4Architect`).
+pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
+    let system = match ctx.role {
+        ModelRole::SpecArchitect => {
+            "You are Hadron-RS SpecAgent (Ring 1: LINAC). Produce a clean, compiling Rust Neutral ContractParticle \
+             (public traits, structs, error enums, doc invariants, and `todo!()` method stubs) plus a `bunch_plan` \
+             decomposing coupled modules. Respond ONLY with a single JSON object matching the schema."
+                .to_string()
+        }
+        ModelRole::MatterCoder => format!(
+            "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Ring: {}). Implement production Rust code \
+             strictly inside your `owned_files` to satisfy the read-only `contract_files` with zero `todo!()` stubs, \
+             zero `#[allow(...)]` suppressions, and zero `unsafe`. Keep total diff within ~{} lines. \
+             Respond ONLY with a single JSON object.",
+            ctx.ring.as_str(),
+            ctx.diff_line_cap
+        ),
+        ModelRole::AntimatterFalsifier => {
+            "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
+             implementation code. Write adversarial Rust unit and `proptest` property tests strictly inside your \
+             `owned_files` (`tests/*`) targeting edge cases and invariants declared in `contract_files`. \
+             Never add `#[ignore]` and never decrease assertion density. Respond ONLY with a single JSON object."
+                .to_string()
+        }
+        ModelRole::Healer => {
+            "You are Hadron-RS HealerAgent (Adaptive Immune Quarantine Lane). Perform a minimal surgical repair \
+             on `owned_files` to eliminate the exact compiler/collision counterexamples below. If you apply one of \
+             the recalled Procedural repair skills, set `applied_skill_id` to its exact memory ID. \
+             Respond ONLY with a single JSON object."
+                .to_string()
+        }
+        ModelRole::System4Architect => {
+            "You are Hadron-RS VSM System 4 Architect (Global Stagnation Pivot). Re-architect the `contract_files` \
+             and `bunch_plan` to break the borrow-checker, lifetime, or coupling deadlock documented in the immune \
+             failure memories. Respond ONLY with a single JSON object."
+                .to_string()
+        }
+        ModelRole::CoherenceCritic => {
+            "You are Hadron-RS CoherenceCritic. Score alignment with user intent."
+                .to_string()
+        }
+    };
+
+    let mut user = String::new();
+    user.push_str(&format!(
+        "## Task Goal\n{}\n\n## Module: `{}` (Polarity: `{}`)\n",
+        ctx.task_goal,
+        ctx.module_name,
+        ctx.polarity.as_str()
+    ));
+
+    // Deterministic Morphogen banners
+    if ctx.morphogens.churn >= 0.45 {
+        user.push_str(
+            "\n> [MORPHOGEN ALERT — CHURN HIGH]: UPSTREAM API UNSTABLE: Keep adapter layer thin; avoid deep coupling.\n",
+        );
+    }
+    if ctx.request_mitosis || ctx.morphogens.mass >= 0.85 {
+        user.push_str(
+            "\n> [MORPHOGEN ALERT — MITOSIS TRIGGERED]: Module mass >= 0.85. Split cohesive helpers cleanly within your owned paths.\n",
+        );
+    }
+
+    // 1. Read-only Neutral Contract files
+    user.push_str("\n## Read-Only Contract Files\n");
+    for (path, body) in &ctx.contract_files {
+        user.push_str(&format!(
+            "### `{}`\n```rust\n{}\n```\n",
+            path.display(),
+            body
+        ));
+    }
+
+    // 2. Strictly owned files (Prompt-level Antimatter blindness guard: filter out `src/` if polarity is Antimatter!)
+    user.push_str("\n## Owned Mutable Files (ONLY mutate paths listed here)\n");
+    for (path, body) in &ctx.owned_files {
+        if ctx.polarity == Polarity::Antimatter && path.starts_with("src") {
+            // Layer-1 blindness defense-in-depth: never render Matter `src/` bodies to Antimatter!
+            continue;
+        }
+        user.push_str(&format!(
+            "### `{}`\n```rust\n{}\n```\n",
+            path.display(),
+            body
+        ));
+    }
+
+    // 3. Capped top-5 root diagnostics from most recent orbit ONLY
+    if !ctx.active_diagnostics.is_empty() {
+        user.push_str("\n## Active Diagnostics (Top 5 Root Errors)\n");
+        for diag in ctx.active_diagnostics.iter().take(5) {
+            user.push_str(&format!(
+                "- [{:?}] `{}` ({}:{}): {}\n",
+                diag.level,
+                diag.code.as_deref().unwrap_or("DIAG"),
+                diag.file.display(),
+                diag.line,
+                diag.message
+            ));
+            if !diag.rendered_span.trim().is_empty() {
+                user.push_str(&format!("```\n{}\n```\n", diag.rendered_span.trim()));
+            }
+        }
+    }
+
+    // 4. Top-3 recalled Cerebro memories
+    if !ctx.recalled_memories.is_empty() {
+        user.push_str("\n## Recalled CerebroCortex Memories\n");
+        for mem in ctx.recalled_memories.iter().take(3) {
+            let crown = if mem.is_skill_champion {
+                " [SKILL_CHAMPION]"
+            } else {
+                ""
+            };
+            user.push_str(&format!(
+                "- id=`{}` ({}{}): {}\n",
+                mem.id,
+                mem.memory_type.as_str(),
+                crown,
+                mem.content
+            ));
+        }
+    }
+
+    // Required JSON envelope
+    user.push_str(
+        r#"
+## Required JSON Output Schema
+```json
+{
+  "summary": "Brief 1-sentence technical summary of mutation",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "bunch_plan": null,
+  "files": [
+    { "path": "relative/owned/path.rs", "content": "full valid Rust file source" }
+  ]
+}
+```
+"#,
+    );
+
+    BuiltPrompt { system, user }
+}
+
+pub fn build_coherence_prompt(req: &CoherenceRequest) -> BuiltPrompt {
+    let system = "You are Hadron-RS Gated Coherence Critic. Evaluate whether the verified, compiling, \
+                  collision-tested artifact faithfully fulfills the user's original intent. \
+                  Respond ONLY with JSON: `{\"coherence_score\": 0.0..1.0, \"rationale\": \"...\"}`."
+        .to_string();
+
+    let mut user = format!(
+        "## Original User Task\n{}\n\n## Verified Contract\n",
+        req.task_goal
+    );
+    for (p, content) in &req.contract_files {
+        user.push_str(&format!(
+            "### `{}`\n```rust\n{}\n```\n",
+            p.display(),
+            content
+        ));
+    }
+    user.push_str(&format!(
+        "\n## Verified Diff Summary\n{}\n",
+        req.final_diff_summary
+    ));
+
+    BuiltPrompt { system, user }
+}
+
+#[derive(Debug, Deserialize)]
+struct WireRfEnvelope {
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    files: Vec<FileMutation>,
+    #[serde(default)]
+    bunch_plan: Option<BunchPlan>,
+    #[serde(default)]
+    applied_skill_id: Option<String>,
+    #[serde(default)]
+    contract_amendment_requested: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireCoherenceEnvelope {
+    coherence_score: f32,
+    #[serde(default)]
+    rationale: String,
+}
+
+/// Extracts a JSON payload whether returned raw or wrapped inside markdown code fences.
+pub fn extract_json_payload(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(fence_start) = trimmed.find("```json") {
+        let after = &trimmed[fence_start + 7..];
+        if let Some(fence_end) = after.find("```") {
+            return after[..fence_end].trim();
+        }
+    }
+    if let Some(fence_start) = trimmed.find("```") {
+        let after = &trimmed[fence_start + 3..];
+        if let Some(fence_end) = after.find("```") {
+            let candidate = after[..fence_end].trim();
+            if candidate.starts_with('{') {
+                return candidate;
+            }
+        }
+    }
+    if let (Some(first), Some(last)) = (trimmed.find('{'), trimmed.rfind('}'))
+        && first < last
+    {
+        return &trimmed[first..=last];
+    }
+    trimmed
+}
+
+/// Parses an RF Cavity response and rejects unsafe or out-of-scope file edits before touching disk.
+pub fn parse_and_validate_rf_response(
+    raw: &str,
+    allowed_owned_paths: Option<&[PathBuf]>,
+    tokens_used: u32,
+) -> Result<RfImpulseResponse> {
+    let json_slice = extract_json_payload(raw);
+    let env: WireRfEnvelope = serde_json::from_str(json_slice)
+        .map_err(|e| HadronError::Llm(format!("malformed RF Cavity JSON output: {e}")))?;
+
+    let mut validated_files = Vec::with_capacity(env.files.len());
+    for f in env.files {
+        let clean_path = sanitize_relative_path(&f.path)?;
+        if let Some(owned) = allowed_owned_paths {
+            let is_owned = owned
+                .iter()
+                .filter_map(|p| sanitize_relative_path(p).ok())
+                .any(|o| clean_path == o || clean_path.starts_with(&o));
+            if !is_owned {
+                return Err(HadronError::OwnershipViolation {
+                    attempted: clean_path,
+                    owned: owned.to_vec(),
+                });
+            }
+        }
+        validated_files.push(FileMutation {
+            path: clean_path,
+            content: f.content,
+        });
+    }
+
+    Ok(RfImpulseResponse {
+        summary: env.summary,
+        files: validated_files,
+        bunch_plan: env.bunch_plan,
+        applied_skill_id: env.applied_skill_id,
+        contract_amendment_requested: env.contract_amendment_requested,
+        tokens_used,
+    })
+}
+
+pub fn parse_coherence_verdict(raw: &str, tokens_used: u32) -> Result<CoherenceVerdict> {
+    let json_slice = extract_json_payload(raw);
+    let parsed: WireCoherenceEnvelope = serde_json::from_str(json_slice)
+        .map_err(|e| HadronError::Llm(format!("malformed CoherenceCritic JSON: {e}")))?;
+    Ok(CoherenceVerdict {
+        coherence_score: parsed.coherence_score.clamp(0.0, 1.0),
+        rationale: parsed.rationale,
+        tokens_used,
+    })
+}
+
+fn sanitize_relative_path(path: &Path) -> Result<PathBuf> {
+    if path.is_absolute() {
+        return Err(HadronError::UnsafePath(path.to_path_buf()));
+    }
+    let mut norm = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                if seg == ".git" {
+                    return Err(HadronError::UnsafePath(path.to_path_buf()));
+                }
+                norm.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HadronError::UnsafePath(path.to_path_buf()));
+            }
+        }
+    }
+    if norm.as_os_str().is_empty() {
+        return Err(HadronError::UnsafePath(path.to_path_buf()));
+    }
+    Ok(norm)
+}

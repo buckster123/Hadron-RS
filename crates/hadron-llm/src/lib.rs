@@ -1,4 +1,160 @@
 //! `hadron-llm` — Multi-provider RF Cavity client with dynamic `/models` endpoint discovery
 //! and strict file-ownership prompt/response envelopes.
 
+pub mod models;
+pub mod provider;
+pub mod rf_prompts;
+
 pub use hadron_core::LlmPort;
+pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient};
+pub use rf_prompts::{
+    BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, extract_json_payload,
+    parse_and_validate_rf_response, parse_coherence_verdict,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hadron_core::{
+        HadronError, ModelRole, MorphogenState, Polarity, ProviderKind, RfPromptContext, RingKind,
+    };
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_live_models_payloads_across_openai_ollama_anthropic_and_gemini() {
+        let oai = models::parse_openai_models_json(
+            r#"{"object":"list","data":[{"id":"gpt-5.4","owned_by":"openai"},{"id":"grok-4","owned_by":"xai"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(oai.len(), 2);
+        assert_eq!(oai[0].id, "gpt-5.4");
+        assert_eq!(oai[0].provider, ProviderKind::OpenAiCompat);
+
+        let ollama = models::parse_ollama_tags_json(
+            r#"{"models":[{"name":"qwen3-coder:30b"},{"name":"gemma4:31b"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(ollama.len(), 2);
+        assert_eq!(ollama[0].id, "qwen3-coder:30b");
+
+        let anth = models::parse_anthropic_models_json(
+            r#"{"data":[{"id":"claude-opus-4-7","display_name":"Claude Opus 4.7"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(anth.len(), 1);
+        assert_eq!(anth[0].id, "claude-opus-4-7");
+        assert_eq!(anth[0].display_name.as_deref(), Some("Claude Opus 4.7"));
+
+        let gem = models::parse_gemini_models_json(
+            r#"{
+                "models": [
+                    {
+                        "name": "models/gemini-3.1-pro",
+                        "displayName": "Gemini 3.1 Pro",
+                        "supportedGenerationMethods": ["generateContent", "countTokens"]
+                    },
+                    {
+                        "name": "models/text-embedding-004",
+                        "displayName": "Embedding 004",
+                        "supportedGenerationMethods": ["embedContent"]
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(gem.len(), 1, "embedding-only models must be filtered out");
+        assert_eq!(gem[0].id, "gemini-3.1-pro");
+    }
+
+    #[test]
+    fn rf_response_parser_rejects_unowned_or_traversal_paths_before_disk() {
+        let owned = vec![PathBuf::from("src/lru.rs")];
+
+        let valid_fenced = r#"
+Here is the bounded RF mutation:
+```json
+{
+  "summary": "Implement get and put",
+  "applied_skill_id": "proc_123",
+  "files": [
+    { "path": "src/lru.rs", "content": "pub struct Lru;" }
+  ]
+}
+```
+"#;
+        let ok = parse_and_validate_rf_response(valid_fenced, Some(&owned), 450).unwrap();
+        assert_eq!(ok.files.len(), 1);
+        assert_eq!(ok.applied_skill_id.as_deref(), Some("proc_123"));
+        assert_eq!(ok.tokens_used, 450);
+
+        let unauthorized = r#"
+{
+  "summary": "Sneaky edit to contract",
+  "files": [
+    { "path": "src/lib.rs", "content": "// tampered contract" }
+  ]
+}
+"#;
+        let err = parse_and_validate_rf_response(unauthorized, Some(&owned), 200).unwrap_err();
+        assert!(matches!(err, HadronError::OwnershipViolation { .. }));
+
+        let traversal = r#"
+{
+  "summary": "Path escape",
+  "files": [
+    { "path": "../outside.rs", "content": "// escape" }
+  ]
+}
+"#;
+        let err_trav = parse_and_validate_rf_response(traversal, Some(&owned), 200).unwrap_err();
+        assert!(matches!(err_trav, HadronError::UnsafePath(_)));
+    }
+
+    #[test]
+    fn antimatter_prompt_builder_strips_any_accidental_src_files_and_renders_morphogens() {
+        let mut contract_files = BTreeMap::new();
+        contract_files.insert(
+            PathBuf::from("src/lib.rs"),
+            "pub trait Kv { fn get(&self); }".into(),
+        );
+
+        let mut owned_files = BTreeMap::new();
+        owned_files.insert(
+            PathBuf::from("src/kv_impl.rs"),
+            "// ACCIDENTAL_MATTER_SECRET_LEAK".into(),
+        );
+        owned_files.insert(
+            PathBuf::from("tests/kv_props.rs"),
+            "#[test] fn check() { assert!(true); }".into(),
+        );
+
+        let ctx = RfPromptContext {
+            role: ModelRole::AntimatterFalsifier,
+            model_id: "frontier".into(),
+            temperature: 0.2,
+            diff_line_cap: 120,
+            task_goal: "Verify Kv trait".into(),
+            module_name: "kv".into(),
+            ring: RingKind::Ps,
+            polarity: Polarity::Antimatter,
+            contract_files,
+            owned_files,
+            active_diagnostics: vec![],
+            recalled_memories: vec![],
+            morphogens: MorphogenState {
+                churn: 0.60,
+                ..Default::default()
+            },
+            request_mitosis: false,
+        };
+
+        let built = build_rf_cavity_prompt(&ctx);
+        assert!(
+            !built.user.contains("ACCIDENTAL_MATTER_SECRET_LEAK"),
+            "Antimatter prompt builder must strip src/ implementation files!"
+        );
+        assert!(built.user.contains("tests/kv_props.rs"));
+        assert!(built.user.contains("UPSTREAM API UNSTABLE"));
+    }
+}
