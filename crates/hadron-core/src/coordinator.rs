@@ -149,8 +149,13 @@ impl OrganismCoordinator {
             RingKind::Linac,
         );
 
+        let readonly_manifest =
+            std::fs::read_to_string(worktrees.matter_dir.join("Cargo.toml")).ok();
         let mut contract_files: BTreeMap<PathBuf, String> =
             read_existing_files(&worktrees.matter_dir, &[PathBuf::from("src/lib.rs")]);
+        if let Some(manifest) = &readonly_manifest {
+            contract_files.insert(PathBuf::from("Cargo.toml"), manifest.clone());
+        }
         let mut bunch_plan = default_bunch_plan(&req.task);
         let mut linac_cleared = false;
 
@@ -191,14 +196,26 @@ impl OrganismCoordinator {
                 bunch_plan = plan;
             }
             if !rf.files.is_empty() {
+                let rs_only: Vec<_> = rf
+                    .files
+                    .into_iter()
+                    .filter(|f| f.path != Path::new("Cargo.toml"))
+                    .collect();
                 self.sandbox
-                    .seed_contract_files(&worktrees, &rf.files)
+                    .seed_contract_files(&worktrees, &rs_only)
                     .await?;
                 contract_files.clear();
-                for f in &rf.files {
-                    contract_files.insert(f.path.clone(), f.content.clone());
+                if let Some(manifest) = &readonly_manifest {
+                    contract_files.insert(PathBuf::from("Cargo.toml"), manifest.clone());
                 }
-                contract_particle.owned_paths = contract_files.keys().cloned().collect();
+                let mut owned_rs = Vec::new();
+                for f in &rs_only {
+                    contract_files.insert(f.path.clone(), f.content.clone());
+                    owned_rs.push(f.path.clone());
+                }
+                if !owned_rs.is_empty() {
+                    contract_particle.owned_paths = owned_rs;
+                }
             }
 
             let col = self
@@ -645,15 +662,29 @@ impl OrganismCoordinator {
                 continue;
             }
 
-            // Collision failed -> Divert Matter particles into Adaptive Immune Healer RF Cavity!
+            // Collision failed -> Route Adaptive Immune Healer to Antimatter if ONLY `tests/*` failed to compile,
+            // otherwise route Healer to Matter implementations!
             let mut combined_diags = col.diagnostics.clone();
             combined_diags.extend(det.diagnostics.clone());
             let fingerprint = compute_failure_fingerprint(&combined_diags)
                 .unwrap_or_else(|| "sps:collision_mismatch".to_string());
 
+            let heal_antimatter_only = !col.compiled
+                && !col.diagnostics.is_empty()
+                && col
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.level == crate::model::DiagnosticLevel::Error)
+                    .all(|d| d.file.starts_with("tests"));
+            let target_polarity = if heal_antimatter_only {
+                Polarity::Antimatter
+            } else {
+                Polarity::Matter
+            };
+
             for p in beam_particles
                 .iter_mut()
-                .filter(|p| p.polarity == Polarity::Matter)
+                .filter(|p| p.polarity == target_polarity)
             {
                 if p.healer_attempts >= self.config.vsm.max_healer_attempts {
                     p.status = ParticleStatus::Apoptosed {
@@ -686,8 +717,13 @@ impl OrganismCoordinator {
                         .await
                         .unwrap_or_default();
 
+                let target_wt = if p.polarity == Polarity::Antimatter {
+                    &worktrees.antimatter_dir
+                } else {
+                    &worktrees.matter_dir
+                };
                 let (_, _, diff_cap) = pid.current_state();
-                let owned_files = read_existing_files(&worktrees.matter_dir, &p.owned_paths);
+                let owned_files = read_existing_files(target_wt, &p.owned_paths);
                 let model_id = self
                     .config
                     .llm
@@ -702,7 +738,7 @@ impl OrganismCoordinator {
                     task_goal: req.task.clone(),
                     module_name: p.module_name.clone(),
                     ring: RingKind::Sps,
-                    polarity: Polarity::Matter,
+                    polarity: p.polarity,
                     contract_files: contract_files.clone(),
                     owned_files,
                     active_diagnostics: p.active_diagnostics.clone(),
@@ -714,7 +750,7 @@ impl OrganismCoordinator {
                 let rf = self.llm.execute_rf_impulse(&ctx).await?;
                 total_tokens += u64::from(rf.tokens_used);
                 self.sandbox
-                    .apply_owned_mutations(&worktrees.matter_dir, &p.owned_paths, &rf.files)
+                    .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files)
                     .await?;
 
                 pending_heal_audit = Some((

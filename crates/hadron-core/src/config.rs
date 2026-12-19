@@ -116,7 +116,7 @@ impl Default for LlmConfig {
             deep_override: None,
             allow_tier_downshift: false,
             default_temperature: 0.2,
-            max_output_tokens: 8192,
+            max_output_tokens: 32768,
         }
     }
 }
@@ -363,6 +363,70 @@ pub fn default_user_config_path() -> PathBuf {
     }
 }
 
+pub fn default_user_env_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("HADRON_ENV_FILE")
+        && !explicit.trim().is_empty()
+    {
+        return expand_tilde(Path::new(explicit.trim()));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let user_env = PathBuf::from(home).join(".config/hadron/env");
+        if user_env.is_file() {
+            return user_env;
+        }
+    }
+    let system_env = PathBuf::from("/etc/hadron/env");
+    if system_env.is_file() {
+        return system_env;
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        PathBuf::from(home).join(".config/hadron/env")
+    } else {
+        PathBuf::from("/tmp/hadron/env")
+    }
+}
+
+/// Self-loads `KEY=VALUE` pairs from `~/.config/hadron/env` (or `$HADRON_ENV_FILE` / `/etc/hadron/env`)
+/// for keys not already present in the process environment. Never prints secret values.
+pub fn load_hadron_env_file() -> Option<PathBuf> {
+    let path = default_user_env_path();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return None;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+        let Some((k, v)) = body.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        // Process environment takes precedence over file defaults.
+        if std::env::var_os(key).is_some() {
+            continue;
+        }
+        let mut val = v.trim();
+        if ((val.starts_with('"') && val.ends_with('"'))
+            || (val.starts_with('\'') && val.ends_with('\'')))
+            && val.len() >= 2
+        {
+            val = &val[1..val.len() - 1];
+        }
+        if !val.is_empty() {
+            // SAFETY: Loaded synchronously at startup during config initialization.
+            unsafe {
+                std::env::set_var(key, val);
+            }
+        }
+    }
+    Some(path)
+}
+
 impl HadronConfig {
     pub fn from_toml_str(raw: &str) -> Result<Self> {
         let mut cfg: Self =
@@ -372,6 +436,7 @@ impl HadronConfig {
     }
 
     pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
+        let _ = load_hadron_env_file();
         let candidate = if let Some(p) = explicit_path {
             Some(p.to_path_buf())
         } else if let Ok(env_cfg) = std::env::var("HADRON_CONFIG") {

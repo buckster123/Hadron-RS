@@ -24,7 +24,7 @@ default_model = "default"
 # deep_override = ""
 allow_tier_downshift = false
 default_temperature = 0.2
-max_output_tokens = 8192
+max_output_tokens = 32768
 
 [rings.linac]
 max_orbits = 4
