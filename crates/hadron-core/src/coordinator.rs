@@ -300,6 +300,8 @@ impl OrganismCoordinator {
             branch_or_patch: None,
             total_orbits,
             total_tokens,
+            final_energy: None,
+            final_particles: Vec::new(),
         });
         if let Ok(mut guard) = self.active_flight.lock() {
             *guard = None;
@@ -338,6 +340,9 @@ impl OrganismCoordinator {
             polarity: Polarity::Neutral,
             ring: RingKind::Linac,
             owned_paths: contract_particle.owned_paths.clone(),
+            initial_energy: None,
+            initial_morphogens: None,
+            initial_loc: None,
         });
 
         let readonly_manifest =
@@ -640,6 +645,9 @@ impl OrganismCoordinator {
                 polarity: Polarity::Matter,
                 ring: RingKind::Ps,
                 owned_paths: mp.owned_paths.clone(),
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
             });
             module_to_matter_id.insert(pm.module_name.clone(), mp.id);
             bunch.matter_particles.push(mp.id);
@@ -662,6 +670,9 @@ impl OrganismCoordinator {
                     polarity: Polarity::Antimatter,
                     ring: RingKind::Ps,
                     owned_paths: ap.owned_paths.clone(),
+                    initial_energy: None,
+                    initial_morphogens: None,
+                    initial_loc: None,
                 });
                 bunch.antimatter_particles.push(ap.id);
                 beam_particles.push(ap);
@@ -2349,6 +2360,9 @@ impl OrganismCoordinator {
                     polarity: Polarity::Matter,
                     ring: RingKind::Ps,
                     owned_paths: child.owned_paths.clone(),
+                    initial_energy: Some(child.energy),
+                    initial_morphogens: Some(child.morphogens),
+                    initial_loc: Some((child_loc, child_loc)),
                 });
                 child_ids.push(child.id);
                 spawned_children.push(child);
@@ -2516,6 +2530,26 @@ impl OrganismCoordinator {
             .unwrap_or_default();
         let final_composite = final_energy.composite(final_ring);
 
+        let final_particles: Vec<crate::model::HudParticleFinal> = particles
+            .iter()
+            .filter(|p| !p.is_fissioned())
+            .map(|p| {
+                let ring_for_comp = if p.polarity == Polarity::Neutral {
+                    RingKind::Linac
+                } else {
+                    final_ring
+                };
+                crate::model::HudParticleFinal {
+                    particle_id: p.id,
+                    energy: p.energy,
+                    composite: p.energy.composite(ring_for_comp),
+                    morphogens: p.morphogens,
+                    max_file_loc: p.max_single_file_loc,
+                    loc: p.max_single_file_loc,
+                }
+            })
+            .collect();
+
         let snapshot = RunStateSnapshot {
             run_id,
             task: req.task.clone(),
@@ -2549,6 +2583,8 @@ impl OrganismCoordinator {
             branch_or_patch: branch_label,
             total_orbits,
             total_tokens,
+            final_energy: Some(final_energy),
+            final_particles,
         });
         if let Ok(mut guard) = self.active_flight.lock() {
             *guard = None;

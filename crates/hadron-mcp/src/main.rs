@@ -621,7 +621,7 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
     let active_particles: Vec<&hadron_core::HudParticleRow> = hud
         .particles
         .iter()
-        .filter(|p| p.polarity != Polarity::Neutral)
+        .filter(|p| p.polarity != Polarity::Neutral && !p.fissioned)
         .collect();
     let sample_rows: Vec<&hadron_core::HudParticleRow> = if active_particles.is_empty() {
         hud.particles.iter().collect()

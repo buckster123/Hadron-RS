@@ -84,6 +84,9 @@ mod tests {
                 polarity: Polarity::Matter,
                 ring: RingKind::Ps,
                 owned_paths: vec![PathBuf::from("src/breaker.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
             },
             HadronEvent::ParticleSpawned {
                 run_id,
@@ -93,6 +96,9 @@ mod tests {
                 polarity: Polarity::Antimatter,
                 ring: RingKind::Ps,
                 owned_paths: vec![PathBuf::from("tests/breaker_adversarial.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
             },
             HadronEvent::RingTransition {
                 run_id,
@@ -174,6 +180,8 @@ mod tests {
                 branch_or_patch: Some(format!("hadron/{run_id}")),
                 total_orbits: 8,
                 total_tokens: 315_388,
+                final_energy: None,
+                final_particles: Vec::new(),
             },
         ];
 
