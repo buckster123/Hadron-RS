@@ -22,8 +22,8 @@ pub use coordinator::{
     load_run_snapshot, save_run_snapshot,
 };
 pub use dossier::{
-    CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ParticleSummary,
-    RingBreakdown, RingMetrics, RunDossier, S3HomeostatSummary, build_run_dossier,
+    CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ElementCrossSection,
+    ParticleSummary, RingBreakdown, RingMetrics, RunDossier, S3HomeostatSummary, build_run_dossier,
 };
 pub use error::{HadronError, Result};
 pub use flight::{
