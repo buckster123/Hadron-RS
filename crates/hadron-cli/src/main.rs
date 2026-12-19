@@ -6,10 +6,10 @@ use hadron_cerebro::{
 };
 use hadron_core::config::{default_user_config_path, default_user_env_path};
 use hadron_core::{
-    BroadcastEventBus, EventSink, FlightTailReader, HadronConfig, HadronEvent, HudState,
-    LandlockStatus, LlmPort, MemoryScope, OrganismCoordinator, ProviderKind, RecallQuery, RingKind,
-    RunRequest, SandboxPort, build_run_dossier, list_run_snapshots, load_run_snapshot,
-    resolve_flight_jsonl_path, save_run_snapshot,
+    BroadcastEventBus, ElementTier, EventSink, FlightTailReader, HadronConfig, HadronEvent,
+    HudState, LandlockStatus, LlmPort, MemoryScope, OrganismCoordinator, ProviderKind, RecallQuery,
+    RingKind, RunRequest, SandboxPort, build_run_dossier, list_run_snapshots, load_run_snapshot,
+    resolve_and_validate_reaction_plan, resolve_flight_jsonl_path, save_run_snapshot,
 };
 use hadron_llm::MultiProviderLlmClient;
 use hadron_sandbox::LocalSandboxAdapter;
@@ -101,6 +101,12 @@ enum Commands {
         /// Optional existing focus file(s) (`--focus src/foo.rs`) to hydrate for `Linac` `SpecArchitect` (`D16`)
         #[arg(long = "focus")]
         focus: Vec<PathBuf>,
+        /// Nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)
+        #[arg(long = "reaction")]
+        reaction: Option<String>,
+        /// Optional `default_model` override for `triple_alpha` / `Helium` ground state
+        #[arg(long = "model")]
+        model: Option<String>,
         #[arg(long, value_enum, default_value = "lhc")]
         target_ring: CliRing,
         #[arg(long)]
@@ -211,6 +217,8 @@ async fn main() -> Result<()> {
             repo,
             package,
             focus,
+            reaction,
+            model,
             target_ring,
             apply,
             max_budget_usd,
@@ -218,6 +226,9 @@ async fn main() -> Result<()> {
             tui,
             auto_exit_tui,
         } => {
+            if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
+                cfg.llm.default_model = m;
+            }
             if let Some(b) = max_budget_usd {
                 cfg.max_budget_usd = b;
             }
@@ -230,6 +241,7 @@ async fn main() -> Result<()> {
                 repo,
                 package,
                 focus,
+                reaction,
                 target_ring.into(),
                 apply,
                 tui,
@@ -259,6 +271,7 @@ async fn main() -> Result<()> {
                 snap.workspace_path,
                 None,
                 Vec::new(),
+                snap.reaction,
                 snap.target_ring,
                 false,
                 false,
@@ -459,12 +472,13 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
         _ => "UNSET (loopback/local endpoints still usable)".to_string(),
     };
     println!(
-        "  {} {:<14} provider={} base_url={} model={} {}=[{}]",
+        "  {} {:<14} provider={} base_url={} model={} reaction={} {}=[{}]",
         "•".cyan(),
         "rf-cavity",
         cfg.llm.provider.as_str(),
         cfg.llm.base_url,
         cfg.llm.default_model,
+        cfg.topology.default_reaction,
         cfg.llm.api_key_env,
         key_status
     );
@@ -479,15 +493,31 @@ async fn cmd_models(cfg: &HadronConfig) -> Result<()> {
         cfg.llm.base_url
     );
     println!(
-        "  Role bindings: default=`{}` fast_override=`{:?}` deep_override=`{:?}` allow_tier_downshift={}",
+        "  Role bindings: default=`{}` reaction=`{}` coulomb_escalation={} allow_tier_downshift={}",
         cfg.llm.default_model,
-        cfg.llm.fast_override,
-        cfg.llm.deep_override,
+        cfg.topology.default_reaction,
+        cfg.topology.allow_coulomb_escalation,
         cfg.llm.allow_tier_downshift
     );
 
     let client = MultiProviderLlmClient::new(cfg.llm.clone())?;
     let models = client.list_models().await?;
+    if let Ok(plan) = resolve_and_validate_reaction_plan(&cfg.llm, &cfg.topology, None, &models) {
+        let bindings: Vec<String> = ElementTier::ALL
+            .into_iter()
+            .filter_map(|t| {
+                plan.tier_models
+                    .get(&t)
+                    .map(|m| format!("{}(Z={})=`{m}`", t.symbol(), t.atomic_number()))
+            })
+            .collect();
+        println!(
+            "  Active reaction `{}` ({}): {}",
+            plan.topology.name,
+            plan.topology.formula,
+            bindings.join(", ")
+        );
+    }
     println!("  Discovered {} models:", models.len());
     for m in models.iter().take(50) {
         let active_marker = if m.id == cfg.llm.default_model {
@@ -512,6 +542,7 @@ async fn cmd_run(
     repo: PathBuf,
     target_package: Option<String>,
     focus_paths: Vec<PathBuf>,
+    reaction: Option<String>,
     target_ring: RingKind,
     apply: bool,
     use_tui: bool,
@@ -541,6 +572,7 @@ async fn cmd_run(
                 apply_on_extract: apply,
                 target_package,
                 focus_paths,
+                reaction,
             },
             auto_exit_tui,
         )
@@ -692,6 +724,26 @@ async fn cmd_run(
                     );
                     break;
                 }
+                HadronEvent::CoulombBarrierIgnited {
+                    module_name,
+                    ring,
+                    from_tier,
+                    to_tier,
+                    model_id,
+                    trigger,
+                    ..
+                } => {
+                    println!(
+                        "  {} [{}] Coulomb tunneling `{}`: {} -> {} (`{}`) — {}",
+                        "⚡".yellow().bold(),
+                        ring.as_str().to_uppercase(),
+                        module_name,
+                        from_tier.symbol(),
+                        to_tier.symbol(),
+                        model_id,
+                        trigger
+                    );
+                }
                 _ => {}
             }
         }
@@ -707,6 +759,7 @@ async fn cmd_run(
             apply_on_extract: apply,
             target_package,
             focus_paths,
+            reaction,
         })
         .await?;
 

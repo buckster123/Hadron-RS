@@ -82,7 +82,8 @@ async fn main() -> Result<()> {
         )
         .on_receive_request(
             async move |req: PromptRequest, responder, cx| {
-                let task_text = extract_prompt_text(&req.prompt);
+                let raw_prompt = extract_prompt_text(&req.prompt);
+                let (reaction_override, task_text) = parse_acp_reaction_prefix(&raw_prompt);
                 let session_id = req.session_id.clone();
 
                 let cwd = {
@@ -219,6 +220,33 @@ async fn main() -> Result<()> {
                                     ),
                                 );
                             }
+                            HadronEvent::CoulombBarrierIgnited {
+                                ring,
+                                polarity,
+                                module_name,
+                                orbit,
+                                from_tier,
+                                to_tier,
+                                model_id,
+                                trigger,
+                                ..
+                            } => {
+                                let _ = send_text_chunk(
+                                    &cx_stream,
+                                    &sid_stream,
+                                    format!(
+                                        "⚡ `[{} · {} · orbit {}]` Coulomb barrier `{}` → `{}` (`{}`) on `{}` ({})\n",
+                                        ring.as_str(),
+                                        polarity.as_str(),
+                                        orbit,
+                                        from_tier.symbol(),
+                                        to_tier.symbol(),
+                                        model_id,
+                                        module_name,
+                                        trigger
+                                    ),
+                                );
+                            }
                             HadronEvent::RunCompleted { .. } => break,
                             _ => {}
                         }
@@ -235,6 +263,7 @@ async fn main() -> Result<()> {
                         apply_on_extract: false,
                         target_package: None,
                         focus_paths: Vec::new(),
+                        reaction: reaction_override,
                     })
                     .await;
                 let _ = stream_task.await;
@@ -352,6 +381,31 @@ fn extract_prompt_text(blocks: &[ContentBlock]) -> String {
         }
     }
     parts.join("\n")
+}
+
+/// Optional ACP prompt directive allowing IDE users to override the reaction topology per prompt
+/// via `/reaction <preset> <task>` or `@reaction:<preset> <task>`.
+fn parse_acp_reaction_prefix(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("/reaction ") {
+        let mut iter = rest.trim_start().splitn(2, char::is_whitespace);
+        if let (Some(rxn), Some(task)) = (iter.next(), iter.next())
+            && !rxn.is_empty()
+            && !task.trim().is_empty()
+        {
+            return (Some(rxn.trim().to_string()), task.trim().to_string());
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("@reaction:") {
+        let mut iter = rest.splitn(2, char::is_whitespace);
+        if let (Some(rxn), Some(task)) = (iter.next(), iter.next())
+            && !rxn.is_empty()
+            && !task.trim().is_empty()
+        {
+            return (Some(rxn.trim().to_string()), task.trim().to_string());
+        }
+    }
+    (None, raw.to_string())
 }
 
 fn send_text_chunk(

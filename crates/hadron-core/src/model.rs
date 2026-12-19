@@ -255,6 +255,21 @@ pub struct Particle {
     /// Optional VSM `System 4` binding ruling injected on the particle's next RF orbit (`D17`).
     #[serde(default)]
     pub pending_s4_ruling: Option<String>,
+    /// Active failure fingerprint tracked for orbit-scoped Coulomb-barrier tunneling (`D18`).
+    #[serde(default)]
+    pub active_failure_fingerprint: Option<String>,
+    /// Consecutive orbits failing on `active_failure_fingerprint` (`D18`).
+    #[serde(default)]
+    pub consecutive_fingerprint_failures: u32,
+    /// Set when `VSM S2` detects an AST-hash limit cycle on `K < 1.0`, igniting Coulomb tunneling (`D18`).
+    #[serde(default)]
+    pub s2_oscillating: bool,
+    /// Completed Coulomb-tier repair impulses on `active_failure_fingerprint` (`D18` gate before `System 4`).
+    #[serde(default)]
+    pub coulomb_attempts_on_fingerprint: u32,
+    /// Most recent `ElementTier` executed by this particle (`D18`).
+    #[serde(default)]
+    pub current_element_tier: Option<ElementTier>,
     pub history: Vec<OrbitSnapshot>,
     pub status: ParticleStatus,
     pub created_at: DateTime<Utc>,
@@ -299,6 +314,11 @@ impl Particle {
             last_pub_api_hash: 0,
             active_diagnostics: Vec::new(),
             pending_s4_ruling: None,
+            active_failure_fingerprint: None,
+            consecutive_fingerprint_failures: 0,
+            s2_oscillating: false,
+            coulomb_attempts_on_fingerprint: 0,
+            current_element_tier: None,
             history: Vec::new(),
             status: ParticleStatus::Circulating {
                 ring: initial_ring,
@@ -926,6 +946,8 @@ pub struct RunStateSnapshot {
     pub task: String,
     pub workspace_path: PathBuf,
     pub target_ring: RingKind,
+    #[serde(default)]
+    pub reaction: Option<String>,
     pub status: String,
     pub bunches: Vec<Bunch>,
     pub particles: Vec<Particle>,

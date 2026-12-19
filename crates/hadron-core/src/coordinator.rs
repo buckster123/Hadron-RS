@@ -16,7 +16,7 @@ use crate::ports::{
     MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
     SandboxPackageScope, SandboxPort, System4Request,
 };
-use crate::topology::resolve_and_validate_reaction_plan;
+use crate::topology::{ElementTier, ResolvedReactionPlan, resolve_and_validate_reaction_plan};
 use crate::vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,
     ContractAmendmentKind, CycleCheckOutcome, System3PidController, System4GateTracker,
@@ -42,6 +42,8 @@ pub struct RunRequest {
     pub target_package: Option<String>,
     #[serde(default)]
     pub focus_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub reaction: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,6 +152,14 @@ impl OrganismCoordinator {
             *guard = Some(Arc::new(rec));
         }
 
+        let active_reaction_label = req
+            .reaction
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.topology.default_reaction.as_str())
+            .to_string();
+
         // Persist an initial `"circulating"` snapshot immediately so `hadron_poll` / `hadron_status`
         // observe the run before the first Linac RF impulse finishes.
         let initial_snap = RunStateSnapshot {
@@ -157,6 +167,7 @@ impl OrganismCoordinator {
             task: req.task.clone(),
             workspace_path: req.workspace_path.clone(),
             target_ring: req.target_ring,
+            reaction: Some(active_reaction_label.clone()),
             status: "circulating".to_string(),
             bunches: Vec::new(),
             particles: Vec::new(),
@@ -175,7 +186,7 @@ impl OrganismCoordinator {
             task: req.task.clone(),
             target_ring: req.target_ring,
             workspace_path: Some(req.workspace_path.clone()),
-            reaction: Some(self.config.topology.default_reaction.clone()),
+            reaction: Some(active_reaction_label),
         });
 
         let boot_res = tokio::select! {
@@ -201,10 +212,10 @@ impl OrganismCoordinator {
                 } else {
                     Vec::new()
                 };
-                let _reaction_plan = resolve_and_validate_reaction_plan(
+                let reaction_plan = resolve_and_validate_reaction_plan(
                     &self.config.llm,
                     &self.config.topology,
-                    None,
+                    req.reaction.as_deref(),
                     &discovered_models,
                 )?;
                 if self
@@ -280,12 +291,12 @@ impl OrganismCoordinator {
                         .await;
                     return Err(e);
                 }
-                Ok((wt, skeleton, pkg_scope, effective_root))
+                Ok((wt, skeleton, pkg_scope, effective_root, reaction_plan))
             } => res,
         };
 
-        let (worktrees, skeleton, pkg_scope, effective_ws_root) = match boot_res {
-            Ok(quad) => quad,
+        let (worktrees, skeleton, pkg_scope, effective_ws_root, reaction_plan) = match boot_res {
+            Ok(quint) => quint,
             Err(err) => {
                 self.finalize_aborted_or_failed_run(&req, run_id, &err)
                     .await;
@@ -295,6 +306,7 @@ impl OrganismCoordinator {
 
         let mut req_resolved = req.clone();
         req_resolved.workspace_path = effective_ws_root.clone();
+        req_resolved.reaction = Some(reaction_plan.topology.name.clone());
 
         let run_res = tokio::select! {
             biased;
@@ -308,6 +320,7 @@ impl OrganismCoordinator {
                 worktrees.clone(),
                 skeleton,
                 pkg_scope,
+                reaction_plan,
             ) => res,
         };
 
@@ -340,6 +353,7 @@ impl OrganismCoordinator {
                 task: req.task.clone(),
                 workspace_path: req.workspace_path.clone(),
                 target_ring: req.target_ring,
+                reaction: req.reaction.clone(),
                 status: status_label.to_string(),
                 bunches: Vec::new(),
                 particles: Vec::new(),
@@ -406,6 +420,7 @@ impl OrganismCoordinator {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_rings_inner(
         &self,
         req: RunRequest,
@@ -414,6 +429,7 @@ impl OrganismCoordinator {
         worktrees: BunchWorktrees,
         skeleton: RepoSkeleton,
         pkg_scope: SandboxPackageScope,
+        reaction_plan: ResolvedReactionPlan,
     ) -> Result<RunReport> {
         let mut pid = System3PidController::new(self.config.vsm.clone());
         let mut total_orbits = 0u32;
@@ -491,11 +507,14 @@ impl OrganismCoordinator {
             } else {
                 diff_cap
             };
-            let model_id = self
-                .config
-                .llm
-                .resolve_model(ModelRole::SpecArchitect, false)
-                .to_string();
+            let (linac_tier, linac_model_ref) = reaction_plan.select_role_tier_and_model(
+                ModelRole::SpecArchitect,
+                false,
+                false,
+                false,
+            );
+            let model_id = linac_model_ref.to_string();
+            contract_particle.current_element_tier = Some(linac_tier);
 
             self.emit(HadronEvent::OctantEntered {
                 run_id,
@@ -505,12 +524,15 @@ impl OrganismCoordinator {
                 ring: RingKind::Linac,
                 octant: Octant::RfCavity,
                 orbit: contract_particle.orbit_count,
-                detail: format!("role=SpecArchitect model={model_id} diff_cap={linac_diff_cap}"),
+                detail: format!(
+                    "role=SpecArchitect tier={} model={model_id} diff_cap={linac_diff_cap}",
+                    linac_tier.symbol()
+                ),
             });
 
             let ctx = RfPromptContext {
                 role: ModelRole::SpecArchitect,
-                model_id,
+                model_id: model_id.clone(),
                 temperature: self.config.llm.default_temperature,
                 diff_line_cap: linac_diff_cap,
                 task_goal: req.task.clone(),
@@ -545,6 +567,18 @@ impl OrganismCoordinator {
                 Err(e) => return Err(e),
             };
             total_tokens += u64::from(rf.tokens_used);
+            self.emit(HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Linac,
+                role: ModelRole::SpecArchitect,
+                particle_id: Some(contract_particle.id),
+                module_name: contract_particle.module_name.clone(),
+                polarity: Polarity::Neutral,
+                model_id,
+                element_tier: linac_tier,
+                coulomb_ignited: false,
+                tokens_used: rf.tokens_used,
+            });
 
             let (norm_plan_opt, rs_only) = match normalize_and_validate_linac_delta(
                 &skeleton,
@@ -947,6 +981,28 @@ impl OrganismCoordinator {
                 let effective_contracts =
                     build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
                 let s4_binding_ruling = p.pending_s4_ruling.take();
+                let (role, selected_tier, selected_model, coulomb_ignited, coulomb_event) =
+                    evaluate_ps_particle_tier_selection(
+                        p,
+                        &reaction_plan,
+                        downshift_requested,
+                        self.config.rings.ps.min_focus,
+                    );
+                if let Some((from_tier, trigger)) = coulomb_event {
+                    self.emit(HadronEvent::CoulombBarrierIgnited {
+                        run_id,
+                        bunch_id,
+                        particle_id: p.id,
+                        module_name: p.module_name.clone(),
+                        polarity: p.polarity,
+                        ring: RingKind::Ps,
+                        orbit: p.orbit_count,
+                        from_tier,
+                        to_tier: selected_tier,
+                        model_id: selected_model.clone(),
+                        trigger,
+                    });
+                }
 
                 prepared_inputs.push(PsOrbitInput {
                     particle: p.clone(),
@@ -957,7 +1013,10 @@ impl OrganismCoordinator {
                     cytokinesis_stem,
                     prompt_owned_files,
                     effective_contracts,
-                    downshift_requested,
+                    role,
+                    element_tier: selected_tier,
+                    model_id: selected_model,
+                    coulomb_ignited,
                     s4_binding_ruling,
                     repo_skeleton_summary: skeleton
                         .is_brownfield
@@ -1061,11 +1120,21 @@ impl OrganismCoordinator {
                 &self.config.morphogens,
             );
 
-            // VSM System 4 Gate B (`D17`): 3 consecutive `PS` `K == 0.0` orbits on the same
-            // contract-boundary `rustc` error code with a structured `AmendmentPetition`.
+            // VSM System 4 Gate B (`D17` + `D18`): 3 consecutive `PS` `K == 0.0` orbits on the same
+            // contract-boundary `rustc` error code with a structured `AmendmentPetition` (gated on
+            // `>= 1` Coulomb-tier attempt when `coulomb_healer > ps_matter`).
             for (petitioner_id, matter_petition) in ps_gate_b_petitions {
                 if bunch.s4_amendments_used >= self.config.vsm.max_s4_amendments {
                     break;
+                }
+                if reaction_plan.topology.coulomb_healer > reaction_plan.topology.ps_matter {
+                    let tried_coulomb = beam_particles
+                        .iter()
+                        .find(|p| p.id == petitioner_id)
+                        .is_some_and(|p| p.coulomb_attempts_on_fingerprint >= 1);
+                    if !tried_coulomb {
+                        continue;
+                    }
                 }
                 let det_diag = beam_particles
                     .iter()
@@ -1077,6 +1146,7 @@ impl OrganismCoordinator {
                         run_id,
                         RingKind::Ps,
                         &req.task,
+                        &reaction_plan,
                         &skeleton,
                         &pkg_scope,
                         &entry_rel,
@@ -1236,7 +1306,8 @@ impl OrganismCoordinator {
         }
 
         let mut sps_cleared = false;
-        let mut pending_heal_audit: Option<(String, Option<String>, String)> = None;
+        let mut pending_heal_audit: Option<(String, Option<String>, String, ElementTier, bool)> =
+            None;
         let mut escalate_antimatter_roots: Vec<String> = Vec::new();
         let mut last_matter_petition: Option<AmendmentPetition> = None;
 
@@ -1319,13 +1390,17 @@ impl OrganismCoordinator {
                 && luminosity >= self.config.rings.sps.min_luminosity;
 
             // Stage 4 Immune Remodeling if a Healer repair ran on the immediately preceding orbit!
-            if let Some((fp, applied_skill, summary)) = pending_heal_audit.take() {
+            if let Some((fp, applied_skill, summary, heal_tier, heal_coulomb)) =
+                pending_heal_audit.take()
+            {
                 let _ = record_healing_remodeling(
                     self.memory.as_ref(),
                     applied_skill.as_deref(),
                     &fp,
                     &summary,
                     collision_passed,
+                    Some(heal_tier),
+                    heal_coulomb,
                 )
                 .await;
                 self.emit(HadronEvent::CerebroActivity {
@@ -1335,16 +1410,18 @@ impl OrganismCoordinator {
                     } else {
                         "immune_loss".to_string()
                     },
-                    scope_label: "shared (hadron:healer)".to_string(),
+                    scope_label: format!("shared (hadron:healer · {})", heal_tier.symbol()),
                     count: 1,
                     has_champion: collision_passed,
                     detail: format!(
-                        "{} for `{fp}`: {summary}",
+                        "{} [element:{}{}] for `{fp}`: {summary}",
                         if collision_passed {
                             "Minted Procedural repair skill"
                         } else {
                             "Recorded Affective dead-end"
-                        }
+                        },
+                        heal_tier.as_str(),
+                        if heal_coulomb { " ⚡" } else { "" }
                     ),
                 });
             }
@@ -1352,6 +1429,14 @@ impl OrganismCoordinator {
             let _ = pid.observe_orbit(!collision_passed, 0.2);
 
             if collision_passed {
+                for p in &mut beam_particles {
+                    if !p.is_fissioned() {
+                        p.active_failure_fingerprint = None;
+                        p.consecutive_fingerprint_failures = 0;
+                        p.s2_oscillating = false;
+                        p.coulomb_attempts_on_fingerprint = 0;
+                    }
+                }
                 bunch.contract_frozen_orbits += 1;
                 let min_comp = beam_particles
                     .iter()
@@ -1544,11 +1629,52 @@ impl OrganismCoordinator {
                 };
                 let (_, _, diff_cap) = pid.current_state();
                 let owned_files = read_existing_files(target_wt, &p.owned_paths);
-                let model_id = self
-                    .config
-                    .llm
-                    .resolve_model(ModelRole::Healer, false)
-                    .to_string();
+
+                // Orbit-scoped SPS Coulomb tunneling & ground-state relaxation (`D18`):
+                if p.active_failure_fingerprint.as_deref() == Some(fingerprint.as_str()) {
+                    p.consecutive_fingerprint_failures += 1;
+                } else {
+                    p.active_failure_fingerprint = Some(fingerprint.clone());
+                    p.consecutive_fingerprint_failures = 1;
+                    p.coulomb_attempts_on_fingerprint = 0;
+                }
+                let sps_coulomb_trigger = if reaction_plan.topology.has_coulomb_upshift()
+                    && (p.s2_oscillating
+                        || p.consecutive_fingerprint_failures
+                            >= reaction_plan.coulomb_barrier_attempts)
+                {
+                    Some(format!(
+                        "{} consecutive SPS failures on `{fingerprint}`",
+                        p.consecutive_fingerprint_failures
+                    ))
+                } else {
+                    None
+                };
+                let sps_coulomb_ignited = sps_coulomb_trigger.is_some();
+                let (healer_tier, healer_model_ref) = reaction_plan.select_role_tier_and_model(
+                    ModelRole::Healer,
+                    p.polarity == Polarity::Antimatter,
+                    sps_coulomb_ignited,
+                    false,
+                );
+                let model_id = healer_model_ref.to_string();
+                p.current_element_tier = Some(healer_tier);
+                if let Some(trigger) = sps_coulomb_trigger {
+                    p.coulomb_attempts_on_fingerprint += 1;
+                    self.emit(HadronEvent::CoulombBarrierIgnited {
+                        run_id,
+                        bunch_id,
+                        particle_id: p.id,
+                        module_name: p.module_name.clone(),
+                        polarity: p.polarity,
+                        ring: RingKind::Sps,
+                        orbit: p.orbit_count,
+                        from_tier: reaction_plan.topology.base_healer,
+                        to_tier: healer_tier,
+                        model_id: model_id.clone(),
+                        trigger,
+                    });
+                }
 
                 self.emit(HadronEvent::OctantEntered {
                     run_id,
@@ -1558,14 +1684,18 @@ impl OrganismCoordinator {
                     ring: RingKind::Sps,
                     octant: Octant::RfCavity,
                     orbit: p.orbit_count,
-                    detail: format!("role=Healer model={model_id} fp={fingerprint}"),
+                    detail: format!(
+                        "role=Healer tier={}{} model={model_id} fp={fingerprint}",
+                        healer_tier.symbol(),
+                        if sps_coulomb_ignited { "⚡" } else { "" }
+                    ),
                 });
 
                 let healer_contracts =
                     build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
                 let ctx = RfPromptContext {
                     role: ModelRole::Healer,
-                    model_id,
+                    model_id: model_id.clone(),
                     temperature: (self.config.llm.default_temperature - 0.1).max(0.0),
                     diff_line_cap: diff_cap,
                     task_goal: req.task.clone(),
@@ -1604,6 +1734,18 @@ impl OrganismCoordinator {
                     Err(e) => return Err(e),
                 };
                 total_tokens += u64::from(rf.tokens_used);
+                self.emit(HadronEvent::RfImpulseCompleted {
+                    run_id,
+                    ring: RingKind::Sps,
+                    role: ModelRole::Healer,
+                    particle_id: Some(p.id),
+                    module_name: p.module_name.clone(),
+                    polarity: p.polarity,
+                    model_id,
+                    element_tier: healer_tier,
+                    coulomb_ignited: sps_coulomb_ignited,
+                    tokens_used: rf.tokens_used,
+                });
                 self.sandbox
                     .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files, &rf.delete_files)
                     .await?;
@@ -1707,6 +1849,8 @@ impl OrganismCoordinator {
                         fingerprint.clone(),
                         rf.applied_skill_id.clone(),
                         rf.summary.clone(),
+                        healer_tier,
+                        sps_coulomb_ignited,
                     ));
                 } else if p.polarity == Polarity::Matter {
                     if last_matter_petition.is_none() && !rf.summary.trim().is_empty() {
@@ -1769,85 +1913,111 @@ impl OrganismCoordinator {
                             bilateral_implicated.push(bp.id);
                         }
                     }
-                    let det_diag = format_diagnostics_for_s4(&combined_diags);
-                    let outcome = self
-                        .execute_system4_arbitration(
-                            run_id,
-                            RingKind::Sps,
-                            &req.task,
-                            &skeleton,
-                            &pkg_scope,
-                            &entry_rel,
-                            &manifest_rel,
-                            &src_root_str,
-                            &worktrees,
-                            &mut bunch,
-                            &mut contract_particle,
-                            &mut contract_files,
-                            &mut last_green_antimatter,
-                            &mut beam_particles,
-                            &bilateral_implicated,
-                            &det_diag,
-                            last_matter_petition.take(),
-                            current_antimatter_petition.take(),
-                            &mut total_tokens,
-                            &mut algedonic_alerts,
-                        )
-                        .await?;
-                    match outcome {
-                        S4ExecutionOutcome::Rejected { target_beam } => {
-                            for bp in &mut beam_particles {
-                                if bp.polarity == target_beam
-                                    && (bilateral_implicated.is_empty()
-                                        || bilateral_implicated.contains(&bp.id))
-                                {
-                                    bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                    // `D18` Coulomb-before-System-4 guard: when `coulomb_healer > base_healer`,
+                    // require at least 1 completed Coulomb-tier repair attempt on `fingerprint`
+                    // before invoking `System 4`, promoting implicated `Matter` across the Coulomb
+                    // barrier on the next revolution if not yet attempted!
+                    let tried_coulomb = !reaction_plan.topology.has_coulomb_upshift()
+                        || beam_particles.iter().any(|bp| {
+                            (bilateral_implicated.is_empty()
+                                || bilateral_implicated.contains(&bp.id))
+                                && bp.coulomb_attempts_on_fingerprint >= 1
+                        });
+                    if !tried_coulomb {
+                        for bp in &mut beam_particles {
+                            if bp.polarity == Polarity::Matter
+                                && !bp.is_fissioned()
+                                && (bilateral_implicated.is_empty()
+                                    || bilateral_implicated.contains(&bp.id))
+                            {
+                                bp.active_failure_fingerprint = Some(fingerprint.clone());
+                                bp.consecutive_fingerprint_failures =
+                                    reaction_plan.coulomb_barrier_attempts;
+                            }
+                        }
+                    } else {
+                        let det_diag = format_diagnostics_for_s4(&combined_diags);
+                        let outcome = self
+                            .execute_system4_arbitration(
+                                run_id,
+                                RingKind::Sps,
+                                &req.task,
+                                &reaction_plan,
+                                &skeleton,
+                                &pkg_scope,
+                                &entry_rel,
+                                &manifest_rel,
+                                &src_root_str,
+                                &worktrees,
+                                &mut bunch,
+                                &mut contract_particle,
+                                &mut contract_files,
+                                &mut last_green_antimatter,
+                                &mut beam_particles,
+                                &bilateral_implicated,
+                                &det_diag,
+                                last_matter_petition.take(),
+                                current_antimatter_petition.take(),
+                                &mut total_tokens,
+                                &mut algedonic_alerts,
+                            )
+                            .await?;
+                        match outcome {
+                            S4ExecutionOutcome::Rejected { target_beam } => {
+                                for bp in &mut beam_particles {
+                                    if bp.polarity == target_beam
+                                        && (bilateral_implicated.is_empty()
+                                            || bilateral_implicated.contains(&bp.id))
+                                    {
+                                        bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                                    }
+                                }
+                                if target_beam == Polarity::Antimatter {
+                                    escalate_antimatter_roots = escalated_anti_roots;
                                 }
                             }
-                            if target_beam == Polarity::Antimatter {
-                                escalate_antimatter_roots = escalated_anti_roots;
-                            }
-                        }
-                        S4ExecutionOutcome::ClarifiedDocOnly => {
-                            pending_heal_audit = None;
-                            s4_gates.clear_sps_history();
-                            for bp in &mut beam_particles {
-                                if bilateral_implicated.is_empty()
-                                    || bilateral_implicated.contains(&bp.id)
-                                {
-                                    bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                            S4ExecutionOutcome::ClarifiedDocOnly => {
+                                pending_heal_audit = None;
+                                s4_gates.clear_sps_history();
+                                for bp in &mut beam_particles {
+                                    if bilateral_implicated.is_empty()
+                                        || bilateral_implicated.contains(&bp.id)
+                                    {
+                                        bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                                    }
                                 }
                             }
-                        }
-                        S4ExecutionOutcome::AmendedSignatures { affected_ids } => {
-                            pending_heal_audit = None;
-                            s4_gates.clear_sps_history();
-                            if !affected_ids.is_empty() {
-                                self.reconcile_affected_particles_in_ps(
-                                    run_id,
-                                    bunch_id,
-                                    &req.task,
-                                    &skeleton,
-                                    &worktrees,
-                                    &pkg_scope,
-                                    &src_root_str,
-                                    &tests_root_str,
-                                    &frozen_contract_mem_id,
-                                    &contract_files,
-                                    &mut bunch,
-                                    &mut last_green_antimatter,
-                                    &mut beam_particles,
-                                    &affected_ids,
-                                    &mut pid,
-                                    &mut downshift_requested,
-                                    &mut total_orbits,
-                                    &mut total_tokens,
-                                    &mut algedonic_alerts,
-                                )
-                                .await?;
+                            S4ExecutionOutcome::AmendedSignatures { affected_ids } => {
+                                pending_heal_audit = None;
+                                s4_gates.clear_sps_history();
+                                if !affected_ids.is_empty() {
+                                    self.reconcile_affected_particles_in_ps(
+                                        run_id,
+                                        bunch_id,
+                                        &req.task,
+                                        &reaction_plan,
+                                        &skeleton,
+                                        &worktrees,
+                                        &pkg_scope,
+                                        &src_root_str,
+                                        &tests_root_str,
+                                        &frozen_contract_mem_id,
+                                        &contract_files,
+                                        &mut bunch,
+                                        &mut last_green_antimatter,
+                                        &mut beam_particles,
+                                        &affected_ids,
+                                        &mut pid,
+                                        &mut downshift_requested,
+                                        &mut total_orbits,
+                                        &mut total_tokens,
+                                        &mut algedonic_alerts,
+                                    )
+                                    .await?;
+                                }
                             }
+                            S4ExecutionOutcome::InvalidRejectedBySandbox => {}
                         }
-                        S4ExecutionOutcome::InvalidRejectedBySandbox => {}
                     }
                 }
             }
@@ -1995,15 +2165,17 @@ impl OrganismCoordinator {
             && luminosity >= self.config.rings.sps.min_luminosity
             && col.ast_audit.betrayals.is_empty()
         {
-            let critic_model = self
-                .config
-                .llm
-                .resolve_model(ModelRole::CoherenceCritic, false)
-                .to_string();
+            let (critic_tier, critic_model_ref) = reaction_plan.select_role_tier_and_model(
+                ModelRole::CoherenceCritic,
+                false,
+                false,
+                false,
+            );
+            let critic_model = critic_model_ref.to_string();
             let verdict = self
                 .llm
                 .evaluate_coherence(&CoherenceRequest {
-                    model_id: critic_model,
+                    model_id: critic_model.clone(),
                     task_goal: req.task.clone(),
                     contract_files: contract_files.clone(),
                     final_diff_summary: format!(
@@ -2013,6 +2185,18 @@ impl OrganismCoordinator {
                 })
                 .await?;
             total_tokens += u64::from(verdict.tokens_used);
+            self.emit(HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Lhc,
+                role: ModelRole::CoherenceCritic,
+                particle_id: Some(contract_particle.id),
+                module_name: "critic::lhc".to_string(),
+                polarity: Polarity::Neutral,
+                model_id: critic_model,
+                element_tier: critic_tier,
+                coulomb_ignited: false,
+                tokens_used: verdict.tokens_used,
+            });
             verdict.coherence_score
         } else {
             0.0
@@ -2114,18 +2298,10 @@ impl OrganismCoordinator {
             });
         }
 
-        let role = if inp.is_quarantined || particle.morphogens.inflammation >= 0.70 {
-            ModelRole::Healer
-        } else if particle.polarity == Polarity::Matter {
-            ModelRole::MatterCoder
-        } else {
-            ModelRole::AntimatterFalsifier
-        };
-        let model_id = self
-            .config
-            .llm
-            .resolve_model(role, inp.downshift_requested)
-            .to_string();
+        let role = inp.role;
+        let element_tier = inp.element_tier;
+        let model_id = inp.model_id;
+        let coulomb_ignited = inp.coulomb_ignited;
         let temp = if inp.is_quarantined {
             (self.config.llm.default_temperature - 0.15).max(0.0)
         } else {
@@ -2142,13 +2318,15 @@ impl OrganismCoordinator {
             octant: Octant::RfCavity,
             orbit: particle.orbit_count,
             detail: format!(
-                "role={role:?} model={model_id} diff_cap={}",
+                "role={role:?} tier={}{} model={model_id} diff_cap={}",
+                element_tier.symbol(),
+                if coulomb_ignited { "⚡" } else { "" },
                 inp.effective_diff_cap
             ),
         });
         let ctx = RfPromptContext {
             role,
-            model_id,
+            model_id: model_id.clone(),
             temperature: temp,
             diff_line_cap: inp.effective_diff_cap,
             task_goal: task_goal.to_string(),
@@ -2180,6 +2358,18 @@ impl OrganismCoordinator {
             }
             Err(e) => return Err(e),
         };
+        self.emit(HadronEvent::RfImpulseCompleted {
+            run_id: particle.run_id,
+            ring: RingKind::Ps,
+            role,
+            particle_id: Some(particle.id),
+            module_name: particle.module_name.clone(),
+            polarity: particle.polarity,
+            model_id,
+            element_tier,
+            coulomb_ignited,
+            tokens_used: rf.tokens_used,
+        });
 
         // 3. Hydrate isolated per-orbit Last-Known-Good (`LKG`) scratch overlay (`D14`)!
         let wt_parent = worktrees
@@ -2497,6 +2687,25 @@ impl OrganismCoordinator {
         let orbit_failed = !col.compiled || has_betrayal;
         let s2_oscillation = matches!(cycle, CycleCheckOutcome::OscillationDetected { .. });
         let is_hard_failure = kinetic == 0.0 || has_betrayal || s2_oscillation;
+
+        // Orbit-scoped PS Coulomb tracker & immediate ground-state relaxation (`D18`):
+        if kinetic >= 1.0 && !has_betrayal {
+            particle.active_failure_fingerprint = None;
+            particle.consecutive_fingerprint_failures = 0;
+            particle.s2_oscillating = false;
+            particle.coulomb_attempts_on_fingerprint = 0;
+        } else {
+            let fp = compute_failure_fingerprint(&particle.active_diagnostics)
+                .unwrap_or_else(|| "ps:compile_err".to_string());
+            if particle.active_failure_fingerprint.as_deref() == Some(fp.as_str()) {
+                particle.consecutive_fingerprint_failures += 1;
+            } else {
+                particle.active_failure_fingerprint = Some(fp);
+                particle.consecutive_fingerprint_failures = 1;
+                particle.coulomb_attempts_on_fingerprint = 0;
+            }
+            particle.s2_oscillating = s2_oscillation;
+        }
         let dir = pid.observe_orbit_wave(
             particle.orbit_count,
             is_hard_failure,
@@ -2885,6 +3094,7 @@ impl OrganismCoordinator {
             task: req.task.clone(),
             workspace_path: req.workspace_path.clone(),
             target_ring: req.target_ring,
+            reaction: req.reaction.clone(),
             status: status.to_string(),
             bunches: vec![bunch.clone()],
             particles,
@@ -2966,6 +3176,7 @@ impl OrganismCoordinator {
             task: req.task.clone(),
             workspace_path: req.workspace_path.clone(),
             target_ring: req.target_ring,
+            reaction: req.reaction.clone(),
             status: if extracted {
                 "extracted".to_string()
             } else {
@@ -3086,6 +3297,7 @@ impl OrganismCoordinator {
         run_id: Uuid,
         current_ring: RingKind,
         task_goal: &str,
+        reaction_plan: &ResolvedReactionPlan,
         skeleton: &RepoSkeleton,
         pkg_scope: &SandboxPackageScope,
         entry_rel: &Path,
@@ -3127,11 +3339,13 @@ impl OrganismCoordinator {
             .await
             .unwrap_or_default();
 
-        let model_id = self
-            .config
-            .llm
-            .resolve_model(ModelRole::System4Architect, false)
-            .to_string();
+        let (s4_tier, s4_model_ref) = reaction_plan.select_role_tier_and_model(
+            ModelRole::System4Architect,
+            false,
+            false,
+            false,
+        );
+        let model_id = s4_model_ref.to_string();
         self.emit(HadronEvent::OctantEntered {
             run_id,
             particle_id: contract_particle.id,
@@ -3141,13 +3355,16 @@ impl OrganismCoordinator {
             octant: Octant::RfCavity,
             orbit: bunch.contract_epoch,
             detail: format!(
-                "role=System4Architect model={model_id} epoch={} used={}/{}",
-                bunch.contract_epoch, bunch.s4_amendments_used, self.config.vsm.max_s4_amendments
+                "role=System4Architect tier={} model={model_id} epoch={} used={}/{}",
+                s4_tier.symbol(),
+                bunch.contract_epoch,
+                bunch.s4_amendments_used,
+                self.config.vsm.max_s4_amendments
             ),
         });
 
         let s4_req = System4Request {
-            model_id,
+            model_id: model_id.clone(),
             task_goal: task_goal.to_string(),
             contract_epoch: bunch.contract_epoch,
             contract_files: contract_files.clone(),
@@ -3164,6 +3381,18 @@ impl OrganismCoordinator {
 
         let s4_resp = self.llm.arbitrate_system4(&s4_req).await?;
         *total_tokens += u64::from(s4_resp.tokens_used);
+        self.emit(HadronEvent::RfImpulseCompleted {
+            run_id,
+            ring: current_ring,
+            role: ModelRole::System4Architect,
+            particle_id: Some(contract_particle.id),
+            module_name: "contract::s4".to_string(),
+            polarity: Polarity::Neutral,
+            model_id,
+            element_tier: s4_tier,
+            coulomb_ignited: false,
+            tokens_used: s4_resp.tokens_used,
+        });
 
         match s4_resp.verdict {
             System4Verdict::RejectPetition {
@@ -3608,6 +3837,7 @@ impl OrganismCoordinator {
         run_id: Uuid,
         bunch_id: Uuid,
         task_goal: &str,
+        reaction_plan: &ResolvedReactionPlan,
         skeleton: &RepoSkeleton,
         worktrees: &BunchWorktrees,
         pkg_scope: &SandboxPackageScope,
@@ -3677,6 +3907,28 @@ impl OrganismCoordinator {
                 let effective_contracts =
                     build_effective_contract_files(p, contract_files, &bunch.sub_contracts);
                 let s4_binding_ruling = p.pending_s4_ruling.take();
+                let (role, selected_tier, selected_model, coulomb_ignited, coulomb_event) =
+                    evaluate_ps_particle_tier_selection(
+                        p,
+                        reaction_plan,
+                        *downshift_requested,
+                        min_focus,
+                    );
+                if let Some((from_tier, trigger)) = coulomb_event {
+                    self.emit(HadronEvent::CoulombBarrierIgnited {
+                        run_id,
+                        bunch_id,
+                        particle_id: p.id,
+                        module_name: p.module_name.clone(),
+                        polarity: p.polarity,
+                        ring: RingKind::Ps,
+                        orbit: p.orbit_count,
+                        from_tier,
+                        to_tier: selected_tier,
+                        model_id: selected_model.clone(),
+                        trigger,
+                    });
+                }
 
                 prepared_inputs.push(PsOrbitInput {
                     particle: p.clone(),
@@ -3690,7 +3942,10 @@ impl OrganismCoordinator {
                         .flatten(),
                     prompt_owned_files,
                     effective_contracts,
-                    downshift_requested: *downshift_requested,
+                    role,
+                    element_tier: selected_tier,
+                    model_id: selected_model,
+                    coulomb_ignited,
                     s4_binding_ruling,
                     repo_skeleton_summary: skeleton
                         .is_brownfield
@@ -3832,9 +4087,82 @@ struct PsOrbitInput {
     cytokinesis_stem: Option<String>,
     prompt_owned_files: BTreeMap<PathBuf, String>,
     effective_contracts: BTreeMap<PathBuf, String>,
-    downshift_requested: bool,
+    role: ModelRole,
+    element_tier: ElementTier,
+    model_id: String,
+    coulomb_ignited: bool,
     s4_binding_ruling: Option<String>,
     repo_skeleton_summary: Option<String>,
+}
+
+fn evaluate_ps_particle_tier_selection(
+    p: &mut Particle,
+    reaction_plan: &ResolvedReactionPlan,
+    downshift_requested: bool,
+    min_focus: f32,
+) -> (
+    ModelRole,
+    ElementTier,
+    String,
+    bool,
+    Option<(ElementTier, String)>,
+) {
+    let is_quarantined = matches!(p.status, ParticleStatus::Quarantined { .. });
+    let role = if is_quarantined || p.morphogens.inflammation >= 0.70 {
+        ModelRole::Healer
+    } else if p.polarity == Polarity::Matter {
+        ModelRole::MatterCoder
+    } else {
+        ModelRole::AntimatterFalsifier
+    };
+    let ground_tier = if p.polarity == Polarity::Antimatter {
+        reaction_plan.topology.ps_antimatter
+    } else {
+        reaction_plan.topology.ps_matter
+    };
+    let coulomb_upshift_available = reaction_plan.topology.coulomb_healer > ground_tier;
+    let coulomb_trigger =
+        if coulomb_upshift_available && p.orbit_count > 1 && p.energy.kinetic < 1.0 {
+            if p.s2_oscillating {
+                Some("S2 limit-cycle AST-hash oscillation".to_string())
+            } else if p.consecutive_fingerprint_failures >= reaction_plan.coulomb_barrier_attempts {
+                Some(format!(
+                    "{} consecutive PS failures on `{}`",
+                    p.consecutive_fingerprint_failures,
+                    p.active_failure_fingerprint
+                        .as_deref()
+                        .unwrap_or("ps:compile_err")
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    let coulomb_ignited = coulomb_trigger.is_some();
+    // `D18`: S3 downshift (`-> Hydrogen`) applies STRICTLY on compiling focus-polish orbits
+    // (`K == 1.00 && F < min_focus`), never on broken or uncompiled particles!
+    let polish_downshift_eligible = !coulomb_ignited
+        && downshift_requested
+        && p.energy.kinetic >= 1.0
+        && p.energy.focus < min_focus;
+    let (selected_tier, selected_model) = reaction_plan.select_role_tier_and_model(
+        role,
+        p.polarity == Polarity::Antimatter,
+        coulomb_ignited,
+        polish_downshift_eligible,
+    );
+    p.current_element_tier = Some(selected_tier);
+    if coulomb_ignited {
+        p.coulomb_attempts_on_fingerprint += 1;
+    }
+    (
+        role,
+        selected_tier,
+        selected_model.to_string(),
+        coulomb_ignited,
+        coulomb_trigger.map(|t| (ground_tier, t)),
+    )
 }
 
 struct PsOrbitCompleted {
@@ -4475,6 +4803,7 @@ mod tests {
     #[derive(Default)]
     struct SimMemory {
         skills_stored: Mutex<Vec<String>>,
+        skill_tags_stored: Mutex<Vec<Vec<String>>>,
         memories: Mutex<Vec<(String, CerebroMemoryType, String)>>,
     }
 
@@ -4497,6 +4826,7 @@ mod tests {
         }
         async fn store_repair_skill(&self, req: StoreSkillRequest) -> Result<String> {
             self.skills_stored.lock().unwrap().push(req.content);
+            self.skill_tags_stored.lock().unwrap().push(req.tags);
             Ok("proc_healed_1".into())
         }
         async fn record_skill_outcome(&self, _id: &str, _won: bool) -> Result<()> {
@@ -4622,6 +4952,7 @@ mod tests {
                 apply_on_extract: false,
                 target_package: None,
                 focus_paths: Vec::new(),
+                reaction: None,
             })
             .await
             .unwrap();
@@ -4728,6 +5059,7 @@ mod tests {
                     apply_on_extract: false,
                     target_package: None,
                     focus_paths: Vec::new(),
+                    reaction: None,
                 })
                 .await
         });
@@ -4777,5 +5109,374 @@ mod tests {
         }
         assert_eq!(hud.run_id, Some(preallocated_id));
         assert_eq!(hud.phase, crate::hud::HudRunPhase::BeamDumped);
+    }
+
+    struct CoulombOxygenSimSandbox;
+
+    #[async_trait]
+    impl SandboxPort for CoulombOxygenSimSandbox {
+        fn landlock_status(&self) -> LandlockStatus {
+            SimSandbox.landlock_status()
+        }
+        async fn prepare_bunch_worktrees(
+            &self,
+            source_repo: &Path,
+            run_id: Uuid,
+            bunch_id: Uuid,
+        ) -> Result<BunchWorktrees> {
+            SimSandbox
+                .prepare_bunch_worktrees(source_repo, run_id, bunch_id)
+                .await
+        }
+        async fn seed_contract_files(
+            &self,
+            wt: &BunchWorktrees,
+            files: &[FileMutation],
+        ) -> Result<()> {
+            SimSandbox.seed_contract_files(wt, files).await
+        }
+        async fn apply_owned_mutations(
+            &self,
+            wt: &Path,
+            owned: &[PathBuf],
+            muts: &[FileMutation],
+            dels: &[PathBuf],
+        ) -> Result<()> {
+            SimSandbox
+                .apply_owned_mutations(wt, owned, muts, dels)
+                .await
+        }
+        async fn sync_collider_worktree(
+            &self,
+            wt: &BunchWorktrees,
+            m: &[PathBuf],
+            a: &[PathBuf],
+        ) -> Result<()> {
+            SimSandbox.sync_collider_worktree(wt, m, a).await
+        }
+        async fn run_collimator(
+            &self,
+            worktree_dir: &Path,
+            _shared_target_dir: &Path,
+            audited_paths: &[PathBuf],
+            polarity: Polarity,
+            _baseline_assertions: usize,
+        ) -> Result<CollimatorReport> {
+            let content = audited_paths
+                .first()
+                .and_then(|p| std::fs::read_to_string(worktree_dir.join(p)).ok())
+                .unwrap_or_default();
+            if polarity == Polarity::Matter && content.contains("COMPILE_ERR") {
+                return Ok(CollimatorReport {
+                    compiled: false,
+                    error_count: 1,
+                    warning_count: 0,
+                    diagnostics: vec![StructuredDiagnostic {
+                        code: Some("E0308".to_string()),
+                        level: DiagnosticLevel::Error,
+                        file: PathBuf::from("src/impl_mod.rs"),
+                        line: 1,
+                        message: "mismatched types: expected `u32`, found `Option<u32>`"
+                            .to_string(),
+                        rendered_span: String::new(),
+                    }],
+                    ast_audit: AstAuditReport::default(),
+                });
+            }
+            let warning_count = if polarity == Polarity::Matter && content.contains("LOW_FOCUS") {
+                4
+            } else {
+                0
+            };
+            let is_stub = content.contains("todo!()");
+            Ok(CollimatorReport {
+                compiled: true,
+                error_count: 0,
+                warning_count,
+                diagnostics: Vec::new(),
+                ast_audit: AstAuditReport {
+                    total_fn_count: 1,
+                    stub_fn_count: usize::from(is_stub && polarity != Polarity::Neutral),
+                    assertion_count: if polarity == Polarity::Antimatter {
+                        3
+                    } else {
+                        0
+                    },
+                    loc: 25,
+                    file_locs: vec![25],
+                    branch_nodes: 2,
+                    canonical_ast_hash: content.len() as u64 + 100,
+                    pub_api_hash: 42,
+                    betrayals: Vec::new(),
+                },
+            })
+        }
+        async fn run_detector(
+            &self,
+            worktree_dir: &Path,
+            shared_target_dir: &Path,
+            ring: RingKind,
+        ) -> Result<DetectorReport> {
+            SimSandbox
+                .run_detector(worktree_dir, shared_target_dir, ring)
+                .await
+        }
+        fn audit_paths(
+            &self,
+            wt: &Path,
+            paths: &[PathBuf],
+            pol: Polarity,
+            base: usize,
+        ) -> Result<AstAuditReport> {
+            SimSandbox.audit_paths(wt, paths, pol, base)
+        }
+        async fn extract_verified_diff(
+            &self,
+            src: &Path,
+            col: &Path,
+            run_id: Uuid,
+            apply: bool,
+        ) -> Result<String> {
+            SimSandbox
+                .extract_verified_diff(src, col, run_id, apply)
+                .await
+        }
+        async fn cleanup_bunch_worktrees(&self, src: &Path, wt: &BunchWorktrees) -> Result<()> {
+            SimSandbox.cleanup_bunch_worktrees(src, wt).await
+        }
+    }
+
+    #[derive(Default)]
+    struct CoulombOxygenSimLlm {
+        ps_matter_calls: std::sync::atomic::AtomicU32,
+        sps_healer_calls: std::sync::atomic::AtomicU32,
+        observed_calls: Mutex<Vec<(RingKind, ModelRole, String)>>,
+    }
+
+    #[async_trait]
+    impl LlmPort for CoulombOxygenSimLlm {
+        async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+            Ok(vec![
+                "gemini-4-hydrogen",
+                "gemini-helium",
+                "gemini-4-carbon",
+                "gemini-4-neon",
+                "gemini-4-argon",
+            ]
+            .into_iter()
+            .map(|id| ModelDescriptor {
+                id: id.to_string(),
+                provider: crate::config::ProviderKind::Gemini,
+                owned_by: Some("google".to_string()),
+                display_name: None,
+            })
+            .collect())
+        }
+
+        async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+            self.observed_calls
+                .lock()
+                .unwrap()
+                .push((ctx.ring, ctx.role, ctx.model_id.clone()));
+            match (ctx.ring, ctx.role) {
+                (RingKind::Linac, ModelRole::SpecArchitect) => {
+                    assert_eq!(ctx.model_id, "gemini-4-carbon");
+                    SimLlm.execute_rf_impulse(ctx).await
+                }
+                (RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    assert_eq!(ctx.model_id, "gemini-helium");
+                    SimLlm.execute_rf_impulse(ctx).await
+                }
+                (RingKind::Ps, ModelRole::MatterCoder | ModelRole::Healer) => {
+                    let n = self
+                        .ps_matter_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let content = match n {
+                        // Orbit 1: ground-state Helium fails with E0308 (#1)
+                        0 => {
+                            assert_eq!(ctx.model_id, "gemini-helium");
+                            "pub fn add(a: u32, b: u32) -> u32 { a + b } // COMPILE_ERR_V1"
+                        }
+                        // Orbit 2: ground-state Helium Healer fails on same E0308 (#2)
+                        1 => {
+                            assert_eq!(ctx.model_id, "gemini-helium");
+                            "pub fn add(a: u32, b: u32) -> u32 { a + b } // COMPILE_ERR_V2"
+                        }
+                        // Orbit 3: 2 consecutive E0308 failures ignite Coulomb barrier -> Carbon!
+                        // Compiles (`K == 1.0`) with warnings (`F < 0.70`) so Orbit 4 tests immediate relaxation!
+                        2 => {
+                            assert_eq!(
+                                ctx.model_id, "gemini-4-carbon",
+                                "PS Orbit 3 must tunnel across Coulomb barrier to Carbon"
+                            );
+                            "pub fn add(a: u32, b: u32) -> u32 { a + b + 1 } // LOW_FOCUS BUGGY_V1"
+                        }
+                        // Orbit 4: `K == 1.0` cleared error fingerprint -> immediate relaxation to ground-state Helium!
+                        _ => {
+                            assert_eq!(
+                                ctx.model_id, "gemini-helium",
+                                "PS Orbit 4 must relax immediately from Carbon back to ground-state Helium once K == 1.0"
+                            );
+                            "pub fn add(a: u32, b: u32) -> u32 { a + b + 1 } // BUGGY_V1"
+                        }
+                    };
+                    Ok(RfImpulseResponse {
+                        summary: format!("PS Matter step {n}"),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("src/impl_mod.rs"),
+                            content: content.to_string(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 200,
+                    })
+                }
+                (RingKind::Sps, ModelRole::Healer) => {
+                    let n = self
+                        .sps_healer_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let content = match n {
+                        // SPS Orbit 1: ground-state Helium fails to fix TEST_FAIL
+                        0 => {
+                            assert_eq!(ctx.model_id, "gemini-helium");
+                            "pub fn add(a: u32, b: u32) -> u32 { a + b + 2 } // BUGGY_V1_STILL"
+                        }
+                        // SPS Orbit 2: 2nd failure on same TEST_FAIL fingerprint ignites Coulomb -> Carbon heals!
+                        _ => {
+                            assert_eq!(
+                                ctx.model_id, "gemini-4-carbon",
+                                "SPS Orbit 2 must ignite Coulomb barrier to Carbon"
+                            );
+                            "pub fn add(a: u32, b: u32) -> u32 { a.saturating_add(b) } // HEALED_V2"
+                        }
+                    };
+                    Ok(RfImpulseResponse {
+                        summary: format!("SPS Healer step {n}"),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("src/impl_mod.rs"),
+                            content: content.to_string(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 260,
+                    })
+                }
+                _ => unreachable!("unexpected role/ring: {:?}/{:?}", ctx.ring, ctx.role),
+            }
+        }
+
+        async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict> {
+            assert_eq!(
+                req.model_id, "gemini-4-carbon",
+                "Oxygen CoherenceCritic must bind to Carbon"
+            );
+            Ok(CoherenceVerdict {
+                coherence_score: 0.97,
+                rationale: "Verified Oxygen nucleosynthesis run".into(),
+                tokens_used: 120,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn oxygen_reaction_ignites_coulomb_barrier_relaxes_to_ground_state_and_tags_catalytic_skill()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = HadronConfig {
+            data_dir: tmp.path().join("hadron_data"),
+            ..Default::default()
+        };
+        cfg.llm.provider = crate::config::ProviderKind::Gemini;
+        cfg.llm.default_model = "gemini-helium".to_string();
+
+        let memory = Arc::new(SimMemory::default());
+        let sandbox = Arc::new(CoulombOxygenSimSandbox);
+        let llm = Arc::new(CoulombOxygenSimLlm::default());
+        let bus = Arc::new(BroadcastEventBus::default());
+        let mut rx = bus.subscribe();
+
+        let coord = OrganismCoordinator::new(cfg.clone(), memory.clone(), sandbox, llm, bus);
+        let report = coord
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Build saturating adder under Oxygen nucleosynthesis".into(),
+                workspace_path: tmp.path().join("workspace"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                focus_paths: Vec::new(),
+                reaction: Some("oxygen".to_string()),
+            })
+            .await
+            .unwrap();
+
+        assert!(report.extracted);
+        assert_eq!(report.final_ring, RingKind::Lhc);
+
+        let mut coulomb_events = Vec::new();
+        let mut rf_completed = Vec::new();
+        let mut started_reaction = None;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                HadronEvent::RunStarted { reaction, .. } => started_reaction = reaction,
+                HadronEvent::CoulombBarrierIgnited {
+                    ring,
+                    from_tier,
+                    to_tier,
+                    model_id,
+                    ..
+                } => coulomb_events.push((ring, from_tier, to_tier, model_id)),
+                HadronEvent::RfImpulseCompleted {
+                    ring,
+                    role,
+                    element_tier,
+                    coulomb_ignited,
+                    ..
+                } => rf_completed.push((ring, role, element_tier, coulomb_ignited)),
+                _ => {}
+            }
+        }
+
+        assert_eq!(started_reaction.as_deref(), Some("oxygen"));
+        assert_eq!(
+            coulomb_events,
+            vec![
+                (
+                    RingKind::Ps,
+                    ElementTier::Helium,
+                    ElementTier::Carbon,
+                    "gemini-4-carbon".to_string()
+                ),
+                (
+                    RingKind::Sps,
+                    ElementTier::Helium,
+                    ElementTier::Carbon,
+                    "gemini-4-carbon".to_string()
+                ),
+            ],
+            "expected exact PS + SPS Helium->Carbon Coulomb ignitions"
+        );
+        assert!(
+            rf_completed.iter().any(|&(ring, role, tier, coulomb)| {
+                ring == RingKind::Lhc
+                    && role == ModelRole::CoherenceCritic
+                    && tier == ElementTier::Carbon
+                    && !coulomb
+            }),
+            "expected LHC CoherenceCritic RfImpulseCompleted at Carbon tier"
+        );
+
+        let tags = memory.skill_tags_stored.lock().unwrap();
+        assert_eq!(tags.len(), 1);
+        assert!(
+            tags[0].iter().any(|t| t == "element:carbon")
+                && tags[0].iter().any(|t| t == "coulomb:true"),
+            "minted SPS repair skill must carry catalytic element:carbon & coulomb:true tags, got: {:?}",
+            tags[0]
+        );
     }
 }

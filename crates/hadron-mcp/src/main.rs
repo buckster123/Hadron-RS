@@ -269,6 +269,14 @@ fn parse_focus_paths(args: &Value) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+fn parse_reaction(args: &Value) -> Option<String> {
+    args["reaction"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn parse_run_or_bunch_id(args: &Value) -> std::result::Result<Uuid, String> {
     let raw = args["run_id"]
         .as_str()
@@ -352,6 +360,7 @@ fn precreate_flight_and_snapshot(
         task: task.to_string(),
         workspace_path: workspace_path.to_path_buf(),
         target_ring,
+        reaction: Some(cfg.topology.default_reaction.clone()),
         status: "circulating".to_string(),
         bunches: Vec::new(),
         particles: Vec::new(),
@@ -418,6 +427,7 @@ async fn launch_async_job(
         apply_on_extract,
         target_package: parse_target_package(args),
         focus_paths: parse_focus_paths(args),
+        reaction: parse_reaction(args),
     };
     let st_clone = state.clone();
     tokio::spawn(async move {
@@ -544,6 +554,7 @@ async fn handle_accelerate(
         apply_on_extract,
         target_package: parse_target_package(args),
         focus_paths: parse_focus_paths(args),
+        reaction: parse_reaction(args),
     };
     let res = coord.inject_and_run(req).await;
     let _ = progress_task.await;
@@ -1046,6 +1057,7 @@ fn advertised_tools() -> Value {
                     "workspace_path": { "type": "string", "description": "Target Rust repository or workspace path" },
                     "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ brownfield mode)" },
                     "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional existing focus files (`<= 4`) hydrated for Linac SpecArchitect" },
+                    "reaction": { "type": "string", "description": "Optional nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
                     "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" },
@@ -1064,6 +1076,7 @@ fn advertised_tools() -> Value {
                     "workspace_path": { "type": "string", "description": "Target Rust repository or workspace path" },
                     "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ brownfield mode)" },
                     "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional existing focus files (`<= 4`) hydrated for Linac SpecArchitect" },
+                    "reaction": { "type": "string", "description": "Optional nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
                     "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" }
