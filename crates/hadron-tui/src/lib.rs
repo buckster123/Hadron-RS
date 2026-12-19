@@ -41,8 +41,8 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use hadron_core::{
-        EnergyVector, FlightRecordEnvelope, HadronEvent, HudState, MorphogenState, Octant,
-        Polarity, RingKind,
+        ElementTier, EnergyVector, FlightRecordEnvelope, HadronEvent, HudState, ModelRole,
+        MorphogenState, Octant, Polarity, RingKind,
     };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -75,7 +75,7 @@ mod tests {
                 task: "Build circuit_ledger rate limiter and breaker".into(),
                 target_ring: RingKind::Lhc,
                 workspace_path: Some(PathBuf::from("/tmp/hadron-v03-beam")),
-                reaction: None,
+                reaction: Some("oxygen".into()),
             },
             HadronEvent::ParticleSpawned {
                 run_id,
@@ -115,7 +115,32 @@ mod tests {
                 ring: RingKind::Ps,
                 octant: Octant::RfCavity,
                 orbit: 2,
-                detail: "role=MatterCoder model=gemini-helium diff_cap=624".into(),
+                detail: "role=MatterCoder tier=He model=gemini-helium diff_cap=624".into(),
+            },
+            HadronEvent::CoulombBarrierIgnited {
+                run_id,
+                bunch_id,
+                particle_id: p_anti,
+                module_name: "breaker".into(),
+                polarity: Polarity::Antimatter,
+                ring: RingKind::Ps,
+                orbit: 2,
+                from_tier: ElementTier::Helium,
+                to_tier: ElementTier::Carbon,
+                model_id: "gemini-4-carbon".into(),
+                trigger: "2 consecutive PS failures".into(),
+            },
+            HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Ps,
+                role: ModelRole::Healer,
+                particle_id: Some(p_anti),
+                module_name: "breaker".into(),
+                polarity: Polarity::Antimatter,
+                model_id: "gemini-4-carbon".into(),
+                element_tier: ElementTier::Carbon,
+                coulomb_ignited: true,
+                tokens_used: 412,
             },
             HadronEvent::OrbitCompleted {
                 run_id,
@@ -187,21 +212,33 @@ mod tests {
         ];
 
         let mut hud = HudState::new();
+        let total_evs = events.len();
+        let mut mid_burn_rendered = String::new();
         for (idx, ev) in events.into_iter().enumerate() {
+            let is_rf_done = matches!(ev, HadronEvent::RfImpulseCompleted { .. });
             hud.apply_envelope(&FlightRecordEnvelope {
                 seq: (idx + 1) as u64,
                 timestamp: now,
                 run_id,
                 event: ev,
             });
+            if is_rf_done {
+                let mid_view =
+                    HudViewState::new(HudModeKind::Replay, "/tmp/hadron-v03-beam/events.jsonl");
+                mid_burn_rendered = render_hud_snapshot_string(&hud, &mid_view, 130, 38).unwrap();
+            }
         }
+        assert!(
+            mid_burn_rendered.contains("C↯"),
+            "active Coulomb tunneling must light up C↯ badge mid-run"
+        );
 
         let mut view = HudViewState::new(HudModeKind::Replay, "/tmp/hadron-v03-beam/events.jsonl");
         view.replay = Some(ReplayUiInfo {
             paused: true,
             speed: 4,
-            cursor: 11,
-            total: 11,
+            cursor: total_evs,
+            total: total_evs,
         });
 
         let backend = TestBackend::new(130, 38);
@@ -218,6 +255,12 @@ mod tests {
         assert!(rendered.contains("src/breaker/*.rs"));
         assert!(rendered.contains("315,388"));
         assert!(rendered.contains("ANNIHILATION CLEAN"));
+        assert!(rendered.contains("rxn:oxygen ↯1"));
+        assert!(rendered.contains("ELEM"));
+        assert!(
+            !rendered.contains("C↯"),
+            "extracted particle row must relax C↯ back to ground-state C"
+        );
 
         // Small 60x18 terminal resize stress check (must never panic!)
         let tiny_backend = TestBackend::new(60, 18);

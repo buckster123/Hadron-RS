@@ -1,6 +1,6 @@
 use hadron_core::{
-    ActiveBeamStation, HudFeedKind, HudParticleRow, HudRunPhase, HudState, Octant, Polarity,
-    RingKind,
+    ActiveBeamStation, ElementTier, HudFeedKind, HudParticleRow, HudRunPhase, HudState, Octant,
+    Polarity, RingKind,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -194,6 +194,13 @@ fn render_header(frame: &mut Frame, area: Rect, state: &HudState, view: &HudView
 
     let ring_line = build_ring_pipeline_spans(state);
 
+    let rxn_str = match (&state.reaction, state.coulomb_ignitions) {
+        (Some(rxn), c) if c > 0 => format!("  rxn:{rxn} ↯{c}"),
+        (Some(rxn), _) => format!("  rxn:{rxn}"),
+        (None, c) if c > 0 => format!("  ↯{c}"),
+        (None, _) => String::new(),
+    };
+
     let line1 = Line::from(vec![
         Span::styled(
             "⚛ HADRON-RS SYNCHROTRON ",
@@ -204,6 +211,12 @@ fn render_header(frame: &mut Frame, area: Rect, state: &HudState, view: &HudView
         mode_span,
         Span::raw(" "),
         phase_span,
+        Span::styled(
+            rxn_str,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::styled(
             format!(
                 "  run:{short_run}  seq:#{}  orbits:{}  t:{mins:02}:{secs:02}",
@@ -421,6 +434,7 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
 
     let header_cells = [
         "POL",
+        "ELEM",
         "MODULE",
         "RING",
         "STN",
@@ -449,6 +463,7 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
 
     let widths = [
         Constraint::Length(6),
+        Constraint::Length(5),
         Constraint::Length(15),
         Constraint::Length(6),
         Constraint::Length(6),
@@ -503,11 +518,16 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
         } else {
             Color::Gray
         };
+        let elem_note = match (sel.element_tier, sel.coulomb_active) {
+            (Some(t), true) => format!(" · {}↯", t.symbol()),
+            (Some(t), false) => format!(" · {}", t.symbol()),
+            (None, _) => String::new(),
+        };
         vec![
             Line::from(vec![
                 Span::styled(
                     format!(
-                        "  Inspector `{}` ({}): ",
+                        "  Inspector `{}` ({}{elem_note}): ",
                         sel.module_name,
                         sel.polarity.as_str()
                     ),
@@ -542,6 +562,25 @@ fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
         Polarity::Neutral => ("○ NEU", Color::Gray),
         Polarity::Matter => ("↻ MAT", Color::Cyan),
         Polarity::Antimatter => ("↺ ANT", Color::LightMagenta),
+    };
+
+    let (elem_txt, elem_color) = match p.element_tier {
+        Some(t) => {
+            let color = match t {
+                ElementTier::Hydrogen => Color::Gray,
+                ElementTier::Helium => Color::LightCyan,
+                ElementTier::Carbon => Color::Yellow,
+                ElementTier::Neon => Color::LightMagenta,
+                ElementTier::Argon => Color::LightRed,
+            };
+            let label = if p.coulomb_active {
+                format!("{}↯", t.symbol())
+            } else {
+                t.symbol().to_string()
+            };
+            (label, color)
+        }
+        None => ("—".to_string(), Color::DarkGray),
     };
 
     let stn_color = match p.station_badge.as_str() {
@@ -588,6 +627,13 @@ fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
 
     Row::new(vec![
         Cell::from(pol_txt).style(Style::default().fg(pol_color).add_modifier(Modifier::BOLD)),
+        Cell::from(elem_txt).style(if p.coulomb_active {
+            Style::default()
+                .fg(elem_color)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(elem_color).add_modifier(Modifier::BOLD)
+        }),
         Cell::from(p.module_name.clone()).style(Style::default().fg(Color::White)),
         Cell::from(p.ring.as_str().to_uppercase()).style(Style::default().fg(Color::Gray)),
         Cell::from(p.station_badge.clone())

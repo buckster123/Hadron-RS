@@ -8,6 +8,7 @@ use crate::model::{
     EnergyVector, HadronEvent, MorphogenState, Octant, ParticleStatus, Polarity, RingKind,
     RunStateSnapshot,
 };
+use crate::topology::ElementTier;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -110,6 +111,10 @@ pub struct HudParticleRow {
     pub cytokinesis_subtree: Option<String>,
     pub last_diagnostic: Option<String>,
     pub last_detail: Option<String>,
+    #[serde(default)]
+    pub element_tier: Option<ElementTier>,
+    #[serde(default)]
+    pub coulomb_active: bool,
 }
 
 /// Complete live synchrotron dashboard state folded deterministically from [`FlightRecordEnvelope`]s.
@@ -118,6 +123,10 @@ pub struct HudState {
     pub run_id: Option<Uuid>,
     pub task: String,
     pub workspace_path: Option<PathBuf>,
+    #[serde(default)]
+    pub reaction: Option<String>,
+    #[serde(default)]
+    pub coulomb_ignitions: u32,
     pub current_ring: RingKind,
     pub target_ring: RingKind,
     pub phase: HudRunPhase,
@@ -171,6 +180,8 @@ impl HudState {
             run_id: None,
             task: String::from("Waiting for beam injection..."),
             workspace_path: None,
+            reaction: None,
+            coulomb_ignitions: 0,
             current_ring: RingKind::Linac,
             target_ring: RingKind::Lhc,
             phase: HudRunPhase::Waiting,
@@ -213,6 +224,7 @@ impl HudState {
         st.run_id = Some(snap.run_id);
         st.task = snap.task.clone();
         st.workspace_path = Some(snap.workspace_path.clone());
+        st.reaction = snap.reaction.clone();
         st.target_ring = snap.target_ring;
         st.current_ring = snap
             .bunches
@@ -297,6 +309,8 @@ impl HudState {
                 cytokinesis_subtree: subtree,
                 last_diagnostic: last_diag,
                 last_detail: last_summary.clone(),
+                element_tier: p.current_element_tier,
+                coulomb_active: false,
             });
 
             for h in &p.history {
@@ -365,21 +379,27 @@ impl HudState {
                 task,
                 target_ring,
                 workspace_path,
+                reaction,
                 ..
             } => {
                 self.task = task.clone();
                 self.target_ring = *target_ring;
                 self.current_ring = RingKind::Linac;
                 self.workspace_path = workspace_path.clone();
+                self.reaction = reaction.clone();
                 self.phase = HudRunPhase::Circulating;
+                let rxn_badge = reaction
+                    .as_deref()
+                    .map(|r| format!(" [rxn:{r}]"))
+                    .unwrap_or_default();
                 self.push_feed(
                     env,
                     HudFeedKind::Ring,
                     true,
                     format!(
-                        "Injected run -> target `{}` ({})",
+                        "Injected run{rxn_badge} -> target `{}` ({})",
                         target_ring.as_str().to_uppercase(),
-                        truncate_one_line(task, 78)
+                        truncate_one_line(task, 72)
                     ),
                 );
             }
@@ -435,6 +455,13 @@ impl HudState {
                 row.phase_locked = false;
                 row.station_badge = octant.short_badge().to_string();
                 row.last_detail = Some(detail.clone());
+                if *octant == Octant::RfCavity
+                    && let Some((inferred_tier, inferred_coulomb)) =
+                        ElementTier::infer_from_rf_detail(detail)
+                {
+                    row.element_tier = Some(inferred_tier);
+                    row.coulomb_active = inferred_coulomb;
+                }
 
                 let station = ActiveBeamStation {
                     particle_id: *particle_id,
@@ -689,6 +716,7 @@ impl HudState {
                 row.composite = *composite;
                 row.morphogens = *morphogens;
                 row.station_badge = if energy.kinetic >= 1.0 {
+                    row.coulomb_active = false;
                     "QUAD".to_string()
                 } else {
                     "RETRY".to_string()
@@ -861,7 +889,9 @@ impl HudState {
                 );
             }
             HadronEvent::CoulombBarrierIgnited {
+                particle_id,
                 module_name,
+                polarity,
                 ring,
                 from_tier,
                 to_tier,
@@ -869,6 +899,10 @@ impl HudState {
                 trigger,
                 ..
             } => {
+                self.coulomb_ignitions = self.coulomb_ignitions.saturating_add(1);
+                let row = self.ensure_particle(*particle_id, module_name, *polarity, *ring, vec![]);
+                row.element_tier = Some(*to_tier);
+                row.coulomb_active = true;
                 self.push_feed(
                     env,
                     HudFeedKind::Quarantine,
@@ -882,8 +916,20 @@ impl HudState {
                     ),
                 );
             }
-            HadronEvent::RfImpulseCompleted { tokens_used, .. } => {
+            HadronEvent::RfImpulseCompleted {
+                particle_id,
+                element_tier,
+                coulomb_ignited,
+                tokens_used,
+                ..
+            } => {
                 self.total_tokens = self.total_tokens.saturating_add(u64::from(*tokens_used));
+                if let Some(pid) = particle_id
+                    && let Some(row) = self.particles.iter_mut().find(|p| p.id == *pid)
+                {
+                    row.element_tier = Some(*element_tier);
+                    row.coulomb_active = *coulomb_ignited;
+                }
             }
             HadronEvent::RunCompleted {
                 extracted,
@@ -930,6 +976,7 @@ impl HudState {
                     }
                     if *extracted && !p.apoptosed {
                         p.extracted = true;
+                        p.coulomb_active = false;
                         p.station_badge = "EXTR".to_string();
                         if final_particles.is_empty() && p.polarity != Polarity::Neutral {
                             if p.orbit == 0 && p.energy.kinetic == 0.0 {
@@ -1009,6 +1056,8 @@ impl HudState {
             cytokinesis_subtree: None,
             last_diagnostic: None,
             last_detail: None,
+            element_tier: None,
+            coulomb_active: false,
         });
         self.particles.last_mut().expect("just pushed")
     }
@@ -1322,5 +1371,100 @@ mod tests {
             "legacy v0.4 ORB=0 child must retroactively backfill to >=0.95, got {}",
             legacy_row.composite
         );
+    }
+
+    #[test]
+    fn d18_hud_folds_reaction_element_badges_coulomb_ignition_and_relaxation() {
+        let run_id = Uuid::new_v4();
+        let bunch_id = Uuid::new_v4();
+        let p_matter = Uuid::new_v4();
+        let now = Utc::now();
+
+        let events = vec![
+            HadronEvent::RunStarted {
+                run_id,
+                task: "Oxygen nucleosynthesis HUD check".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+                reaction: Some("oxygen".into()),
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: p_matter,
+                module_name: "adder".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/adder.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
+            },
+            HadronEvent::CoulombBarrierIgnited {
+                run_id,
+                bunch_id,
+                particle_id: p_matter,
+                module_name: "adder".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                orbit: 3,
+                from_tier: ElementTier::Helium,
+                to_tier: ElementTier::Carbon,
+                model_id: "gemini-4-carbon".into(),
+                trigger: "2 consecutive PS failures on E0308".into(),
+            },
+            HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Ps,
+                role: crate::config::ModelRole::Healer,
+                particle_id: Some(p_matter),
+                module_name: "adder".into(),
+                polarity: Polarity::Matter,
+                model_id: "gemini-4-carbon".into(),
+                element_tier: ElementTier::Carbon,
+                coulomb_ignited: true,
+                tokens_used: 410,
+            },
+        ];
+
+        let mut hud = HudState::new();
+        for (i, ev) in events.into_iter().enumerate() {
+            hud.apply_envelope(&FlightRecordEnvelope {
+                seq: (i + 1) as u64,
+                timestamp: now,
+                run_id,
+                event: ev,
+            });
+        }
+        assert_eq!(hud.reaction.as_deref(), Some("oxygen"));
+        assert_eq!(hud.coulomb_ignitions, 1);
+        assert_eq!(hud.total_tokens, 410);
+        assert_eq!(hud.particles[0].element_tier, Some(ElementTier::Carbon));
+        assert!(hud.particles[0].coulomb_active);
+
+        // Once OrbitCompleted achieves K == 1.0, `coulomb_active` relaxes immediately!
+        hud.apply_envelope(&FlightRecordEnvelope {
+            seq: 5,
+            timestamp: now,
+            run_id,
+            event: HadronEvent::OrbitCompleted {
+                run_id,
+                bunch_id,
+                particle_id: p_matter,
+                module_name: "adder".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                orbit: 3,
+                energy: EnergyVector {
+                    kinetic: 1.0,
+                    focus: 1.0,
+                    luminosity: 0.8,
+                    coherence: 0.85,
+                },
+                composite: 0.94,
+                morphogens: MorphogenState::default(),
+            },
+        });
+        assert!(!hud.particles[0].coulomb_active);
     }
 }

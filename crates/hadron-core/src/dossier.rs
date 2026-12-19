@@ -6,7 +6,8 @@
 
 use crate::flight::FlightRecordEnvelope;
 use crate::hud::{HudRunPhase, HudState};
-use crate::model::{HadronEvent, RingKind};
+use crate::model::{HadronEvent, Octant, RingKind};
+use crate::topology::ElementTier;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -114,6 +115,18 @@ pub struct CerebroOpsSummary {
     pub total_ops: u64,
 }
 
+/// Per-element nucleosynthesis cross-section counters (`D18`), sorted by ascending atomic number `Z`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElementCrossSection {
+    pub tier: ElementTier,
+    pub symbol: String,
+    pub atomic_number: u8,
+    pub impulses: u64,
+    pub tokens: u64,
+    pub coulomb_ignitions: u64,
+    pub skills_minted: u64,
+}
+
 /// Complete deterministic flight analytics dossier folded from `&[FlightRecordEnvelope]`.
 ///
 /// Invariants:
@@ -126,14 +139,20 @@ pub struct CerebroOpsSummary {
 pub struct RunDossier {
     pub run_id: Option<Uuid>,
     pub task: String,
+    #[serde(default)]
+    pub reaction: Option<String>,
     pub terminal_phase: HudRunPhase,
     pub final_ring: RingKind,
     pub extracted: bool,
     pub total_orbits: u32,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub coulomb_ignitions: u64,
     pub elapsed_ms: u64,
     pub event_count: usize,
     pub rings: RingBreakdown,
+    #[serde(default)]
+    pub cross_sections: Vec<ElementCrossSection>,
     pub particles: ParticleSummary,
     pub s3_homeostat: S3HomeostatSummary,
     pub amendments: ContractAmendmentSummary,
@@ -147,14 +166,17 @@ impl RunDossier {
             return Self {
                 run_id: None,
                 task: String::new(),
+                reaction: None,
                 terminal_phase: HudRunPhase::Waiting,
                 final_ring: RingKind::Linac,
                 extracted: false,
                 total_orbits: 0,
                 total_tokens: 0,
+                coulomb_ignitions: 0,
                 elapsed_ms: 0,
                 event_count: 0,
                 rings: RingBreakdown::default(),
+                cross_sections: Vec::new(),
                 particles: ParticleSummary::default(),
                 s3_homeostat: S3HomeostatSummary::default(),
                 amendments: ContractAmendmentSummary::default(),
@@ -162,11 +184,26 @@ impl RunDossier {
             };
         }
 
+        #[derive(Default, Clone, Copy)]
+        struct TierAccum {
+            impulses: u64,
+            tokens: u64,
+            coulomb_ignitions: u64,
+            skills_minted: u64,
+        }
+
         let mut hud = HudState::new();
         let mut rings = RingBreakdown::default();
         let mut s3 = S3HomeostatSummary::default();
         let mut amendments = ContractAmendmentSummary::default();
         let mut cerebro = CerebroOpsSummary::default();
+        let mut tier_acc = [TierAccum::default(); 5];
+        let mut legacy_rf_impulses = [0_u64; 5];
+        let mut legacy_untagged_skills = [0_u64; 5];
+        let mut saw_rf_completed = false;
+        let mut last_rf_tier: Option<ElementTier> = None;
+        let mut last_legacy_tier: Option<ElementTier> = None;
+        let mut total_coulomb_ignitions = 0_u64;
         let mut min_ts: Option<DateTime<Utc>> = None;
         let mut max_ts: Option<DateTime<Utc>> = None;
         let mut saw_run_started = false;
@@ -247,10 +284,38 @@ impl RunDossier {
                         summary: summary.clone(),
                     });
                 }
-                HadronEvent::CerebroActivity { op, .. } => {
+                HadronEvent::OctantEntered {
+                    octant: Octant::RfCavity,
+                    detail,
+                    ..
+                } => {
+                    if let Some((inferred, _)) = ElementTier::infer_from_rf_detail(detail) {
+                        legacy_rf_impulses[inferred.index()] =
+                            legacy_rf_impulses[inferred.index()].saturating_add(1);
+                        last_legacy_tier = Some(inferred);
+                    }
+                }
+                HadronEvent::CoulombBarrierIgnited { to_tier, .. } => {
+                    total_coulomb_ignitions = total_coulomb_ignitions.saturating_add(1);
+                    let slot = &mut tier_acc[to_tier.index()];
+                    slot.coulomb_ignitions = slot.coulomb_ignitions.saturating_add(1);
+                }
+                HadronEvent::RfImpulseCompleted {
+                    element_tier,
+                    tokens_used,
+                    ..
+                } => {
+                    saw_rf_completed = true;
+                    last_rf_tier = Some(*element_tier);
+                    let slot = &mut tier_acc[element_tier.index()];
+                    slot.impulses = slot.impulses.saturating_add(1);
+                    slot.tokens = slot.tokens.saturating_add(u64::from(*tokens_used));
+                }
+                HadronEvent::CerebroActivity { op, detail, .. } => {
                     cerebro.total_ops = cerebro.total_ops.saturating_add(1);
                     let op_lc = op.to_ascii_lowercase();
-                    let slot = if op_lc.contains("store_skill") || op_lc.contains("mint") {
+                    let is_mint = op_lc.contains("store_skill") || op_lc.contains("mint");
+                    let slot = if is_mint {
                         &mut cerebro.skill_mints
                     } else if op_lc.contains("recall") {
                         &mut cerebro.recalls
@@ -263,6 +328,15 @@ impl RunDossier {
                         &mut cerebro.other_ops
                     };
                     *slot = slot.saturating_add(1);
+                    if is_mint {
+                        if let Some(tagged_tier) = ElementTier::parse_from_skill_detail(detail) {
+                            let ts = &mut tier_acc[tagged_tier.index()];
+                            ts.skills_minted = ts.skills_minted.saturating_add(1);
+                        } else if let Some(fallback_tier) = last_rf_tier.or(last_legacy_tier) {
+                            legacy_untagged_skills[fallback_tier.index()] =
+                                legacy_untagged_skills[fallback_tier.index()].saturating_add(1);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -303,6 +377,54 @@ impl RunDossier {
             .into_iter()
             .fold(0_u32, |acc, r| acc.saturating_add(rings.get(r).orbit_count));
 
+        if !saw_rf_completed {
+            // Retroactive backfill for pre-`v0.6` flight logs (`Run f5a52abb`): attribute RF
+            // impulses inferred from `OctantEntered(RfCavity, model=...)` and single-tier tokens.
+            let active_legacy: Vec<ElementTier> = ElementTier::ALL
+                .into_iter()
+                .filter(|t| legacy_rf_impulses[t.index()] > 0)
+                .collect();
+            for &t in &active_legacy {
+                tier_acc[t.index()].impulses = legacy_rf_impulses[t.index()];
+                tier_acc[t.index()].skills_minted = tier_acc[t.index()]
+                    .skills_minted
+                    .saturating_add(legacy_untagged_skills[t.index()]);
+            }
+            if active_legacy.len() == 1 {
+                tier_acc[active_legacy[0].index()].tokens = hud.total_tokens;
+            }
+        } else {
+            for t in ElementTier::ALL {
+                tier_acc[t.index()].skills_minted = tier_acc[t.index()]
+                    .skills_minted
+                    .saturating_add(legacy_untagged_skills[t.index()]);
+            }
+        }
+
+        let cross_sections: Vec<ElementCrossSection> = ElementTier::ALL
+            .into_iter()
+            .filter_map(|tier| {
+                let a = tier_acc[tier.index()];
+                if a.impulses == 0
+                    && a.tokens == 0
+                    && a.coulomb_ignitions == 0
+                    && a.skills_minted == 0
+                {
+                    None
+                } else {
+                    Some(ElementCrossSection {
+                        tier,
+                        symbol: tier.symbol().to_string(),
+                        atomic_number: tier.atomic_number(),
+                        impulses: a.impulses,
+                        tokens: a.tokens,
+                        coulomb_ignitions: a.coulomb_ignitions,
+                        skills_minted: a.skills_minted,
+                    })
+                }
+            })
+            .collect();
+
         Self {
             run_id: hud.run_id.or_else(|| envelopes.first().map(|e| e.run_id)),
             task: if saw_run_started {
@@ -310,14 +432,17 @@ impl RunDossier {
             } else {
                 String::new()
             },
+            reaction: hud.reaction,
             terminal_phase: hud.phase,
             final_ring: hud.current_ring,
             extracted: hud.phase == HudRunPhase::Extracted,
             total_orbits: hud.total_orbits.max(ring_orbits),
             total_tokens: hud.total_tokens,
+            coulomb_ignitions: total_coulomb_ignitions,
             elapsed_ms,
             event_count: envelopes.len(),
             rings,
+            cross_sections,
             particles,
             s3_homeostat: s3,
             amendments,
@@ -342,6 +467,10 @@ impl RunDossier {
         let _ = writeln!(out, "# Hadron-RS Run Dossier\n\n## Run Metadata");
         let _ = writeln!(out, "- **Run ID**: `{run_id}`");
         let _ = writeln!(out, "- **Task**: `{clean_task}`");
+        if let Some(rxn) = &self.reaction {
+            let clean_rxn = rxn.replace(['\n', '\r'], " ");
+            let _ = writeln!(out, "- **Reaction Topology**: `{clean_rxn}`");
+        }
         let _ = writeln!(
             out,
             "- **Terminal Phase**: `{}` (`{:?}`)",
@@ -352,6 +481,7 @@ impl RunDossier {
         let _ = writeln!(out, "- **Extracted**: `{}`", self.extracted);
         let _ = writeln!(out, "- **Total Orbits**: `{}`", self.total_orbits);
         let _ = writeln!(out, "- **Total Tokens**: `{}`", self.total_tokens);
+        let _ = writeln!(out, "- **Coulomb Ignitions**: `{}`", self.coulomb_ignitions);
         let _ = writeln!(out, "- **Elapsed (ms)**: `{}`", self.elapsed_ms);
         let _ = writeln!(out, "- **Event Count**: `{}`\n", self.event_count);
 
@@ -367,6 +497,41 @@ impl RunDossier {
                 "| {:?} | {} | {} | {} | {} |",
                 ring, m.event_count, m.orbit_count, m.collimator_count, m.detector_count
             );
+        }
+
+        let _ = writeln!(out, "\n## Nucleosynthesis Cross-Sections");
+        if self.cross_sections.is_empty() {
+            let _ = writeln!(out, "_No elemental RF impulses recorded._");
+        } else {
+            let elem_token_sum: u128 = self
+                .cross_sections
+                .iter()
+                .map(|cs| u128::from(cs.tokens))
+                .sum();
+            let _ = writeln!(
+                out,
+                "| Element | Z | Impulses | Tokens | Token Share | Coulomb Ignitions | Skills Minted |"
+            );
+            let _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+            for cs in &self.cross_sections {
+                let share = if elem_token_sum > 0 {
+                    (cs.tokens as f64 / elem_token_sum as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let _ = writeln!(
+                    out,
+                    "| {:?} (`{}`) | {} | {} | {} | {:.1}% | {} | {} |",
+                    cs.tier,
+                    cs.symbol,
+                    cs.atomic_number,
+                    cs.impulses,
+                    cs.tokens,
+                    share,
+                    cs.coulomb_ignitions,
+                    cs.skills_minted
+                );
+            }
         }
 
         let _ = writeln!(out, "\n## Particle Summary");

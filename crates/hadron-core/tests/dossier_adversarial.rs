@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use hadron_core::{
-    CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, HudRunPhase,
-    ParticleSummary, RingBreakdown, RingKind, RingMetrics, RunDossier, S3HomeostatSummary,
-    build_run_dossier,
+    CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ElementCrossSection,
+    ElementTier, HudRunPhase, ParticleSummary, RingBreakdown, RingKind, RingMetrics, RunDossier,
+    S3HomeostatSummary, build_run_dossier,
 };
 use proptest::prelude::*;
 use std::time::{Duration, UNIX_EPOCH};
@@ -28,14 +28,17 @@ fn assert_f32_close(lhs: f32, rhs: f32, label: &str) {
 fn assert_dossier_approx_eq(lhs: &RunDossier, rhs: &RunDossier) {
     assert_eq!(lhs.run_id, rhs.run_id);
     assert_eq!(lhs.task, rhs.task);
+    assert_eq!(lhs.reaction, rhs.reaction);
     assert_eq!(lhs.terminal_phase, rhs.terminal_phase);
     assert_eq!(lhs.final_ring, rhs.final_ring);
     assert_eq!(lhs.extracted, rhs.extracted);
     assert_eq!(lhs.total_orbits, rhs.total_orbits);
     assert_eq!(lhs.total_tokens, rhs.total_tokens);
+    assert_eq!(lhs.coulomb_ignitions, rhs.coulomb_ignitions);
     assert_eq!(lhs.elapsed_ms, rhs.elapsed_ms);
     assert_eq!(lhs.event_count, rhs.event_count);
     assert_eq!(lhs.rings, rhs.rings);
+    assert_eq!(lhs.cross_sections, rhs.cross_sections);
     assert_eq!(
         lhs.particles.active_particle_count,
         rhs.particles.active_particle_count
@@ -81,11 +84,13 @@ fn sample_dossier() -> RunDossier {
     RunDossier {
         run_id: Some(run_id),
         task: "dossier-flight-analytics-check".to_string(),
+        reaction: Some("oxygen".to_string()),
         terminal_phase: HudRunPhase::Extracted,
         final_ring: RingKind::Lhc,
         extracted: true,
         total_orbits: 17,
         total_tokens: 941,
+        coulomb_ignitions: 1,
         elapsed_ms: 823,
         event_count: 64,
         rings: RingBreakdown {
@@ -114,6 +119,26 @@ fn sample_dossier() -> RunDossier {
                 detector_count: 4,
             },
         },
+        cross_sections: vec![
+            ElementCrossSection {
+                tier: ElementTier::Helium,
+                symbol: "He".to_string(),
+                atomic_number: 2,
+                impulses: 4,
+                tokens: 541,
+                coulomb_ignitions: 0,
+                skills_minted: 0,
+            },
+            ElementCrossSection {
+                tier: ElementTier::Carbon,
+                symbol: "C".to_string(),
+                atomic_number: 6,
+                impulses: 2,
+                tokens: 400,
+                coulomb_ignitions: 1,
+                skills_minted: 1,
+            },
+        ],
         particles: ParticleSummary {
             active_particle_count: 3,
             fissioned_parent_count: 2,
@@ -253,14 +278,17 @@ fn dossier_json_schema_pretty_print_and_roundtrip() {
     for key in [
         "run_id",
         "task",
+        "reaction",
         "terminal_phase",
         "final_ring",
         "extracted",
         "total_orbits",
         "total_tokens",
+        "coulomb_ignitions",
         "elapsed_ms",
         "event_count",
         "rings",
+        "cross_sections",
         "particles",
         "s3_homeostat",
         "amendments",
@@ -334,14 +362,17 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
     let fission_only = RunDossier {
         run_id: None,
         task: String::new(),
+        reaction: None,
         terminal_phase: empty_phase,
         final_ring: RingKind::Linac,
         extracted: false,
         total_orbits: 0,
         total_tokens: 0,
+        coulomb_ignitions: 0,
         elapsed_ms: 0,
         event_count: 1,
         rings: RingBreakdown::default(),
+        cross_sections: Vec::new(),
         particles: ParticleSummary {
             active_particle_count: 0,
             fissioned_parent_count: 5,
@@ -360,14 +391,25 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
     let extreme = RunDossier {
         run_id: Some(Uuid::nil()),
         task: "unicode-\u{03bb} | `tick` *bold* \nline2".to_string(),
+        reaction: Some("argon_forge".to_string()),
         terminal_phase: empty_phase,
         final_ring: RingKind::Sps,
         extracted: false,
         total_orbits: u32::MAX,
         total_tokens: u64::MAX,
+        coulomb_ignitions: u64::MAX,
         elapsed_ms: u64::MAX,
         event_count: usize::MAX,
         rings: RingBreakdown::default(),
+        cross_sections: vec![ElementCrossSection {
+            tier: ElementTier::Argon,
+            symbol: "Ar".to_string(),
+            atomic_number: 18,
+            impulses: u64::MAX,
+            tokens: u64::MAX,
+            coulomb_ignitions: u64::MAX,
+            skills_minted: u64::MAX,
+        }],
         particles: ParticleSummary {
             active_particle_count: 1,
             fissioned_parent_count: 0,
@@ -495,14 +537,17 @@ proptest! {
         let dossier = RunDossier {
             run_id: Some(Uuid::from_u128(99)),
             task: task.clone(),
+            reaction: None,
             terminal_phase,
             final_ring,
             extracted,
             total_orbits: orbits,
             total_tokens: tokens,
+            coulomb_ignitions: 0,
             elapsed_ms,
             event_count: entries.len() + 1,
             rings: RingBreakdown::default(),
+            cross_sections: Vec::new(),
             particles: ParticleSummary {
                 active_particle_count: usize::from(min_comp > 0),
                 fissioned_parent_count: 1,
@@ -807,4 +852,197 @@ fn folds_multi_ring_fission_s3_s4_and_cerebro_envelopes_end_to_end() {
     assert_eq!(dossier.amendments.amendment_count, 1);
     assert_eq!(dossier.amendments.highest_epoch, 2);
     assert_eq!(dossier.cerebro.skill_mints, 1);
+}
+
+#[test]
+fn dossier_folds_nucleosynthesis_cross_sections_coulomb_and_legacy_backfill() {
+    use hadron_core::{FlightRecordEnvelope, HadronEvent, ModelRole, Octant, Polarity};
+
+    let run_id = Uuid::new_v4();
+    let bunch_id = Uuid::new_v4();
+    let p_id = Uuid::new_v4();
+
+    // 1. Forward v0.6 `--reaction oxygen` stream with exact RfImpulseCompleted + CoulombBarrierIgnited
+    let v06_envs = vec![
+        FlightRecordEnvelope {
+            seq: 1,
+            timestamp: utc_at(1_700_100_000),
+            run_id,
+            event: HadronEvent::RunStarted {
+                run_id,
+                task: "oxygen-cross-section-test".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+                reaction: Some("oxygen".into()),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 2,
+            timestamp: utc_at(1_700_100_002),
+            run_id,
+            event: HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Linac,
+                role: ModelRole::SpecArchitect,
+                particle_id: None,
+                module_name: "contract::bunch".into(),
+                polarity: Polarity::Neutral,
+                model_id: "gemini-4-carbon".into(),
+                element_tier: ElementTier::Carbon,
+                coulomb_ignited: false,
+                tokens_used: 12_000,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 3,
+            timestamp: utc_at(1_700_100_005),
+            run_id,
+            event: HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Ps,
+                role: ModelRole::MatterCoder,
+                particle_id: Some(p_id),
+                module_name: "engine".into(),
+                polarity: Polarity::Matter,
+                model_id: "gemini-helium".into(),
+                element_tier: ElementTier::Helium,
+                coulomb_ignited: false,
+                tokens_used: 48_000,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 4,
+            timestamp: utc_at(1_700_100_009),
+            run_id,
+            event: HadronEvent::CoulombBarrierIgnited {
+                run_id,
+                bunch_id,
+                particle_id: p_id,
+                module_name: "engine".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Sps,
+                orbit: 2,
+                from_tier: ElementTier::Helium,
+                to_tier: ElementTier::Carbon,
+                model_id: "gemini-4-carbon".into(),
+                trigger: "2 consecutive SPS failures on TEST_FAIL".into(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 5,
+            timestamp: utc_at(1_700_100_012),
+            run_id,
+            event: HadronEvent::RfImpulseCompleted {
+                run_id,
+                ring: RingKind::Sps,
+                role: ModelRole::Healer,
+                particle_id: Some(p_id),
+                module_name: "engine".into(),
+                polarity: Polarity::Matter,
+                model_id: "gemini-4-carbon".into(),
+                element_tier: ElementTier::Carbon,
+                coulomb_ignited: true,
+                tokens_used: 20_000,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 6,
+            timestamp: utc_at(1_700_100_013),
+            run_id,
+            event: HadronEvent::CerebroActivity {
+                run_id,
+                op: "store_skill".into(),
+                scope_label: "shared (hadron:healer · C)".into(),
+                count: 1,
+                has_champion: true,
+                detail: "Minted Procedural repair skill [element:carbon ⚡] for `TEST_FAIL`".into(),
+            },
+        },
+    ];
+
+    let d06 = build_run_dossier(&v06_envs);
+    assert_eq!(d06.reaction.as_deref(), Some("oxygen"));
+    assert_eq!(d06.coulomb_ignitions, 1);
+    assert_eq!(d06.total_tokens, 80_000);
+    assert_eq!(
+        d06.cross_sections,
+        vec![
+            ElementCrossSection {
+                tier: ElementTier::Helium,
+                symbol: "He".into(),
+                atomic_number: 2,
+                impulses: 1,
+                tokens: 48_000,
+                coulomb_ignitions: 0,
+                skills_minted: 0,
+            },
+            ElementCrossSection {
+                tier: ElementTier::Carbon,
+                symbol: "C".into(),
+                atomic_number: 6,
+                impulses: 2,
+                tokens: 32_000,
+                coulomb_ignitions: 1,
+                skills_minted: 1,
+            },
+        ]
+    );
+    let md06 = d06.to_markdown();
+    assert!(md06.contains("## Nucleosynthesis Cross-Sections"));
+    assert!(md06.contains("Helium (`He`)"));
+    assert!(md06.contains("Carbon (`C`)"));
+    assert!(md06.contains("60.0%"));
+    assert!(md06.contains("40.0%"));
+
+    // 2. Retroactive pre-v0.6 (`v0.5.0` `Run f5a52abb`-style) flight log without RfImpulseCompleted
+    let legacy_envs = vec![
+        FlightRecordEnvelope {
+            seq: 1,
+            timestamp: utc_at(1_700_000_000),
+            run_id,
+            event: HadronEvent::OctantEntered {
+                run_id,
+                particle_id: p_id,
+                module_name: "dossier".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                octant: Octant::RfCavity,
+                orbit: 1,
+                detail: "role=MatterCoder model=gemini-helium diff_cap=150".into(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 2,
+            timestamp: utc_at(1_700_000_010),
+            run_id,
+            event: HadronEvent::CerebroActivity {
+                run_id,
+                op: "store_skill".into(),
+                scope_label: "shared".into(),
+                count: 1,
+                has_champion: true,
+                detail: "Minted Procedural repair skill for E0599".into(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 3,
+            timestamp: utc_at(1_700_000_020),
+            run_id,
+            event: HadronEvent::RunCompleted {
+                run_id,
+                extracted: true,
+                branch_or_patch: None,
+                total_orbits: 6,
+                total_tokens: 224_224,
+                final_energy: None,
+                final_particles: Vec::new(),
+            },
+        },
+    ];
+    let d_legacy = build_run_dossier(&legacy_envs);
+    assert_eq!(d_legacy.cross_sections.len(), 1);
+    assert_eq!(d_legacy.cross_sections[0].tier, ElementTier::Helium);
+    assert_eq!(d_legacy.cross_sections[0].impulses, 1);
+    assert_eq!(d_legacy.cross_sections[0].tokens, 224_224);
+    assert_eq!(d_legacy.cross_sections[0].skills_minted, 1);
 }

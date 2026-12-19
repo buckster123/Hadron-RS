@@ -87,6 +87,55 @@ impl ElementTier {
             Self::Argon => &["gemini-4-argon", "gemini-argon"],
         }
     }
+
+    /// Zero-based array index (`0..5`) matching [`Self::ALL`] ascending atomic order.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Hydrogen => 0,
+            Self::Helium => 1,
+            Self::Carbon => 2,
+            Self::Neon => 3,
+            Self::Argon => 4,
+        }
+    }
+
+    /// Infers `(ElementTier, coulomb_active)` from an RF `OctantEntered.detail` string
+    /// (e.g. `"role=MatterCoder tier=C⚡ model=gemini-4-carbon ..."` or legacy pre-`v0.6`
+    /// `"role=MatterCoder model=gemini-helium ..."`) without requiring external configuration.
+    pub fn infer_from_rf_detail(detail: &str) -> Option<(Self, bool)> {
+        for tok in detail.split_whitespace() {
+            if let Some(raw_tier) = tok.strip_prefix("tier=") {
+                let coulomb = raw_tier.contains('⚡');
+                let clean = raw_tier.trim_end_matches('⚡');
+                if let Some(t) = Self::from_name(clean) {
+                    return Some((t, coulomb));
+                }
+            }
+        }
+        for tok in detail.split_whitespace() {
+            if let Some(model_slug) = tok.strip_prefix("model=") {
+                let lc = model_slug.to_ascii_lowercase();
+                for tier in Self::ALL {
+                    if tier.gemini_candidates().iter().any(|c| lc == *c)
+                        || lc.contains(tier.as_str())
+                    {
+                        return Some((tier, false));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Parses an explicit `[element:<tier>...]` catalytic tag from a `CerebroActivity.detail` string.
+    pub fn parse_from_skill_detail(detail: &str) -> Option<Self> {
+        let rest = detail.split("[element:").nth(1)?;
+        let raw = rest
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or("");
+        Self::from_name(raw)
+    }
 }
 
 /// Optional explicit model slug bindings per [`ElementTier`] (`[topology.elements]` in `hadron.toml`).
