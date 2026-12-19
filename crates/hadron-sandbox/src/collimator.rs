@@ -108,13 +108,17 @@ pub fn parse_cargo_test_output(exit_ok: bool, stdout: &str, stderr: &str) -> Det
         if let Some(rest) = trimmed.strip_prefix("test ")
             && let Some(test_name) = rest.strip_suffix(" ... FAILED")
         {
+            let clean_name = test_name.trim();
+            let rendered_span = extract_failure_block(stdout, stderr, clean_name);
+            let (file, line_num) = extract_panic_location(&rendered_span)
+                .unwrap_or_else(|| (PathBuf::from("tests"), 0));
             diagnostics.push(StructuredDiagnostic {
                 code: Some("TEST_FAIL".to_string()),
                 level: DiagnosticLevel::TestFailure,
-                file: PathBuf::from("tests"),
-                line: 0,
-                message: format!("test `{}` failed", test_name.trim()),
-                rendered_span: extract_failure_block(stdout, test_name.trim()),
+                file,
+                line: line_num,
+                message: format!("test `{clean_name}` failed"),
+                rendered_span,
             });
         } else if let Some(summary) = trimmed.strip_prefix("test result:") {
             // e.g. "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
@@ -166,7 +170,7 @@ pub fn parse_cargo_test_output(exit_ok: bool, stdout: &str, stderr: &str) -> Det
     }
 }
 
-fn extract_failure_block(stdout: &str, test_name: &str) -> String {
+fn extract_failure_block(stdout: &str, stderr: &str, test_name: &str) -> String {
     let header = format!("---- {test_name} stdout ----");
     if let Some(start) = stdout.find(&header) {
         let after = &stdout[start + header.len()..];
@@ -174,10 +178,41 @@ fn extract_failure_block(stdout: &str, test_name: &str) -> String {
             .lines()
             .skip_while(|l| l.trim().is_empty())
             .take_while(|l| !l.starts_with("---- ") && !l.starts_with("failures:"))
-            .take(20)
+            .take(25)
             .collect::<Vec<_>>()
             .join("\n");
-        return block;
+        if !block.trim().is_empty() {
+            return block;
+        }
+    }
+
+    let panic_marker = format!("'{test_name}' panicked at");
+    for stream in [stdout, stderr] {
+        if let Some(pos) = stream.find(&panic_marker) {
+            let line_start = stream[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            return stream[line_start..]
+                .lines()
+                .take(20)
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
     }
     String::new()
+}
+
+fn extract_panic_location(rendered_span: &str) -> Option<(PathBuf, u32)> {
+    for line in rendered_span.lines() {
+        if let Some(idx) = line.find("panicked at ") {
+            let after = line[idx + "panicked at ".len()..].trim();
+            let loc = after.trim_end_matches(':');
+            let mut parts = loc.rsplitn(3, ':');
+            let _col = parts.next()?.parse::<u32>().ok()?;
+            let line_num = parts.next()?.parse::<u32>().ok()?;
+            let file_str = parts.next()?.trim();
+            if !file_str.is_empty() {
+                return Some((PathBuf::from(file_str), line_num));
+            }
+        }
+    }
+    None
 }
