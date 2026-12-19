@@ -201,6 +201,7 @@ edition = "2024"
             apply_on_extract: true,
             target_package: None,
             focus_paths: Vec::new(),
+            reaction: None,
         })
         .await
         .unwrap();
@@ -402,6 +403,7 @@ edition = "2024"
             apply_on_extract: true,
             target_package: None,
             focus_paths: Vec::new(),
+            reaction: None,
         })
         .await
         .unwrap();
@@ -775,6 +777,7 @@ edition = "2024"
             apply_on_extract: true,
             target_package: None,
             focus_paths: Vec::new(),
+            reaction: None,
         })
         .await
         .unwrap();
@@ -1148,6 +1151,7 @@ core-math = { path = "../core-math" }
             apply_on_extract: true,
             target_package: Some("dashboard-ui".into()),
             focus_paths: Vec::new(),
+            reaction: None,
         })
         .await
         .unwrap();
@@ -1534,6 +1538,7 @@ edition = "2024"
             apply_on_extract: true,
             target_package: None,
             focus_paths: Vec::new(),
+            reaction: None,
         })
         .await
         .unwrap();

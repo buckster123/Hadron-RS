@@ -4,6 +4,7 @@ use crate::ports::{
     CerebroMemoryType, MemoryPort, MemoryScope, RecallQuery, RecalledMemory, RememberRequest,
     StoreSkillRequest,
 };
+use crate::topology::ElementTier;
 
 /// Computes a stable diagnostic fingerprint (e.g., `rustc:E0308:src/lib.rs` or `test:TEST_FAIL`)
 /// so repeated identical traumas divert the particle into the Adaptive Immune Quarantine lane.
@@ -51,30 +52,37 @@ pub async fn recall_immune_remedies(
 }
 
 /// Stage 4 (Remodeling): Updates the Darwinian skill win/loss ledger in `CerebroCortex-RS` after a
-/// `HealerAgent` orbit completes.
+/// `HealerAgent` orbit completes, attaching `D18` catalytic provenance tags (`element:<tier>`, `coulomb:<bool>`).
 pub async fn record_healing_remodeling(
     memory: &dyn MemoryPort,
     applied_skill_id: Option<&str>,
     failure_fingerprint: &str,
     repair_summary: &str,
     healed_successfully: bool,
+    element_tier: Option<ElementTier>,
+    coulomb_ignited: bool,
 ) -> Result<()> {
     let niche_tag = format!("niche:{failure_fingerprint}");
     if healed_successfully {
         if let Some(proc_id) = applied_skill_id {
             memory.record_skill_outcome(proc_id, true).await?;
         } else {
+            let mut tags = vec![
+                "hadron:skill".to_string(),
+                "hadron:repair".to_string(),
+                niche_tag,
+                "outcome:win".to_string(),
+                format!("coulomb:{coulomb_ignited}"),
+            ];
+            if let Some(tier) = element_tier {
+                tags.push(format!("element:{}", tier.as_str()));
+            }
             let _ = memory
                 .store_repair_skill(StoreSkillRequest {
                     content: format!(
                         "Winning repair for `{failure_fingerprint}`: {repair_summary}"
                     ),
-                    tags: vec![
-                        "hadron:skill".to_string(),
-                        "hadron:repair".to_string(),
-                        niche_tag,
-                        "outcome:win".to_string(),
-                    ],
+                    tags,
                     derived_from: Vec::new(),
                 })
                 .await?;
