@@ -3,4 +3,5 @@
 .env
 .env.*
 .hadron/
+.fastembed_cache/
 notes/
