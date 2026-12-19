@@ -22,9 +22,12 @@ pub struct LocalSandboxAdapter {
     data_dir: PathBuf,
     config: SandboxConfig,
     forbid_unsafe: bool,
-    /// Serializes `cargo check` + `cargo clippy` invocations sharing `CARGO_TARGET_DIR` while
+    /// Serializes `cargo check` / `clippy` / `test` invocations sharing `CARGO_TARGET_DIR` while
     /// allowing slow RF Cavity LLM HTTP requests across concurrent `PS` permits to run in parallel.
     collimator_lock: Mutex<()>,
+    /// Monotonic high-water `SystemTime` applied to local `.rs` files inside `collimator_lock` so
+    /// overlays hydrated before lock acquisition never appear older than a sibling's build output.
+    last_source_stamp: std::sync::Mutex<std::time::SystemTime>,
 }
 
 impl LocalSandboxAdapter {
@@ -34,7 +37,23 @@ impl LocalSandboxAdapter {
             config,
             forbid_unsafe,
             collimator_lock: Mutex::new(()),
+            last_source_stamp: std::sync::Mutex::new(std::time::SystemTime::UNIX_EPOCH),
         }
+    }
+
+    fn prepare_shared_target_for_worktree(&self, worktree_dir: &Path, shared_target_dir: &Path) {
+        let now_plus = std::time::SystemTime::now() + Duration::from_millis(25);
+        let stamp = {
+            let mut guard = self
+                .last_source_stamp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let next = now_plus.max(*guard + Duration::from_millis(5));
+            *guard = next;
+            next
+        };
+        stamp_local_sources(worktree_dir, stamp);
+        invalidate_root_pkg_artifacts(worktree_dir, shared_target_dir);
     }
 
     fn proptest_cases_for_ring(&self, ring: RingKind) -> u32 {
@@ -114,7 +133,7 @@ impl SandboxPort for LocalSandboxAdapter {
         baseline_assertions: usize,
     ) -> Result<CollimatorReport> {
         let _guard = self.collimator_lock.lock().await;
-        invalidate_root_pkg_fingerprints(worktree_dir, shared_target_dir);
+        self.prepare_shared_target_for_worktree(worktree_dir, shared_target_dir);
 
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
         let mut check_args = vec!["check".to_string(), "--message-format=json".to_string()];
@@ -234,6 +253,8 @@ impl SandboxPort for LocalSandboxAdapter {
         shared_target_dir: &Path,
         ring: RingKind,
     ) -> Result<DetectorReport> {
+        let _guard = self.collimator_lock.lock().await;
+        self.prepare_shared_target_for_worktree(worktree_dir, shared_target_dir);
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
         let test_spec = runner::SandboxCommandSpec {
             program: "cargo".to_string(),
@@ -332,34 +353,162 @@ fn path_in_audited_scope(diag_file: &Path, audited_paths: &[PathBuf]) -> bool {
     })
 }
 
-/// Invalidates ONLY the root package's `.fingerprint/<pkg>-*` entries inside `shared_target_dir`
-/// (preserving 100% of external dependency `.rlib`/`.rmeta` artifacts) so concurrent `LKG`
-/// scratch overlays created within the same filesystem `mtime` tick never hit a stale Cargo
-/// `Fresh` cache from a sibling overlay (`docs/gotchas.md`).
-fn invalidate_root_pkg_fingerprints(worktree_dir: &Path, shared_target_dir: &Path) {
+/// Updates `mtime` on local source files (`Cargo.toml`, `src/**`, `tests/**`) to a strictly
+/// monotonic timestamp *after* `collimator_lock` is acquired so an `LKG` scratch overlay hydrated
+/// concurrently while a sibling overlay was compiling never carries `src_mtime < sibling_output_mtime`.
+fn stamp_local_sources(worktree_dir: &Path, stamp: std::time::SystemTime) {
+    let cargo_toml = worktree_dir.join("Cargo.toml");
+    if cargo_toml.is_file()
+        && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&cargo_toml)
+    {
+        let _ = f.set_modified(stamp);
+    }
+    for root in ["src", "tests"] {
+        stamp_dir_recursive(&worktree_dir.join(root), stamp);
+    }
+}
+
+fn stamp_dir_recursive(dir: &Path, stamp: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            stamp_dir_recursive(&p, stamp);
+        } else if p.is_file()
+            && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p)
+        {
+            let _ = f.set_modified(stamp);
+        }
+    }
+}
+
+/// Invalidates ONLY the root package's artifacts (`deps/lib<pkg>-*`, `incremental/<pkg>-*`, and
+/// both 1-level Cargo <=1.97 and 2-level Cargo 1.98+/1.100+ `.fingerprint` directories) inside
+/// `shared_target_dir`, preserving 100% of external dependency `.rlib`/`.rmeta` artifacts (`docs/gotchas.md`).
+fn invalidate_root_pkg_artifacts(worktree_dir: &Path, shared_target_dir: &Path) {
     let Ok(manifest) = std::fs::read_to_string(worktree_dir.join("Cargo.toml")) else {
         return;
     };
     let Some(pkg_name) = extract_cargo_pkg_name(&manifest) else {
         return;
     };
-    let hyphen_prefix = format!("{pkg_name}-");
-    let under_prefix = format!("{}-", pkg_name.replace('-', "_"));
-    let fp_dir = shared_target_dir.join("debug").join(".fingerprint");
+    let pkg_under = pkg_name.replace('-', "_");
+    let mut artifact_prefixes = vec![
+        format!("{pkg_name}-"),
+        format!("{pkg_under}-"),
+        format!("lib{pkg_under}-"),
+        format!("lib{pkg_under}."),
+    ];
+    if let Ok(test_entries) = std::fs::read_dir(worktree_dir.join("tests")) {
+        for entry in test_entries.flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|e| e == "rs")
+                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+            {
+                let stem_under = stem.replace('-', "_");
+                artifact_prefixes.push(format!("{stem}-"));
+                artifact_prefixes.push(format!("{stem_under}-"));
+            }
+        }
+    }
+
+    let debug_dir = shared_target_dir.join("debug");
+    for sub in ["deps", "incremental"] {
+        if let Ok(entries) = std::fs::read_dir(debug_dir.join(sub)) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name();
+                let name_str = fname.to_string_lossy();
+                if artifact_prefixes
+                    .iter()
+                    .any(|pfx| name_str.starts_with(pfx))
+                {
+                    remove_path_any(&entry.path());
+                }
+            }
+        }
+    }
+
+    let marker_files = [
+        format!("lib-{pkg_name}"),
+        format!("lib-{pkg_under}"),
+        format!("test-lib-{pkg_name}"),
+        format!("test-lib-{pkg_under}"),
+        format!("bin-{pkg_name}"),
+        format!("bin-{pkg_under}"),
+    ];
+    let fp_dir = debug_dir.join(".fingerprint");
     let Ok(entries) = std::fs::read_dir(fp_dir) else {
         return;
     };
     for entry in entries.flatten() {
+        let p = entry.path();
         let fname = entry.file_name();
         let name_str = fname.to_string_lossy();
-        if name_str.starts_with(&hyphen_prefix) || name_str.starts_with(&under_prefix) {
-            let p = entry.path();
-            if p.is_dir() {
-                let _ = std::fs::remove_dir_all(p);
-            } else {
-                let _ = std::fs::remove_file(p);
+        if artifact_prefixes
+            .iter()
+            .any(|pfx| name_str.starts_with(pfx))
+        {
+            remove_path_any(&p);
+        } else if p.is_dir() {
+            if fingerprint_dir_matches_pkg(&p, &marker_files, &artifact_prefixes) {
+                remove_path_any(&p);
+            } else if name_str.len() == 2 && name_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+                // Cargo 1.98+/1.100+ 2-char hex shard directory: `.fingerprint/<2hex>/<hash_or_pkg>/`
+                if let Ok(sub_entries) = std::fs::read_dir(&p) {
+                    for sub_entry in sub_entries.flatten() {
+                        let sp = sub_entry.path();
+                        let sname = sub_entry.file_name();
+                        let sname_str = sname.to_string_lossy();
+                        if artifact_prefixes
+                            .iter()
+                            .any(|pfx| sname_str.starts_with(pfx))
+                            || (sp.is_dir()
+                                && fingerprint_dir_matches_pkg(
+                                    &sp,
+                                    &marker_files,
+                                    &artifact_prefixes,
+                                ))
+                        {
+                            remove_path_any(&sp);
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+fn fingerprint_dir_matches_pkg(
+    dir: &Path,
+    marker_files: &[String],
+    artifact_prefixes: &[String],
+) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let s = fname.to_string_lossy();
+        if marker_files
+            .iter()
+            .any(|m| s == m.as_str() || s.starts_with(&format!("{m}.")))
+            || artifact_prefixes.iter().any(|pfx| {
+                s.starts_with(&format!("test-integration-test-{pfx}")) || s.starts_with(pfx)
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn remove_path_any(p: &Path) {
+    if p.is_dir() {
+        let _ = std::fs::remove_dir_all(p);
+    } else {
+        let _ = std::fs::remove_file(p);
     }
 }
 
@@ -853,7 +1002,15 @@ pub(self) fn module_private_helper() -> u32 {
             .await
             .unwrap();
 
-        // Run both cargo check + clippy collimators CONCURRENTLY sharing `shared_target`!
+        // Run clean Beta FIRST (stamping `shared_target` newer than Alpha's pre-hydrated files!)
+        // and then concurrent `(col_b, col_a)` to prove pre-hydrated broken Alpha NEVER hits a
+        // false Cargo `Fresh` cache across either Cargo 1.97 or Cargo 1.100+ sharded fingerprints!
+        let col_b_first = sandbox
+            .run_collimator(&overlay_b, &shared_target, &owned_b, Polarity::Matter, 0)
+            .await
+            .unwrap();
+        assert!(col_b_first.compiled);
+
         let (col_a, col_b) = tokio::join!(
             sandbox.run_collimator(&overlay_a, &shared_target, &owned_a, Polarity::Matter, 0),
             sandbox.run_collimator(&overlay_b, &shared_target, &owned_b, Polarity::Matter, 0),
@@ -861,10 +1018,48 @@ pub(self) fn module_private_helper() -> u32 {
         let col_a = col_a.unwrap();
         let col_b = col_b.unwrap();
 
-        assert!(!col_a.compiled, "Alpha broken draft must fail collimator");
+        assert!(
+            !col_a.compiled,
+            "Alpha pre-hydrated broken draft must NEVER hit stale Fresh cache from Beta"
+        );
         assert!(
             col_b.compiled && col_b.ast_audit.kinetic_score(col_b.compiled) == 1.0,
             "Beta must achieve K == 1.00 concurrently without collateral poisoning from Alpha! Got: {col_b:?}"
         );
+    }
+
+    #[test]
+    fn root_pkg_invalidation_handles_cargo_1_100_sharded_fingerprints_and_keeps_deps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        let target = tmp.path().join("target_cache");
+        make_mini_crate(&wt, "pub fn x() -> u32 { 1 }\n");
+        std::fs::create_dir_all(wt.join("tests")).unwrap();
+        std::fs::write(wt.join("tests/edge_adversarial.rs"), "#[test] fn t() {}\n").unwrap();
+
+        let deps = target.join("debug/deps");
+        let fp_legacy = target.join("debug/.fingerprint/mini-sample-1111");
+        let fp_sharded = target.join("debug/.fingerprint/ab/9988776655443322");
+        let fp_external = target.join("debug/.fingerprint/cd/1234567890abcdef");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::create_dir_all(&fp_legacy).unwrap();
+        std::fs::create_dir_all(&fp_sharded).unwrap();
+        std::fs::create_dir_all(&fp_external).unwrap();
+
+        std::fs::write(deps.join("libmini_sample-aaaa.rmeta"), b"root").unwrap();
+        std::fs::write(deps.join("edge_adversarial-bbbb"), b"testbin").unwrap();
+        std::fs::write(deps.join("libproptest-cccc.rlib"), b"keep").unwrap();
+        std::fs::write(fp_sharded.join("lib-mini_sample"), b"").unwrap();
+        std::fs::write(fp_external.join("lib-proptest"), b"").unwrap();
+
+        invalidate_root_pkg_artifacts(&wt, &target);
+
+        assert!(!deps.join("libmini_sample-aaaa.rmeta").exists());
+        assert!(!deps.join("edge_adversarial-bbbb").exists());
+        assert!(!fp_legacy.exists());
+        assert!(!fp_sharded.exists());
+        // External crate `.rlib` and sharded fingerprint stay 100% warm!
+        assert!(deps.join("libproptest-cccc.rlib").exists());
+        assert!(fp_external.exists());
     }
 }
