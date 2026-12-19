@@ -36,17 +36,41 @@ fn assert_dossier_approx_eq(lhs: &RunDossier, rhs: &RunDossier) {
     assert_eq!(lhs.elapsed_ms, rhs.elapsed_ms);
     assert_eq!(lhs.event_count, rhs.event_count);
     assert_eq!(lhs.rings, rhs.rings);
-    assert_eq!(lhs.particles.active_particle_count, rhs.particles.active_particle_count);
-    assert_eq!(lhs.particles.fissioned_parent_count, rhs.particles.fissioned_parent_count);
-    assert_f32_close(lhs.particles.min_active_composite, rhs.particles.min_active_composite, "min_active_composite");
-    assert_f32_close(lhs.particles.mean_active_composite, rhs.particles.mean_active_composite, "mean_active_composite");
-    assert_eq!(lhs.particles.total_active_loc, rhs.particles.total_active_loc);
-    assert_eq!(lhs.s3_homeostat.waves_observed, rhs.s3_homeostat.waves_observed);
+    assert_eq!(
+        lhs.particles.active_particle_count,
+        rhs.particles.active_particle_count
+    );
+    assert_eq!(
+        lhs.particles.fissioned_parent_count,
+        rhs.particles.fissioned_parent_count
+    );
+    assert_f32_close(
+        lhs.particles.min_active_composite,
+        rhs.particles.min_active_composite,
+        "min_active_composite",
+    );
+    assert_f32_close(
+        lhs.particles.mean_active_composite,
+        rhs.particles.mean_active_composite,
+        "mean_active_composite",
+    );
+    assert_eq!(
+        lhs.particles.total_active_loc,
+        rhs.particles.total_active_loc
+    );
+    assert_eq!(
+        lhs.s3_homeostat.waves_observed,
+        rhs.s3_homeostat.waves_observed
+    );
     assert_eq!(lhs.s3_homeostat.min_permits, rhs.s3_homeostat.min_permits);
     assert_eq!(lhs.s3_homeostat.max_permits, rhs.s3_homeostat.max_permits);
     assert_eq!(lhs.s3_homeostat.min_diff_cap, rhs.s3_homeostat.min_diff_cap);
     assert_eq!(lhs.s3_homeostat.max_diff_cap, rhs.s3_homeostat.max_diff_cap);
-    assert_f32_close(lhs.s3_homeostat.peak_ema_failure, rhs.s3_homeostat.peak_ema_failure, "peak_ema_failure");
+    assert_f32_close(
+        lhs.s3_homeostat.peak_ema_failure,
+        rhs.s3_homeostat.peak_ema_failure,
+        "peak_ema_failure",
+    );
     assert_eq!(lhs.amendments, rhs.amendments);
     assert_eq!(lhs.cerebro, rhs.cerebro);
 }
@@ -65,10 +89,30 @@ fn sample_dossier() -> RunDossier {
         elapsed_ms: 823,
         event_count: 64,
         rings: RingBreakdown {
-            linac: RingMetrics { event_count: 11, orbit_count: 1, collimator_count: 2, detector_count: 1 },
-            ps: RingMetrics { event_count: 14, orbit_count: 3, collimator_count: 4, detector_count: 2 },
-            sps: RingMetrics { event_count: 18, orbit_count: 6, collimator_count: 5, detector_count: 3 },
-            lhc: RingMetrics { event_count: 21, orbit_count: 7, collimator_count: 6, detector_count: 4 },
+            linac: RingMetrics {
+                event_count: 11,
+                orbit_count: 1,
+                collimator_count: 2,
+                detector_count: 1,
+            },
+            ps: RingMetrics {
+                event_count: 14,
+                orbit_count: 3,
+                collimator_count: 4,
+                detector_count: 2,
+            },
+            sps: RingMetrics {
+                event_count: 18,
+                orbit_count: 6,
+                collimator_count: 5,
+                detector_count: 3,
+            },
+            lhc: RingMetrics {
+                event_count: 21,
+                orbit_count: 7,
+                collimator_count: 6,
+                detector_count: 4,
+            },
         },
         particles: ParticleSummary {
             active_particle_count: 3,
@@ -135,10 +179,19 @@ fn empty_slice_invariants_and_convenience_parity() {
     assert_eq!(from_method.event_count, 0);
     assert_eq!(from_method.rings, RingBreakdown::default());
     assert_eq!(from_method.particles, ParticleSummary::default());
-    assert_f32_zero_pos(from_method.particles.min_active_composite, "min_active_composite");
-    assert_f32_zero_pos(from_method.particles.mean_active_composite, "mean_active_composite");
+    assert_f32_zero_pos(
+        from_method.particles.min_active_composite,
+        "min_active_composite",
+    );
+    assert_f32_zero_pos(
+        from_method.particles.mean_active_composite,
+        "mean_active_composite",
+    );
     assert_eq!(from_method.s3_homeostat, S3HomeostatSummary::default());
-    assert_f32_zero_pos(from_method.s3_homeostat.peak_ema_failure, "peak_ema_failure");
+    assert_f32_zero_pos(
+        from_method.s3_homeostat.peak_ema_failure,
+        "peak_ema_failure",
+    );
     assert_eq!(from_method.amendments, ContractAmendmentSummary::default());
     assert_eq!(from_method.cerebro, CerebroOpsSummary::default());
 
@@ -175,7 +228,12 @@ fn ring_breakdown_get_and_get_mut_isolate_each_ring() {
     for (ring, event_count, orbit_count, collimator_count, detector_count) in specs {
         assert_eq!(
             rings.get(ring),
-            &RingMetrics { event_count, orbit_count, collimator_count, detector_count }
+            &RingMetrics {
+                event_count,
+                orbit_count,
+                collimator_count,
+                detector_count
+            }
         );
     }
 }
@@ -184,15 +242,29 @@ fn ring_breakdown_get_and_get_mut_isolate_each_ring() {
 fn dossier_json_schema_pretty_print_and_roundtrip() {
     let dossier = sample_dossier();
     let json = dossier.to_json().expect("serialize dossier");
-    assert_eq!(json, serde_json::to_string_pretty(&dossier).expect("pretty json"));
+    assert_eq!(
+        json,
+        serde_json::to_string_pretty(&dossier).expect("pretty json")
+    );
     assert!(json.contains('\n'), "to_json must emit pretty-printed JSON");
 
     let value: serde_json::Value = serde_json::from_str(&json).expect("valid json value");
     let obj = value.as_object().expect("top-level json object");
     for key in [
-        "run_id", "task", "terminal_phase", "final_ring", "extracted", "total_orbits",
-        "total_tokens", "elapsed_ms", "event_count", "rings", "particles", "s3_homeostat",
-        "amendments", "cerebro",
+        "run_id",
+        "task",
+        "terminal_phase",
+        "final_ring",
+        "extracted",
+        "total_orbits",
+        "total_tokens",
+        "elapsed_ms",
+        "event_count",
+        "rings",
+        "particles",
+        "s3_homeostat",
+        "amendments",
+        "cerebro",
     ] {
         assert!(obj.contains_key(key), "missing required JSON key: {key}");
     }
@@ -205,24 +277,50 @@ fn dossier_json_schema_pretty_print_and_roundtrip() {
 fn dossier_markdown_covers_sections_and_preserves_amendment_order() {
     let dossier = sample_dossier();
     let md = dossier.to_markdown();
-    assert_eq!(md, dossier.to_markdown(), "to_markdown must be deterministic");
+    assert_eq!(
+        md,
+        dossier.to_markdown(),
+        "to_markdown must be deterministic"
+    );
     assert!(!md.trim().is_empty());
 
     let lower = md.to_lowercase();
     for ring_label in ["linac", "ps", "sps", "lhc"] {
-        assert!(lower.contains(ring_label), "markdown missing ring {ring_label}");
+        assert!(
+            lower.contains(ring_label),
+            "markdown missing ring {ring_label}"
+        );
     }
     let run_id_str = dossier.run_id.expect("run_id").to_string();
     for sentinel in [
-        run_id_str.as_str(), "dossier-flight-analytics-check", "941", "823", "419",
-        "AlphaWidget", "BetaReducer", "GammaHook", "Additive", "SignatureChange",
-        "first-amendment-sentinel", "second-amendment-sentinel",
+        run_id_str.as_str(),
+        "dossier-flight-analytics-check",
+        "941",
+        "823",
+        "419",
+        "AlphaWidget",
+        "BetaReducer",
+        "GammaHook",
+        "Additive",
+        "SignatureChange",
+        "first-amendment-sentinel",
+        "second-amendment-sentinel",
     ] {
-        assert!(md.contains(sentinel), "markdown missing sentinel {sentinel}");
+        assert!(
+            md.contains(sentinel),
+            "markdown missing sentinel {sentinel}"
+        );
     }
-    let pos_first = md.find("first-amendment-sentinel").expect("first amendment");
-    let pos_second = md.find("second-amendment-sentinel").expect("second amendment");
-    assert!(pos_first < pos_second, "amendments must render in stream order");
+    let pos_first = md
+        .find("first-amendment-sentinel")
+        .expect("first amendment");
+    let pos_second = md
+        .find("second-amendment-sentinel")
+        .expect("second amendment");
+    assert!(
+        pos_first < pos_second,
+        "amendments must render in stream order"
+    );
 
     let mut non_extracted = dossier;
     non_extracted.terminal_phase = RunDossier::from_envelopes(&[]).terminal_phase;
@@ -236,7 +334,7 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
     let fission_only = RunDossier {
         run_id: None,
         task: String::new(),
-        terminal_phase: empty_phase.clone(),
+        terminal_phase: empty_phase,
         final_ring: RingKind::Linac,
         extracted: false,
         total_orbits: 0,
@@ -313,7 +411,12 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
 }
 
 fn arb_ring_kind() -> impl Strategy<Value = RingKind> {
-    prop_oneof![Just(RingKind::Linac), Just(RingKind::Ps), Just(RingKind::Sps), Just(RingKind::Lhc)]
+    prop_oneof![
+        Just(RingKind::Linac),
+        Just(RingKind::Ps),
+        Just(RingKind::Sps),
+        Just(RingKind::Lhc)
+    ]
 }
 
 fn arb_ring_metrics() -> impl Strategy<Value = RingMetrics> {
@@ -447,4 +550,260 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn folds_multi_ring_fission_s3_s4_and_cerebro_envelopes_end_to_end() {
+    use hadron_core::{
+        EnergyVector, FlightRecordEnvelope, HadronEvent, HudParticleFinal, MorphogenState, Polarity,
+    };
+    use std::path::PathBuf;
+
+    let run_id = Uuid::new_v4();
+    let bunch_id = Uuid::new_v4();
+    let parent_id = Uuid::new_v4();
+    let child_a = Uuid::new_v4();
+    let child_b = Uuid::new_v4();
+
+    let e_green = EnergyVector {
+        kinetic: 1.0,
+        focus: 1.0,
+        luminosity: 1.0,
+        coherence: 0.95,
+    };
+    let envs = vec![
+        FlightRecordEnvelope {
+            seq: 1,
+            timestamp: utc_at(1_700_000_000),
+            run_id,
+            event: HadronEvent::RunStarted {
+                run_id,
+                task: "self-hosted-dossier-stream".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 2,
+            timestamp: utc_at(1_700_000_002),
+            run_id,
+            event: HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: parent_id,
+                module_name: "telemetry".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/telemetry.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: Some((480, 480)),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 3,
+            timestamp: utc_at(1_700_000_005),
+            run_id,
+            event: HadronEvent::OrbitCompleted {
+                run_id,
+                bunch_id,
+                particle_id: parent_id,
+                module_name: "telemetry".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                orbit: 1,
+                energy: EnergyVector {
+                    kinetic: 0.2,
+                    focus: 0.5,
+                    luminosity: 0.0,
+                    coherence: 0.0,
+                },
+                composite: 0.15,
+                morphogens: MorphogenState::default(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 4,
+            timestamp: utc_at(1_700_000_006),
+            run_id,
+            event: HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: child_a,
+                module_name: "telemetry::ring".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/telemetry/ring.rs")],
+                initial_energy: Some(e_green),
+                initial_morphogens: Some(MorphogenState::default()),
+                initial_loc: Some((140, 140)),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 5,
+            timestamp: utc_at(1_700_000_006),
+            run_id,
+            event: HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: child_b,
+                module_name: "telemetry::metrics".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/telemetry/metrics.rs")],
+                initial_energy: Some(e_green),
+                initial_morphogens: Some(MorphogenState::default()),
+                initial_loc: Some((160, 160)),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 6,
+            timestamp: utc_at(1_700_000_007),
+            run_id,
+            event: HadronEvent::ParticleFission {
+                run_id,
+                parent_id,
+                children: vec![child_a, child_b],
+                mass: 0.91,
+                unlocked_subtree: Some("Stage-2".into()),
+                max_file_loc: 480,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 7,
+            timestamp: utc_at(1_700_000_010),
+            run_id,
+            event: HadronEvent::S3HomeostatWave {
+                run_id,
+                ring: RingKind::Ps,
+                wave: 1,
+                u_output: 0.3,
+                ema_failure: 0.25,
+                active_permits: 2,
+                diff_line_cap: 90,
+                consecutive_green_waves: 0,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 8,
+            timestamp: utc_at(1_700_000_012),
+            run_id,
+            event: HadronEvent::S3HomeostatWave {
+                run_id,
+                ring: RingKind::Ps,
+                wave: 2,
+                u_output: -0.1,
+                ema_failure: 0.12,
+                active_permits: 4,
+                diff_line_cap: 150,
+                consecutive_green_waves: 1,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 9,
+            timestamp: utc_at(1_700_000_015),
+            run_id,
+            event: HadronEvent::RingTransition {
+                run_id,
+                bunch_id,
+                from: RingKind::Ps,
+                to: RingKind::Sps,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 10,
+            timestamp: utc_at(1_700_000_018),
+            run_id,
+            event: HadronEvent::ContractAmended {
+                run_id,
+                bunch_id,
+                epoch: 2,
+                kind: "amend_signatures".into(),
+                mutated_symbols: vec!["TelemetrySink".into()],
+                summary: "Widen TelemetrySink::flush return".into(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 11,
+            timestamp: utc_at(1_700_000_020),
+            run_id,
+            event: HadronEvent::CerebroActivity {
+                run_id,
+                op: "store_skill".into(),
+                scope_label: "shared".into(),
+                count: 1,
+                has_champion: true,
+                detail: "Minted skill".into(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 12,
+            timestamp: utc_at(1_700_000_022),
+            run_id,
+            event: HadronEvent::RingTransition {
+                run_id,
+                bunch_id,
+                from: RingKind::Sps,
+                to: RingKind::Lhc,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 13,
+            timestamp: utc_at(1_700_000_025),
+            run_id,
+            event: HadronEvent::RunCompleted {
+                run_id,
+                extracted: true,
+                branch_or_patch: Some("hadron/test".into()),
+                total_orbits: 5,
+                total_tokens: 123_456,
+                final_energy: Some(e_green),
+                final_particles: vec![
+                    HudParticleFinal {
+                        particle_id: child_a,
+                        energy: e_green,
+                        composite: 0.98,
+                        morphogens: MorphogenState::default(),
+                        max_file_loc: 140,
+                        loc: 140,
+                    },
+                    HudParticleFinal {
+                        particle_id: child_b,
+                        energy: e_green,
+                        composite: 0.96,
+                        morphogens: MorphogenState::default(),
+                        max_file_loc: 160,
+                        loc: 160,
+                    },
+                ],
+            },
+        },
+    ];
+
+    let dossier = build_run_dossier(&envs);
+    assert_eq!(dossier.run_id, Some(run_id));
+    assert_eq!(dossier.terminal_phase, HudRunPhase::Extracted);
+    assert!(dossier.extracted);
+    assert_eq!(dossier.final_ring, RingKind::Lhc);
+    assert_eq!(dossier.elapsed_ms, 25_000);
+    assert_eq!(dossier.total_orbits, 5);
+    assert_eq!(dossier.total_tokens, 123_456);
+
+    // Fissioned parent (480 LOC, composite 0.15) MUST be excluded from active LOC & composite!
+    assert_eq!(dossier.particles.fissioned_parent_count, 1);
+    assert_eq!(dossier.particles.active_particle_count, 2);
+    assert_eq!(dossier.particles.total_active_loc, 300);
+    assert_f32_close(dossier.particles.min_active_composite, 0.96, "min_active");
+    assert_f32_close(dossier.particles.mean_active_composite, 0.97, "mean_active");
+
+    assert_eq!(dossier.s3_homeostat.waves_observed, 2);
+    assert_eq!(dossier.s3_homeostat.min_permits, Some(2));
+    assert_eq!(dossier.s3_homeostat.max_permits, Some(4));
+    assert_eq!(dossier.s3_homeostat.min_diff_cap, Some(90));
+    assert_eq!(dossier.s3_homeostat.max_diff_cap, Some(150));
+    assert_f32_close(dossier.s3_homeostat.peak_ema_failure, 0.25, "peak_ema");
+
+    assert_eq!(dossier.amendments.amendment_count, 1);
+    assert_eq!(dossier.amendments.highest_epoch, 2);
+    assert_eq!(dossier.cerebro.skill_mints, 1);
 }

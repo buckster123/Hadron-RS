@@ -8,8 +8,8 @@ use hadron_core::config::{default_user_config_path, default_user_env_path};
 use hadron_core::{
     BroadcastEventBus, EventSink, FlightTailReader, HadronConfig, HadronEvent, HudState,
     LandlockStatus, LlmPort, MemoryScope, OrganismCoordinator, ProviderKind, RecallQuery, RingKind,
-    RunRequest, SandboxPort, list_run_snapshots, load_run_snapshot, resolve_flight_jsonl_path,
-    save_run_snapshot,
+    RunRequest, SandboxPort, build_run_dossier, list_run_snapshots, load_run_snapshot,
+    resolve_flight_jsonl_path, save_run_snapshot,
 };
 use hadron_llm::MultiProviderLlmClient;
 use hadron_sandbox::LocalSandboxAdapter;
@@ -167,6 +167,18 @@ enum Commands {
         #[arg(long)]
         agent_id: Option<String>,
     },
+    /// Render a deterministic Markdown or JSON Run Dossier folded from a recorded `events.jsonl`
+    Dossier {
+        /// Optional workspace path whose `.hadron/runs/` flight recorder should be read
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Optional run ID (full or prefix) or `events.jsonl` path (defaults to latest run)
+        #[arg(long)]
+        run: Option<String>,
+        /// Emit pretty-printed JSON instead of Markdown
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -260,6 +272,11 @@ async fn main() -> Result<()> {
         Commands::Abort { run_id, note } => cmd_abort(&cfg, run_id, note),
         Commands::Recall { query, limit } => cmd_recall(&cfg, &query, limit).await,
         Commands::Dream { agent_id } => cmd_dream(&cfg, agent_id.as_deref()).await,
+        Commands::Dossier {
+            workspace,
+            run,
+            json,
+        } => cmd_dossier(&cfg, workspace, run.as_deref(), json),
     }
 }
 
@@ -903,6 +920,25 @@ async fn cmd_dream(cfg: &HadronConfig, agent_id: Option<&str>) -> Result<()> {
     let adapter = build_memory_adapter(cfg)?;
     let rep = adapter.trigger_dream(agent_id).await?;
     println!("{} {}", "✓".green(), rep.summary);
+    Ok(())
+}
+
+fn cmd_dossier(
+    cfg: &HadronConfig,
+    workspace: Option<PathBuf>,
+    run_selector: Option<&str>,
+    as_json: bool,
+) -> Result<()> {
+    let ws = workspace.or_else(|| std::env::current_dir().ok());
+    let path = resolve_flight_jsonl_path(&cfg.data_dir, ws.as_deref(), run_selector)?;
+    let mut reader = FlightTailReader::new(path);
+    let envelopes = reader.poll_next_batch()?;
+    let dossier = build_run_dossier(&envelopes);
+    if as_json {
+        println!("{}", dossier.to_json()?);
+    } else {
+        print!("{}", dossier.to_markdown());
+    }
     Ok(())
 }
 
