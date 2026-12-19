@@ -997,6 +997,7 @@ impl OrganismCoordinator {
 
         let mut sps_cleared = false;
         let mut pending_heal_audit: Option<(String, Option<String>, String)> = None;
+        let mut escalate_antimatter_roots: Vec<String> = Vec::new();
 
         for _ in 0..self.config.rings.sps.max_orbits {
             self.check_cancelled()?;
@@ -1132,25 +1133,42 @@ impl OrganismCoordinator {
             let fingerprint = compute_failure_fingerprint(&combined_diags)
                 .unwrap_or_else(|| "sps:collision_mismatch".to_string());
 
-            let heal_antimatter_only = !col.compiled
+            let escalated_anti_roots = std::mem::take(&mut escalate_antimatter_roots);
+            let heal_antimatter_only = (!col.compiled
                 && !col.diagnostics.is_empty()
                 && col
                     .diagnostics
                     .iter()
                     .filter(|d| d.level == crate::model::DiagnosticLevel::Error)
-                    .all(|d| d.file.starts_with("tests"));
+                    .all(|d| d.file.starts_with("tests")))
+                || !escalated_anti_roots.is_empty();
             let target_polarity = if heal_antimatter_only {
                 Polarity::Antimatter
             } else {
                 Polarity::Matter
             };
 
-            // Attribute SPS collision failures to specific active Matter particle(s) — supporting
-            // surgical child-particle targeting (`src/<stem>/<child>.rs` -> `<stem>::<child>`) as well
-            // as root-module test attribution (`tests/<stem>_*.rs` -> `<stem>::*`).
-            let implicated_ids: Vec<Uuid> = if target_polarity == Polarity::Matter
-                && !combined_diags.is_empty()
+            // Attribute SPS collision failures to specific active particle(s) — supporting surgical
+            // child-particle targeting (`src/<stem>/<child>.rs` -> `<stem>::<child>`), root-module
+            // test attribution (`tests/<stem>_*.rs` -> `<stem>::*`), and D3-blind Antimatter test audit
+            // escalation when Matter reports zero contract-violating defects (`escalated_anti_roots`).
+            let implicated_ids: Vec<Uuid> = if target_polarity == Polarity::Antimatter
+                && !escalated_anti_roots.is_empty()
             {
+                beam_particles
+                    .iter()
+                    .filter(|bp| {
+                        bp.polarity == Polarity::Antimatter
+                            && !bp.is_fissioned()
+                            && escalated_anti_roots.iter().any(|r| {
+                                let root =
+                                    bp.module_name.split("::").next().unwrap_or(&bp.module_name);
+                                root == r
+                            })
+                    })
+                    .map(|bp| bp.id)
+                    .collect()
+            } else if target_polarity == Polarity::Matter && !combined_diags.is_empty() {
                 let active_matter: Vec<&Particle> = beam_particles
                     .iter()
                     .filter(|bp| bp.polarity == Polarity::Matter && !bp.is_fissioned())
@@ -1206,6 +1224,9 @@ impl OrganismCoordinator {
                 Vec::new()
             };
 
+            let mut any_matter_mutated = false;
+            let mut no_op_matter_roots: Vec<String> = Vec::new();
+
             for p in beam_particles.iter_mut().filter(|p| {
                 !p.is_fissioned()
                     && p.polarity == target_polarity
@@ -1224,12 +1245,14 @@ impl OrganismCoordinator {
                 }
 
                 let energy_before_heal = p.energy;
-                p.healer_attempts += 1;
                 p.orbit_count += 1;
                 total_orbits += 1;
                 let mut diags_for_healer = combined_diags.clone();
                 for prev in &p.active_diagnostics {
-                    if prev.code.as_deref() == Some("RF_ENVELOPE_ERR") {
+                    if matches!(
+                        prev.code.as_deref(),
+                        Some("RF_ENVELOPE_ERR") | Some("S3_STAR_BETRAYAL")
+                    ) {
                         diags_for_healer.insert(0, prev.clone());
                     }
                 }
@@ -1299,7 +1322,7 @@ impl OrganismCoordinator {
                     ring: RingKind::Sps,
                     polarity: p.polarity,
                     contract_files: healer_contracts,
-                    owned_files,
+                    owned_files: owned_files.clone(),
                     active_diagnostics: p.active_diagnostics.clone(),
                     recalled_memories: remedies,
                     morphogens: p.morphogens,
@@ -1315,6 +1338,7 @@ impl OrganismCoordinator {
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
                     Ok(v) => v,
                     Err(e) if is_recoverable_rf_error(&e) => {
+                        p.healer_attempts += 1;
                         p.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
                         let _ = pid.observe_orbit(true, 0.2);
                         continue;
@@ -1325,6 +1349,55 @@ impl OrganismCoordinator {
                 self.sandbox
                     .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files, &rf.delete_files)
                     .await?;
+
+                // S3* anti-hollowing guard on Antimatter SPS repairs: refuse any test edit that
+                // drops assertion density below `baseline_assertions` or introduces `#[ignore]`!
+                if p.polarity == Polarity::Antimatter
+                    && (!rf.files.is_empty() || !rf.delete_files.is_empty())
+                    && let Ok(audit) = self.sandbox.audit_paths(
+                        target_wt,
+                        &p.owned_paths,
+                        Polarity::Antimatter,
+                        p.baseline_assertions,
+                    )
+                    && !audit.betrayals.is_empty()
+                {
+                    let rollback: Vec<FileMutation> = owned_files
+                        .iter()
+                        .map(|(path, content)| FileMutation {
+                            path: path.clone(),
+                            content: content.clone(),
+                        })
+                        .collect();
+                    let _ = self
+                        .sandbox
+                        .apply_owned_mutations(target_wt, &p.owned_paths, &rollback, &[])
+                        .await;
+                    p.healer_attempts += 1;
+                    let msg = format!(
+                        "S3* rejected Antimatter SPS test-hollowing edit on `{}`: {:?}",
+                        p.module_name, audit.betrayals
+                    );
+                    algedonic_alerts.push(msg.clone());
+                    self.emit(HadronEvent::AlgedonicAlert {
+                        run_id,
+                        severity: "pain".to_string(),
+                        message: msg.clone(),
+                    });
+                    p.active_diagnostics = vec![StructuredDiagnostic {
+                        code: Some("S3_STAR_BETRAYAL".to_string()),
+                        level: crate::model::DiagnosticLevel::BetrayalViolation,
+                        file: p
+                            .owned_paths
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| PathBuf::from("tests")),
+                        line: 1,
+                        message: msg,
+                        rendered_span: String::new(),
+                    }];
+                    continue;
+                }
 
                 p.history.push(OrbitSnapshot {
                     orbit: p.orbit_count,
@@ -1340,8 +1413,11 @@ impl OrganismCoordinator {
                     timestamp: Utc::now(),
                 });
 
-                if !rf.files.is_empty() || !rf.delete_files.is_empty() {
+                let did_mutate = !rf.files.is_empty() || !rf.delete_files.is_empty();
+                if did_mutate {
+                    p.healer_attempts += 1;
                     if p.polarity == Polarity::Matter {
+                        any_matter_mutated = true;
                         sync_particle_files_into_lkg(
                             &worktrees.matter_dir,
                             &p.owned_paths,
@@ -1354,11 +1430,32 @@ impl OrganismCoordinator {
                         rf.applied_skill_id.clone(),
                         rf.summary.clone(),
                     ));
+                } else if p.polarity == Polarity::Matter {
+                    let root = p
+                        .module_name
+                        .split("::")
+                        .next()
+                        .unwrap_or(&p.module_name)
+                        .to_string();
+                    if !no_op_matter_roots.contains(&root) {
+                        no_op_matter_roots.push(root);
+                    }
+                } else {
+                    p.healer_attempts += 1;
                 }
                 p.status = ParticleStatus::Circulating {
                     ring: RingKind::Sps,
                     octant: Octant::Collimator,
                 };
+            }
+
+            // If all implicated Matter particles reported contract compliance (`files: []`),
+            // escalate the next SPS revolution to D3-blind Antimatter test verification!
+            if target_polarity == Polarity::Matter
+                && !any_matter_mutated
+                && !no_op_matter_roots.is_empty()
+            {
+                escalate_antimatter_roots = no_op_matter_roots;
             }
 
             if beam_particles
@@ -2019,6 +2116,27 @@ impl OrganismCoordinator {
             };
         }
 
+        // Update `max_single_file_loc` and `MorphogenState::mass` immediately before emitting
+        // `OrbitCompleted` so `HudState` / `hadron_poll` observe Stage-1 mass quenching right away!
+        if !col.ast_audit.file_locs.is_empty() {
+            particle.max_single_file_loc =
+                col.ast_audit.file_locs.iter().copied().max().unwrap_or(0);
+            if particle.polarity == Polarity::Matter {
+                particle.morphogens.mass = compute_mass(
+                    &col.ast_audit.file_locs,
+                    self.config.morphogens.mass_ceiling_loc,
+                );
+            }
+        } else if col.ast_audit.loc > 0 {
+            particle.max_single_file_loc = col.ast_audit.loc;
+            if particle.polarity == Polarity::Matter {
+                particle.morphogens.mass = compute_mass(
+                    &[col.ast_audit.loc],
+                    self.config.morphogens.mass_ceiling_loc,
+                );
+            }
+        }
+
         self.emit(HadronEvent::OrbitCompleted {
             run_id: particle.run_id,
             bunch_id: particle.bunch_id,
@@ -2097,7 +2215,8 @@ impl OrganismCoordinator {
                 continue;
             }
 
-            // Entry gate 2: `aggregate_subtree_loc >= 2 * mass_ceiling_loc` OR re-crossed `mass >= 0.85`
+            // Entry gate 2: `aggregate_subtree_loc >= 1.25 * mass_ceiling_loc` (aligned with
+            // Stage-1's `3 * 0.60 * mass_ceiling_loc` per-child compaction target) OR re-crossed `mass >= 0.85`
             let aggregate_loc = if let Some(imp) = impulses.get(&parent_id)
                 && imp.loc > 0
             {
@@ -2114,7 +2233,8 @@ impl OrganismCoordinator {
                     .unwrap_or(0)
             };
             let parent_mass = beam_particles[p_idx].morphogens.mass;
-            if aggregate_loc < ceiling_loc.saturating_mul(2) && parent_mass < mitosis_threshold {
+            let stage2_loc_floor = (ceiling_loc.saturating_mul(5)) / 4;
+            if aggregate_loc < stage2_loc_floor && parent_mass < mitosis_threshold {
                 continue;
             }
 

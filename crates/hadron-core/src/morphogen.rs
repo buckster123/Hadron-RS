@@ -1,5 +1,5 @@
 use crate::config::MorphogenConfig;
-use crate::model::{MorphogenState, Particle};
+use crate::model::{MorphogenState, Particle, Polarity};
 use petgraph::Direction;
 use petgraph::graph::{DiGraph, NodeIndex};
 use std::collections::HashMap;
@@ -129,7 +129,7 @@ pub fn tick_morphogens(
         } else {
             cur.mass
         };
-        if next_mass >= cfg.mitosis_mass_threshold {
+        if p.polarity == Polarity::Matter && next_mass >= cfg.mitosis_mass_threshold {
             report.mitosis_candidates.push(p.id);
         }
 
