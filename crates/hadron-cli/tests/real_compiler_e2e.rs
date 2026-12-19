@@ -443,4 +443,36 @@ edition = "2024"
         "expected mass quenched < 0.85 after subtree split, got {}",
         matter_p.morphogens.mass
     );
+
+    // Verify v0.4-alpha Flight Recorder wrote `.hadron/.gitignore` + `events.jsonl` + `latest.json`
+    // and folds deterministically into `HudState` + 4-pane `ratatui` HUD buffer!
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join(".hadron/.gitignore")).unwrap(),
+        "*\n"
+    );
+    let flight_path = hadron_core::resolve_flight_jsonl_path(
+        &tmp.path().join("hadron_data"),
+        Some(&repo_dir),
+        None,
+    )
+    .unwrap();
+    let mut reader = hadron_core::FlightTailReader::new(flight_path.clone());
+    let envelopes = reader.poll_next_batch().unwrap();
+    assert!(
+        envelopes.len() >= 10,
+        "expected rich flight telemetry envelopes in events.jsonl, got {}",
+        envelopes.len()
+    );
+    let mut hud = hadron_core::HudState::new();
+    for env in &envelopes {
+        hud.apply_envelope(env);
+    }
+    assert_eq!(hud.phase, hadron_core::HudRunPhase::Extracted);
+    let view = hadron_tui::HudViewState::new(
+        hadron_tui::HudModeKind::Replay,
+        flight_path.display().to_string(),
+    );
+    let frame_str = hadron_tui::render_hud_snapshot_string(&hud, &view, 132, 36).unwrap();
+    assert!(frame_str.contains("HADRON-RS SYNCHROTRON"));
+    assert!(frame_str.contains("src/adder/*.rs"));
 }

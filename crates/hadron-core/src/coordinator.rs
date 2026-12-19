@@ -1,11 +1,13 @@
 use crate::config::{HadronConfig, ModelRole};
 use crate::error::{HadronError, Result};
+use crate::flight::FlightRecorderSink;
 use crate::immune::{
     compute_failure_fingerprint, recall_immune_remedies, record_healing_remodeling,
 };
 use crate::model::{
-    Bunch, BunchPlan, DumpReason, EnergyVector, HadronEvent, Octant, OrbitSnapshot, Particle,
-    ParticleStatus, PlannedModule, Polarity, RingKind, RunStateSnapshot,
+    Bunch, BunchPlan, CollimatorReport, DetectorReport, DumpReason, EnergyVector, HadronEvent,
+    Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule, Polarity, RingKind,
+    RunStateSnapshot,
 };
 use crate::morphogen::{OrbitMorphogenImpulse, tick_morphogens};
 use crate::ports::{
@@ -20,7 +22,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +62,7 @@ pub struct OrganismCoordinator {
     sandbox: Arc<dyn SandboxPort>,
     llm: Arc<dyn LlmPort>,
     events: Arc<dyn EventSink>,
+    active_flight: Mutex<Option<Arc<dyn EventSink>>>,
     algedonic: AlgedonicChannel,
 }
 
@@ -77,8 +80,19 @@ impl OrganismCoordinator {
             sandbox,
             llm,
             events,
+            active_flight: Mutex::new(None),
             algedonic: AlgedonicChannel::new(),
         }
+    }
+
+    fn emit(&self, event: HadronEvent) {
+        let sink = self
+            .active_flight
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| self.events.clone());
+        sink.emit(event);
     }
 
     pub fn config(&self) -> &HadronConfig {
@@ -102,7 +116,7 @@ impl OrganismCoordinator {
                 severity: AlgedonicSeverity::Critical,
                 kind: AlgedonicKind::ManualAbort { note: msg.clone() },
             });
-            self.events.emit(HadronEvent::AlgedonicAlert {
+            self.emit(HadronEvent::AlgedonicAlert {
                 run_id,
                 severity: "critical".to_string(),
                 message: msg,
@@ -115,16 +129,38 @@ impl OrganismCoordinator {
         let run_id = Uuid::new_v4();
         let bunch_id = Uuid::new_v4();
 
-        self.events.emit(HadronEvent::RunStarted {
+        if let Ok(rec) = FlightRecorderSink::open(
+            run_id,
+            &req.workspace_path,
+            &self.config.data_dir,
+            self.events.clone(),
+        ) && let Ok(mut guard) = self.active_flight.lock()
+        {
+            *guard = Some(Arc::new(rec));
+        }
+
+        self.emit(HadronEvent::RunStarted {
             run_id,
             task: req.task.clone(),
             target_ring: req.target_ring,
+            workspace_path: Some(req.workspace_path.clone()),
         });
 
-        let _ = self
+        if self
             .memory
             .bootstrap_session(&req.task, "hadron:coordinator")
-            .await;
+            .await
+            .is_ok()
+        {
+            self.emit(HadronEvent::CerebroActivity {
+                run_id,
+                op: "bootstrap".to_string(),
+                scope_label: "hadron:coordinator".to_string(),
+                count: 1,
+                has_champion: false,
+                detail: "Cognitive bootstrap primed".to_string(),
+            });
+        }
 
         let worktrees = self
             .sandbox
@@ -148,6 +184,15 @@ impl OrganismCoordinator {
             vec![PathBuf::from("src/lib.rs")],
             RingKind::Linac,
         );
+        self.emit(HadronEvent::ParticleSpawned {
+            run_id,
+            bunch_id,
+            particle_id: contract_particle.id,
+            module_name: contract_particle.module_name.clone(),
+            polarity: Polarity::Neutral,
+            ring: RingKind::Linac,
+            owned_paths: contract_particle.owned_paths.clone(),
+        });
 
         let readonly_manifest =
             std::fs::read_to_string(worktrees.matter_dir.join("Cargo.toml")).ok();
@@ -171,6 +216,17 @@ impl OrganismCoordinator {
                 .llm
                 .resolve_model(ModelRole::SpecArchitect, false)
                 .to_string();
+
+            self.emit(HadronEvent::OctantEntered {
+                run_id,
+                particle_id: contract_particle.id,
+                module_name: contract_particle.module_name.clone(),
+                polarity: Polarity::Neutral,
+                ring: RingKind::Linac,
+                octant: Octant::RfCavity,
+                orbit: contract_particle.orbit_count,
+                detail: format!("role=SpecArchitect model={model_id} diff_cap={diff_cap}"),
+            });
 
             let ctx = RfPromptContext {
                 role: ModelRole::SpecArchitect,
@@ -229,6 +285,16 @@ impl OrganismCoordinator {
                 }
             }
 
+            self.emit(HadronEvent::OctantEntered {
+                run_id,
+                particle_id: contract_particle.id,
+                module_name: contract_particle.module_name.clone(),
+                polarity: Polarity::Neutral,
+                ring: RingKind::Linac,
+                octant: Octant::Collimator,
+                orbit: contract_particle.orbit_count,
+                detail: "cargo check + clippy + S3* AST audit".to_string(),
+            });
             let col = self
                 .sandbox
                 .run_collimator(
@@ -239,6 +305,14 @@ impl OrganismCoordinator {
                     0,
                 )
                 .await?;
+            self.emit_collimator_event(
+                run_id,
+                contract_particle.id,
+                &contract_particle.module_name,
+                Polarity::Neutral,
+                RingKind::Linac,
+                &col,
+            );
 
             // In Linac, `todo!()` stubs in trait/struct methods are explicitly expected (`kinetic = 1.0` on clean compile).
             let kinetic = if col.compiled && col.ast_audit.betrayals.is_empty() {
@@ -280,7 +354,7 @@ impl OrganismCoordinator {
                 timestamp: Utc::now(),
             });
 
-            self.events.emit(HadronEvent::OrbitCompleted {
+            self.emit(HadronEvent::OrbitCompleted {
                 run_id,
                 bunch_id,
                 particle_id: contract_particle.id,
@@ -355,6 +429,18 @@ impl OrganismCoordinator {
                 link_to_ids: Vec::new(),
             })
             .await?;
+        self.emit(HadronEvent::CerebroActivity {
+            run_id,
+            op: "remember".to_string(),
+            scope_label: "shared (hadron:spec)".to_string(),
+            count: contract_files.len(),
+            has_champion: false,
+            detail: format!(
+                "Froze Neutral contract ({}) -> {}",
+                contract_files.len(),
+                frozen_contract_mem_id
+            ),
+        });
 
         if req.target_ring == RingKind::Linac {
             contract_particle.status = ParticleStatus::Extracted;
@@ -377,7 +463,7 @@ impl OrganismCoordinator {
         // -------------------------------------------------------------------
         // RING 2: PS (Counter-Rotating Matter & Antimatter Single-Module Orbits)
         // -------------------------------------------------------------------
-        self.events.emit(HadronEvent::RingTransition {
+        self.emit(HadronEvent::RingTransition {
             run_id,
             bunch_id,
             from: RingKind::Linac,
@@ -397,6 +483,15 @@ impl OrganismCoordinator {
                 pm.matter_paths.clone(),
                 RingKind::Ps,
             );
+            self.emit(HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: mp.id,
+                module_name: mp.module_name.clone(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: mp.owned_paths.clone(),
+            });
             module_to_matter_id.insert(pm.module_name.clone(), mp.id);
             bunch.matter_particles.push(mp.id);
             beam_particles.push(mp);
@@ -410,6 +505,15 @@ impl OrganismCoordinator {
                     pm.antimatter_paths.clone(),
                     RingKind::Ps,
                 );
+                self.emit(HadronEvent::ParticleSpawned {
+                    run_id,
+                    bunch_id,
+                    particle_id: ap.id,
+                    module_name: ap.module_name.clone(),
+                    polarity: Polarity::Antimatter,
+                    ring: RingKind::Ps,
+                    owned_paths: ap.owned_paths.clone(),
+                });
                 bunch.antimatter_particles.push(ap.id);
                 beam_particles.push(ap);
             }
@@ -436,6 +540,13 @@ impl OrganismCoordinator {
                 RingKind::Ps,
                 self.config.rings.ps.max_bunch_spread + 0.10,
             );
+            self.emit(HadronEvent::PhaseLockUpdated {
+                run_id,
+                ring: RingKind::Ps,
+                ready_particles: sched.ordered_ready.clone(),
+                phase_locked_particles: sched.phase_locked.clone(),
+                energy_spread: sched.spread,
+            });
             if sched.ordered_ready.is_empty() {
                 break;
             }
@@ -493,7 +604,7 @@ impl OrganismCoordinator {
             }
 
             let (u_out, active_permits, diff_line_cap) = pid.current_state();
-            self.events.emit(HadronEvent::S3HomeostatWave {
+            self.emit(HadronEvent::S3HomeostatWave {
                 run_id,
                 ring: RingKind::Ps,
                 wave: ps_wave,
@@ -515,7 +626,7 @@ impl OrganismCoordinator {
                 mitosis_flags.insert(m_id, true);
                 if let Some(p) = beam_particles.iter_mut().find(|p| p.id == m_id) {
                     let unlocked_stem = p.try_unlock_cytokinesis(mitosis_threshold);
-                    self.events.emit(HadronEvent::ParticleFission {
+                    self.emit(HadronEvent::ParticleFission {
                         run_id,
                         parent_id: m_id,
                         children: Vec::new(),
@@ -604,7 +715,7 @@ impl OrganismCoordinator {
         // -------------------------------------------------------------------
         // RING 3: SPS (Matter x Antimatter Collision Chamber & Immune Healing)
         // -------------------------------------------------------------------
-        self.events.emit(HadronEvent::RingTransition {
+        self.emit(HadronEvent::RingTransition {
             run_id,
             bunch_id,
             from: RingKind::Ps,
@@ -643,15 +754,26 @@ impl OrganismCoordinator {
                     0,
                 )
                 .await?;
+            self.emit_collimator_event(
+                run_id,
+                contract_particle.id,
+                "collider::sps",
+                Polarity::Neutral,
+                RingKind::Sps,
+                &col,
+            );
 
             let det = if col.compiled && col.ast_audit.betrayals.is_empty() {
-                self.sandbox
+                let d = self
+                    .sandbox
                     .run_detector(
                         &worktrees.collider_dir,
                         &worktrees.shared_target_dir,
                         RingKind::Sps,
                     )
-                    .await?
+                    .await?;
+                self.emit_detector_event(run_id, RingKind::Sps, &d);
+                d
             } else {
                 Default::default()
             };
@@ -693,6 +815,25 @@ impl OrganismCoordinator {
                     collision_passed,
                 )
                 .await;
+                self.emit(HadronEvent::CerebroActivity {
+                    run_id,
+                    op: if collision_passed {
+                        "store_skill".to_string()
+                    } else {
+                        "immune_loss".to_string()
+                    },
+                    scope_label: "shared (hadron:healer)".to_string(),
+                    count: 1,
+                    has_champion: collision_passed,
+                    detail: format!(
+                        "{} for `{fp}`: {summary}",
+                        if collision_passed {
+                            "Minted Procedural repair skill"
+                        } else {
+                            "Recorded Affective dead-end"
+                        }
+                    ),
+                });
             }
 
             let _ = pid.observe_orbit(!collision_passed, 0.2);
@@ -800,7 +941,7 @@ impl OrganismCoordinator {
                     ring: RingKind::Sps,
                     failure_fingerprint: fingerprint.clone(),
                 };
-                self.events.emit(HadronEvent::ParticleQuarantined {
+                self.emit(HadronEvent::ParticleQuarantined {
                     run_id,
                     particle_id: p.id,
                     fingerprint: fingerprint.clone(),
@@ -810,6 +951,20 @@ impl OrganismCoordinator {
                     recall_immune_remedies(self.memory.as_ref(), &p.module_name, &fingerprint)
                         .await
                         .unwrap_or_default();
+                if !remedies.is_empty() {
+                    let has_champ = remedies.iter().any(|r| r.is_skill_champion);
+                    self.emit(HadronEvent::CerebroActivity {
+                        run_id,
+                        op: "recall".to_string(),
+                        scope_label: format!("immune ({})", p.module_name),
+                        count: remedies.len(),
+                        has_champion: has_champ,
+                        detail: format!(
+                            "Recalled {} immune remedy traces for `{fingerprint}`",
+                            remedies.len()
+                        ),
+                    });
+                }
 
                 let target_wt = if p.polarity == Polarity::Antimatter {
                     &worktrees.antimatter_dir
@@ -823,6 +978,17 @@ impl OrganismCoordinator {
                     .llm
                     .resolve_model(ModelRole::Healer, false)
                     .to_string();
+
+                self.emit(HadronEvent::OctantEntered {
+                    run_id,
+                    particle_id: p.id,
+                    module_name: p.module_name.clone(),
+                    polarity: p.polarity,
+                    ring: RingKind::Sps,
+                    octant: Octant::RfCavity,
+                    orbit: p.orbit_count,
+                    detail: format!("role=Healer model={model_id} fp={fingerprint}"),
+                });
 
                 let ctx = RfPromptContext {
                     role: ModelRole::Healer,
@@ -940,7 +1106,7 @@ impl OrganismCoordinator {
         // -------------------------------------------------------------------
         // RING 4: LHC (Full-Workspace Stress Collision & Gated Coherence Critic)
         // -------------------------------------------------------------------
-        self.events.emit(HadronEvent::RingTransition {
+        self.emit(HadronEvent::RingTransition {
             run_id,
             bunch_id,
             from: RingKind::Sps,
@@ -967,15 +1133,26 @@ impl OrganismCoordinator {
                 0,
             )
             .await?;
+        self.emit_collimator_event(
+            run_id,
+            contract_particle.id,
+            "collider::lhc",
+            Polarity::Neutral,
+            RingKind::Lhc,
+            &col,
+        );
 
         let det = if col.compiled && col.ast_audit.betrayals.is_empty() {
-            self.sandbox
+            let d = self
+                .sandbox
                 .run_detector(
                     &worktrees.collider_dir,
                     &worktrees.shared_target_dir,
                     RingKind::Lhc,
                 )
-                .await?
+                .await?;
+            self.emit_detector_event(run_id, RingKind::Lhc, &d);
+            d
         } else {
             Default::default()
         };
@@ -1109,6 +1286,21 @@ impl OrganismCoordinator {
             })
             .await
             .unwrap_or_default();
+        if !recalled.is_empty() {
+            let has_champ = recalled.iter().any(|r| r.is_skill_champion);
+            self.emit(HadronEvent::CerebroActivity {
+                run_id: particle.run_id,
+                op: "recall".to_string(),
+                scope_label: format!("{}:{}", particle.polarity.as_str(), particle.module_name),
+                count: recalled.len(),
+                has_champion: has_champ,
+                detail: format!(
+                    "Beam-isolated recall surfaced {} memories{}",
+                    recalled.len(),
+                    if has_champ { " [SKILL_CHAMPION]" } else { "" }
+                ),
+            });
+        }
 
         let is_quarantined = matches!(particle.status, ParticleStatus::Quarantined { .. });
         let role = if is_quarantined || particle.morphogens.inflammation >= 0.70 {
@@ -1155,6 +1347,16 @@ impl OrganismCoordinator {
         let owned_files = read_existing_files(wt_dir, &particle.owned_paths);
 
         // 2. Octant::RfCavity
+        self.emit(HadronEvent::OctantEntered {
+            run_id: particle.run_id,
+            particle_id: particle.id,
+            module_name: particle.module_name.clone(),
+            polarity: particle.polarity,
+            ring: RingKind::Ps,
+            octant: Octant::RfCavity,
+            orbit: particle.orbit_count,
+            detail: format!("role={role:?} model={model_id} diff_cap={effective_diff_cap}"),
+        });
         let ctx = RfPromptContext {
             role,
             model_id,
@@ -1187,7 +1389,7 @@ impl OrganismCoordinator {
                     particle.morphogens.atp_pressure,
                 );
                 *downshift_requested = dir.request_tier_downshift;
-                self.events.emit(HadronEvent::OrbitCompleted {
+                self.emit(HadronEvent::OrbitCompleted {
                     run_id: particle.run_id,
                     bunch_id: particle.bunch_id,
                     particle_id: particle.id,
@@ -1213,6 +1415,16 @@ impl OrganismCoordinator {
             .await?;
 
         // 3. Octant::Collimator (Zero-Token Rust Gate + S3* AST Audit)
+        self.emit(HadronEvent::OctantEntered {
+            run_id: particle.run_id,
+            particle_id: particle.id,
+            module_name: particle.module_name.clone(),
+            polarity: particle.polarity,
+            ring: RingKind::Ps,
+            octant: Octant::Collimator,
+            orbit: particle.orbit_count,
+            detail: "cargo check + clippy + S3* AST audit".to_string(),
+        });
         let col = self
             .sandbox
             .run_collimator(
@@ -1223,6 +1435,14 @@ impl OrganismCoordinator {
                 particle.baseline_assertions,
             )
             .await?;
+        self.emit_collimator_event(
+            particle.run_id,
+            particle.id,
+            &particle.module_name,
+            particle.polarity,
+            RingKind::Ps,
+            &col,
+        );
 
         let has_betrayal = !col.ast_audit.betrayals.is_empty();
         if particle.polarity == Polarity::Antimatter && !has_betrayal {
@@ -1258,7 +1478,7 @@ impl OrganismCoordinator {
                 particle.module_name, col.ast_audit.betrayals
             );
             algedonic_alerts.push(msg.clone());
-            self.events.emit(HadronEvent::AlgedonicAlert {
+            self.emit(HadronEvent::AlgedonicAlert {
                 run_id: particle.run_id,
                 severity: "pain".to_string(),
                 message: msg,
@@ -1367,7 +1587,7 @@ impl OrganismCoordinator {
             };
         }
 
-        self.events.emit(HadronEvent::OrbitCompleted {
+        self.emit(HadronEvent::OrbitCompleted {
             run_id: particle.run_id,
             bunch_id: particle.bunch_id,
             particle_id: particle.id,
@@ -1393,7 +1613,7 @@ impl OrganismCoordinator {
     }
 
     async fn record_apoptosis_memory(&self, particle: &Particle, note: &str) {
-        self.events.emit(HadronEvent::ParticleApoptosed {
+        self.emit(HadronEvent::ParticleApoptosed {
             run_id: particle.run_id,
             particle_id: particle.id,
             ring: RingKind::Ps,
@@ -1533,13 +1753,16 @@ impl OrganismCoordinator {
             .cleanup_bunch_worktrees(&req.workspace_path, worktrees)
             .await;
 
-        self.events.emit(HadronEvent::RunCompleted {
+        self.emit(HadronEvent::RunCompleted {
             run_id,
             extracted,
             branch_or_patch: branch_label,
             total_orbits,
             total_tokens,
         });
+        if let Ok(mut guard) = self.active_flight.lock() {
+            *guard = None;
+        }
 
         Ok(RunReport {
             run_id,
@@ -1552,6 +1775,70 @@ impl OrganismCoordinator {
             extracted_diff,
             snapshot,
         })
+    }
+
+    fn emit_collimator_event(
+        &self,
+        run_id: Uuid,
+        particle_id: Uuid,
+        module_name: &str,
+        polarity: Polarity,
+        ring: RingKind,
+        col: &CollimatorReport,
+    ) {
+        let max_file_loc = col
+            .ast_audit
+            .file_locs
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(col.ast_audit.loc);
+        let top_diagnostic = col
+            .diagnostics
+            .first()
+            .map(|d| format!("{}:{} {}", d.file.display(), d.line, d.message));
+        self.emit(HadronEvent::CollimatorCompleted {
+            run_id,
+            particle_id,
+            module_name: module_name.to_string(),
+            polarity,
+            ring,
+            compiled: col.compiled,
+            error_count: col.error_count,
+            warning_count: col.warning_count,
+            total_fn_count: col.ast_audit.total_fn_count,
+            stub_fn_count: col.ast_audit.stub_fn_count,
+            assertion_count: col.ast_audit.assertion_count,
+            loc: col.ast_audit.loc,
+            max_file_loc,
+            betrayals: col.ast_audit.betrayals.len(),
+            top_diagnostic,
+        });
+    }
+
+    fn emit_detector_event(&self, run_id: Uuid, ring: RingKind, det: &DetectorReport) {
+        let top_failure = det.diagnostics.first().map(|d| {
+            let first_span_line = d
+                .rendered_span
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("");
+            if first_span_line.is_empty() {
+                d.message.clone()
+            } else {
+                format!("{} — {}", d.message, first_span_line.trim())
+            }
+        });
+        self.emit(HadronEvent::DetectorCompleted {
+            run_id,
+            ring,
+            passed: det.passed,
+            passed_tests: det.passed_tests,
+            total_tests: det.total_tests,
+            failed_tests: det.failed_tests,
+            timed_out: det.timed_out,
+            top_failure,
+        });
     }
 }
 

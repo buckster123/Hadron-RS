@@ -100,6 +100,36 @@ Protocol: newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`"2024-11-05"` &
 
 ---
 
+## 4.5 Out-of-Process Flight Recorder & `HudState` Contract (`v0.4-alpha`)
+
+Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRecordEnvelope` records to both `<workspace>/.hadron/runs/<run_id>/events.jsonl` (with `<workspace>/.hadron/.gitignore` set to `"*\n"` so target repositories stay clean) and `$HADRON_DATA_DIR/runs/<run_id>/events.jsonl`, updating `latest.jsonl` and `latest.json` (`LatestFlightPointer`):
+
+```json
+{
+  "seq": 14,
+  "timestamp": "2026-12-19T04:12:03.412Z",
+  "run_id": "f7b018c8-bc8c-43fc-8f02-92842860b407",
+  "event": {
+    "type": "octant_entered",
+    "run_id": "f7b018c8-bc8c-43fc-8f02-92842860b407",
+    "particle_id": "5c343309-7498-4725-8908-72530bd9b22c",
+    "module_name": "breaker",
+    "polarity": "matter",
+    "ring": "ps",
+    "octant": "rf_cavity",
+    "orbit": 2,
+    "detail": "model=gemini-helium diff_cap=624"
+  }
+}
+```
+
+- **Pure State Fold (`hadron_core::hud::HudState`)**: Folds `FlightRecordEnvelope` lines deterministically with zero UI/terminal dependencies so `hadron top` (`ratatui`), `hadron_poll(since_seq)`, and future 3D GPU collider HUDs consume one shared state machine.
+- **TUI Surfaces (`crates/hadron-tui`)**:
+  - `hadron top [--workspace <path>] [--replay <run_id|path>]`: Attaches out-of-process to a live headless MCP/ACP/CLI run (`q` detaches safely without interrupting the run) or replays a recorded `events.jsonl` deterministically (`Space` pause/play, `n` single-step, `+/-` speed, `r` restart).
+  - `hadron run --tui <task>`: Runs `OrganismCoordinator` inline inside the 4-pane Synchrotron HUD (`Ctrl+C` wires directly to VSM System 5 Algedonic cancellation).
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.

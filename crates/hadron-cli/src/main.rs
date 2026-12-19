@@ -6,12 +6,17 @@ use hadron_cerebro::{
 };
 use hadron_core::config::{default_user_config_path, default_user_env_path};
 use hadron_core::{
-    BroadcastEventBus, EventSink, HadronConfig, HadronEvent, LandlockStatus, LlmPort, MemoryScope,
-    OrganismCoordinator, ProviderKind, RecallQuery, RingKind, RunRequest, SandboxPort,
-    list_run_snapshots, load_run_snapshot, save_run_snapshot,
+    BroadcastEventBus, EventSink, FlightTailReader, HadronConfig, HadronEvent, HudState,
+    LandlockStatus, LlmPort, MemoryScope, OrganismCoordinator, ProviderKind, RecallQuery, RingKind,
+    RunRequest, SandboxPort, list_run_snapshots, load_run_snapshot, resolve_flight_jsonl_path,
+    save_run_snapshot,
 };
 use hadron_llm::MultiProviderLlmClient;
 use hadron_sandbox::LocalSandboxAdapter;
+use hadron_tui::{
+    HudModeKind, HudViewState, ReplayUiInfo, render_hud_snapshot_string, run_inline_tui,
+    run_static_snapshot_tui, run_top_attach, run_top_replay,
+};
 use owo_colors::OwoColorize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -99,6 +104,31 @@ enum Commands {
         /// Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (`mass >= 0.85`)
         #[arg(long)]
         mass_ceiling_loc: Option<usize>,
+        /// Launch the 4-pane Ratatui Synchrotron HUD inline during execution
+        #[arg(long)]
+        tui: bool,
+        /// When `--tui` is set, automatically exit the HUD as soon as extraction/dump finishes
+        #[arg(long)]
+        auto_exit_tui: bool,
+    },
+    /// Attach out-of-process to the live 4-pane Ratatui Synchrotron HUD or replay a recorded flight
+    Top {
+        /// Optional workspace path whose `.hadron/runs/` flight recorder should be attached
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Deterministically replay a recorded run ID (full or prefix) or `events.jsonl` path
+        #[arg(long)]
+        replay: Option<String>,
+        /// Initial replay speed multiplier (`1`..`64`)
+        #[arg(long, default_value_t = 4)]
+        speed: u32,
+        /// Render a single headless 4-pane HUD frame to stdout and exit (no raw TTY required)
+        #[arg(long)]
+        dump_frame: bool,
+        #[arg(long, default_value_t = 132)]
+        width: u16,
+        #[arg(long, default_value_t = 36)]
+        height: u16,
     },
     /// Resume a previously persisted run toward its target ring
     Resume { run_id: Uuid },
@@ -165,6 +195,8 @@ async fn main() -> Result<()> {
             apply,
             max_budget_usd,
             mass_ceiling_loc,
+            tui,
+            auto_exit_tui,
         } => {
             if let Some(b) = max_budget_usd {
                 cfg.max_budget_usd = b;
@@ -172,8 +204,25 @@ async fn main() -> Result<()> {
             if let Some(loc) = mass_ceiling_loc {
                 cfg.morphogens.mass_ceiling_loc = loc.max(20);
             }
-            cmd_run(cfg, task, repo, target_ring.into(), apply).await
+            cmd_run(
+                cfg,
+                task,
+                repo,
+                target_ring.into(),
+                apply,
+                tui,
+                auto_exit_tui,
+            )
+            .await
         }
+        Commands::Top {
+            workspace,
+            replay,
+            speed,
+            dump_frame,
+            width,
+            height,
+        } => cmd_top(&cfg, workspace, replay, speed, dump_frame, width, height).await,
         Commands::Resume { run_id } => {
             let snap = load_run_snapshot(&cfg.data_dir, run_id)?;
             println!(
@@ -182,7 +231,16 @@ async fn main() -> Result<()> {
                 run_id,
                 snap.task
             );
-            cmd_run(cfg, snap.task, snap.workspace_path, snap.target_ring, false).await
+            cmd_run(
+                cfg,
+                snap.task,
+                snap.workspace_path,
+                snap.target_ring,
+                false,
+                false,
+                false,
+            )
+            .await
         }
         Commands::Status { run } => cmd_status(&cfg, run),
         Commands::Particles { run } => cmd_particles(&cfg, run),
@@ -388,6 +446,8 @@ async fn cmd_run(
     repo: PathBuf,
     target_ring: RingKind,
     apply: bool,
+    use_tui: bool,
+    auto_exit_tui: bool,
 ) -> Result<()> {
     let workspace_path = std::fs::canonicalize(&repo)
         .with_context(|| format!("failed resolving repo path '{}'", repo.display()))?;
@@ -400,6 +460,31 @@ async fn cmd_run(
     ));
     let llm = Arc::new(MultiProviderLlmClient::new(cfg.llm.clone())?);
     let bus = Arc::new(BroadcastEventBus::default());
+
+    if use_tui {
+        let coord = Arc::new(OrganismCoordinator::new(cfg, memory, sandbox, llm, bus));
+        let report = run_inline_tui(
+            coord,
+            RunRequest {
+                task,
+                workspace_path,
+                target_ring,
+                apply_on_extract: apply,
+            },
+            auto_exit_tui,
+        )
+        .await?;
+        println!(
+            "{} Run {} finished (extracted={}, orbits={}, tokens={})",
+            "⚛".cyan().bold(),
+            report.run_id,
+            report.extracted,
+            report.total_orbits,
+            report.total_tokens_used
+        );
+        return Ok(());
+    }
+
     let mut rx = bus.subscribe();
 
     let telemetry_handle = tokio::spawn(async move {
@@ -559,6 +644,94 @@ async fn cmd_run(
         println!("\n{}\n{}", "--- Extracted Diff ---".green().bold(), diff);
     }
     Ok(())
+}
+
+async fn cmd_top(
+    cfg: &HadronConfig,
+    workspace: Option<PathBuf>,
+    replay: Option<String>,
+    speed: u32,
+    dump_frame: bool,
+    width: u16,
+    height: u16,
+) -> Result<()> {
+    let ws_canon = match workspace {
+        Some(w) => Some(
+            std::fs::canonicalize(&w)
+                .with_context(|| format!("failed resolving workspace '{}'", w.display()))?,
+        ),
+        None => None,
+    };
+
+    match resolve_flight_jsonl_path(&cfg.data_dir, ws_canon.as_deref(), replay.as_deref()) {
+        Ok(events_path) => {
+            if dump_frame {
+                let mut reader = FlightTailReader::new(events_path.clone());
+                let envelopes = reader.poll_next_batch()?;
+                let mut state = HudState::new();
+                for env in &envelopes {
+                    state.apply_envelope(env);
+                }
+                let mode = if replay.is_some() {
+                    HudModeKind::Replay
+                } else {
+                    HudModeKind::LiveAttach
+                };
+                let mut view = HudViewState::new(mode, events_path.display().to_string());
+                if replay.is_some() {
+                    view.replay = Some(ReplayUiInfo {
+                        paused: true,
+                        speed,
+                        cursor: envelopes.len(),
+                        total: envelopes.len(),
+                    });
+                }
+                let rendered = render_hud_snapshot_string(&state, &view, width, height)?;
+                print!("{rendered}");
+                return Ok(());
+            }
+
+            if replay.is_some() {
+                run_top_replay(events_path, speed).await
+            } else {
+                run_top_attach(events_path).await
+            }
+        }
+        Err(flight_err) => {
+            // Graceful fallback to persisted `state.json` snapshots for pre-v0.4 runs!
+            if let Some(snap) = resolve_fallback_snapshot(cfg, replay.as_deref()) {
+                let state = HudState::from_snapshot(&snap);
+                let label = format!("snapshot:{} (pre-v0.4 state.json)", snap.run_id);
+                if dump_frame {
+                    let mut view = HudViewState::new(HudModeKind::Replay, label);
+                    view.replay = Some(ReplayUiInfo {
+                        paused: true,
+                        speed: 1,
+                        cursor: state.last_seq as usize,
+                        total: state.last_seq as usize,
+                    });
+                    let rendered = render_hud_snapshot_string(&state, &view, width, height)?;
+                    print!("{rendered}");
+                    return Ok(());
+                }
+                return run_static_snapshot_tui(state, label).await;
+            }
+            Err(flight_err.into())
+        }
+    }
+}
+
+fn resolve_fallback_snapshot(
+    cfg: &HadronConfig,
+    replay_target: Option<&str>,
+) -> Option<hadron_core::RunStateSnapshot> {
+    let all = list_run_snapshots(&cfg.data_dir).ok()?;
+    if let Some(prefix) = replay_target {
+        all.into_iter()
+            .find(|s| s.run_id.to_string().starts_with(prefix))
+    } else {
+        all.into_iter().next()
+    }
 }
 
 fn cmd_status(cfg: &HadronConfig, run_id: Option<Uuid>) -> Result<()> {

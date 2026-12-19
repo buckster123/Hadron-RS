@@ -1,0 +1,18 @@
+[package]
+name = "hadron-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "4-pane Ratatui Synchrotron HUD (`hadron top` attach/replay and `hadron run --tui`) for Hadron-RS"
+
+[dependencies]
+hadron-core.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+anyhow.workspace = true

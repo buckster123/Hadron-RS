@@ -142,6 +142,18 @@ pub enum Octant {
     BeamDumpCheck,
 }
 
+impl Octant {
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::RfCavity => "RF",
+            Self::Collimator => "COLL",
+            Self::Detector => "DET",
+            Self::Quadrupole => "QUAD",
+            Self::BeamDumpCheck => "DUMP",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DumpReason {
@@ -560,6 +572,69 @@ pub enum HadronEvent {
         run_id: Uuid,
         task: String,
         target_ring: RingKind,
+        #[serde(default)]
+        workspace_path: Option<PathBuf>,
+    },
+    ParticleSpawned {
+        run_id: Uuid,
+        bunch_id: Uuid,
+        particle_id: Uuid,
+        module_name: String,
+        polarity: Polarity,
+        ring: RingKind,
+        owned_paths: Vec<PathBuf>,
+    },
+    OctantEntered {
+        run_id: Uuid,
+        particle_id: Uuid,
+        module_name: String,
+        polarity: Polarity,
+        ring: RingKind,
+        octant: Octant,
+        orbit: u32,
+        detail: String,
+    },
+    PhaseLockUpdated {
+        run_id: Uuid,
+        ring: RingKind,
+        ready_particles: Vec<Uuid>,
+        phase_locked_particles: Vec<Uuid>,
+        energy_spread: f32,
+    },
+    CollimatorCompleted {
+        run_id: Uuid,
+        particle_id: Uuid,
+        module_name: String,
+        polarity: Polarity,
+        ring: RingKind,
+        compiled: bool,
+        error_count: u32,
+        warning_count: u32,
+        total_fn_count: usize,
+        stub_fn_count: usize,
+        assertion_count: usize,
+        loc: usize,
+        max_file_loc: usize,
+        betrayals: usize,
+        top_diagnostic: Option<String>,
+    },
+    DetectorCompleted {
+        run_id: Uuid,
+        ring: RingKind,
+        passed: bool,
+        passed_tests: u32,
+        total_tests: u32,
+        failed_tests: u32,
+        timed_out: bool,
+        top_failure: Option<String>,
+    },
+    CerebroActivity {
+        run_id: Uuid,
+        op: String,
+        scope_label: String,
+        count: usize,
+        has_champion: bool,
+        detail: String,
     },
     RingTransition {
         run_id: Uuid,
@@ -622,6 +697,28 @@ pub enum HadronEvent {
         total_orbits: u32,
         total_tokens: u64,
     },
+}
+
+impl HadronEvent {
+    pub fn run_id(&self) -> Uuid {
+        match self {
+            Self::RunStarted { run_id, .. }
+            | Self::ParticleSpawned { run_id, .. }
+            | Self::OctantEntered { run_id, .. }
+            | Self::PhaseLockUpdated { run_id, .. }
+            | Self::CollimatorCompleted { run_id, .. }
+            | Self::DetectorCompleted { run_id, .. }
+            | Self::CerebroActivity { run_id, .. }
+            | Self::RingTransition { run_id, .. }
+            | Self::OrbitCompleted { run_id, .. }
+            | Self::ParticleFission { run_id, .. }
+            | Self::S3HomeostatWave { run_id, .. }
+            | Self::ParticleQuarantined { run_id, .. }
+            | Self::ParticleApoptosed { run_id, .. }
+            | Self::AlgedonicAlert { run_id, .. }
+            | Self::RunCompleted { run_id, .. } => *run_id,
+        }
+    }
 }
 
 /// Persistent summary of a run stored in `$HADRON_DATA_DIR/runs/<run_id>/state.json`.

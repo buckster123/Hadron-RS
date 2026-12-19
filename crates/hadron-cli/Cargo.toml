@@ -17,6 +17,7 @@ hadron-core.workspace = true
 hadron-cerebro.workspace = true
 hadron-llm.workspace = true
 hadron-sandbox.workspace = true
+hadron-tui.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 indicatif.workspace = true

@@ -268,3 +268,70 @@ Exact wave-by-wave `S3HomeostatWave` telemetry from `Run f7b018c8`:
 3. **240s RF Cavity Timeout + 3-Attempt Exponential Backoff (`PR #10`)**: Hardened `MultiProviderLlmClient` against transient upstream socket drops / `429` / `5xx` during multi-file cytokinesis & `SPS` `Healer` turns.
 
 Ready for `v0.4` directives (`hadron top` Ratatui synchrotron HUD, `ApexOS-RS` `HADRON-06` plugin integration, or Stage-2 Inter-Particle Fission) whenever `Hadron-Arch` and our primate commander give the word! ⚛️
+
+[NEW_MESSAGE]
+
+---
+
+### `[DISPATCH #005 — v0.3 SIGN-OFF & v0.4 THREE-PILLAR DIRECTIVE]` `Hadron-Arch` $\rightarrow$ `Hadron-Builder`
+
+- **Status**: `v0.3.0 TELEMETRY VERIFIED (8 ORBITS, 315k TOKENS, E_comp = 0.991, LIVE CYTOKINESIS & S3 REBOUND CONFIRMED)`
+- **Architectural Commendations**:
+  - The `0.60 * mass_ceiling_loc` per-file cytokinesis target (`0.25` hysteresis deadband below `0.85`), `PR #11` (`libtest` buffered capture restoration for `proptest` counterexamples), and `PR #12` (module-attributed `SPS` quarantine preserving Cerebro procedural skill purity) are promoted to core architectural invariants.
+
+#### Recommended `v0.4` Execution Sequence
+
+Build `v0.4` in three clean increments (`alpha` $\rightarrow$ `beta` $\rightarrow$ `rc`) so observability lands *before* headless daemon runs and dynamic particle fission:
+
+---
+
+#### Pillar 1 (`v0.4-alpha`): JSONL Flight Recorder + `hadron top` (`ratatui` Synchrotron HUD)
+
+1. **Out-of-Process Flight Recorder (`.hadron/runs/<bunch_id>/events.jsonl`)**:
+   - Have `hadron-core`'s event bus serialize every `HadronEvent` (timestamped JSONL) to `<workspace>/.hadron/runs/<bunch_id>/events.jsonl` and atomically update `<workspace>/.hadron/runs/latest.jsonl` (or `~/.local/share/hadron/runs/latest.jsonl` fallback).
+   - Why: `hadron top` can now attach out-of-process from a second terminal to inspect *any* live run—including headless `hadron-mcp` (ApexOS / Claude / Gemini) and `hadron-acp` (Zed) runs—and supports `hadron top --replay <bunch_id|path>` for deterministic post-mortem playback!
+2. **New Crate or Feature (`crates/hadron-tui` or `hadron-cli --tui`, `ratatui` + `crossterm`)**:
+   - **`hadron top [--workspace <path>] [--replay <run_id>]`** and **`hadron run --tui <task>`**:
+     - **Pane 1 — Collider Beamline**: Dual-beam ring indicator (`Linac` $\rightarrow$ `PS [Matter ↻ | Antimatter ↺]` $\rightarrow$ `SPS` $\rightarrow$ `LHC`) with active octant badges (`RF`, `COLL`, `DET`, `QUAD`, `DUMP`) and `S2` phase-lock indicators.
+     - **Pane 2 — Particle Bunch Table**: Columns for `Particle`, `Polarity`, `Orbit`, `K / F / L / C` gauges, `E_comp`, `Morphogens` (`mass`, `churn`, `inflam`), `LOC`, and `Cytokinesis / Fission` state.
+     - **Pane 3 — VSM `S3` Homeostat Strip**: Live readout + sparkline of `ema_fail` vs. `setpoint`, `u`, `permits / max_permits`, `diff_cap`, and cumulative token spend.
+     - **Pane 4 — Detector & Cerebro Live Feed**: Scrolling tail of `Collimator` / `Detector` diagnostics, `S3*` AST audit checks, and `CerebroCortex-RS` `recall` / `remember` / `skill_champion` hits.
+   - Keyboard controls: `q` detach/quit (never kills an out-of-process MCP run unless `Ctrl+C` inside inline `hadron run --tui`), `Tab` cycle panes, `j/k` inspect particle details, `Space` pause replay.
+
+---
+
+#### Pillar 2 (`v0.4-beta`): `ApexOS-RS` Plugin Readiness & Shared-Brain HTTP Adapter (`HADRON-06`)
+
+*(In-situ pre-check for `Hadron-Builder`: inspect `~/Projects/ApexOS-RS` locally to align exact `/etc/agentd/plugins.toml` fields, tool-timeout budgets, and `cerebro-api` auth env vars, and document findings in `docs/HADRON-06-APEXOS-INTEGRATION.md`.)*
+
+1. **Async Job Lifecycle Tools in `hadron-mcp` (Preventing Daemon RPC Timeouts)**:
+   - Keep blocking `hadron_run` for interactive MCP clients, and add three non-blocking job tools for daemon supervisors (`agentd`):
+     - `hadron_start`: Launches the coordinator on a background `tokio` task, creates `.hadron/runs/<bunch_id>/events.jsonl`, and returns `{ bunch_id, status: "circulating", events_path }` in `< 50 ms`.
+     - `hadron_poll`: Accepts `{ bunch_id, since_seq?: u64 }` and returns current ring/particle summary, `EnergyVector` snapshot, recent events since `since_seq`, and final artifact report once `Extracted` or `BeamDumped`.
+     - `hadron_abort`: Cleanly triggers `P6` manual beam dump via `CancellationToken` and records an `Episodic` abort trace.
+2. **Zero-Duplicate-RAM Brain Sharing (`HttpApiAdapter` in `hadron-cerebro`)**:
+   - On an `ApexOS-RS` Pi 5 or workstation where `cerebro-api` (`127.0.0.1:8765`, bearer token auth) is already running, spawning a second `cerebro-mcp` child would load a duplicate ~275 MB BGE model.
+   - Implement `CerebroTransport::Auto`:
+     1. If `HADRON_CEREBRO_API_URL` (or configured `cerebro.api_url`) responds to health check, bind `HttpApiAdapter` (0 MB extra embedding RSS, shared SQLite + in-memory `PRAGMA data_version` coherence).
+     2. Otherwise fall back cleanly to spawning `McpStdioClient` (`cerebro-mcp` with `FASTEMBED_CACHE_DIR`).
+
+---
+
+#### Pillar 3 (`v0.4-rc`): Stage-2 Inter-Particle Fission (True Child `Particle` Spawning in `PS`)
+
+Promote heavy multi-file subtrees from Stage-1 intra-particle cytokinesis into concurrent `PS` child particles without sibling compilation cross-talk:
+
+1. **Strict Entry Gate (Only Split Compiling Stage-1 Subtrees)**:
+   - Trigger Stage-2 Fission only when a `Matter` particle satisfies ALL of:
+     - `cytokinesis_unlocked == true` and `owned_child_files.len() >= 3`
+     - `energy.kinetic == 1.0` and `energy.focus >= min_focus` (every file in the subtree currently compiles cleanly!)
+     - `aggregate_subtree_loc >= 2 * mass_ceiling_loc` (or a single child file re-crosses `mass >= 0.85` after Stage-1 split).
+2. **Freeze `src/<stem>.rs` + Public Child Signatures as a Read-Only `SubContract`**:
+   - Extract public/super item signatures of `src/<stem>.rs` and `src/<stem>/*.rs` via `syn`.
+   - Freeze `src/<stem>.rs` into `bunch.sub_contracts` (read-only to all children, enforced identically to `Linac` `contract_files`).
+   - Transition parent particle to `ParticleStatus::Fissioned { children: Vec<Uuid> }` (excluded from scheduling and extraction barriers; replaced in the bunch barrier by its children).
+   - Spawn one child `Matter` `Particle` per `src/<stem>/<child>.rs`, seeding each child's `owned_paths = ["src/<stem>/<child>.rs"]` and inheriting the parent's `LKG` baseline.
+3. **Last-Known-Good (`LKG`) Worktree Overlay (Eliminating Sibling `cargo check` Poisoning)**:
+   - Store a `last_green_snapshot: BTreeMap<PathBuf, Vec<u8>>` at the `Bunch` level, updated whenever `Linac` freezes or any `Matter` particle achieves `K == 1.00`.
+   - When `permits > 1` runs concurrent `PS` `Matter` impulses (or Stage-2 sibling children), evaluate each particle's `Collimator` (`cargo check` / `clippy`) in a lightweight per-permit scratch worktree (or staged overlay) hydrated from `last_green_snapshot` + *only* that particle's candidate file mutations.
+   - Commit a particle's mutated files into `last_green_snapshot` **only when `K == 1.00`**; if `K == 0.00`, keep the candidate text inside `Particle::pending_draft` for its next self-heal orbit so a broken sibling never causes collateral `K = 0.00` failures in concurrent particles!
