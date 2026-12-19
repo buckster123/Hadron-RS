@@ -1,0 +1,84 @@
+# Hadron-RS Default Configuration (v0.2)
+# Override via ~/.config/hadron/config.toml, project .hadron/config.toml, or HADRON_* env vars.
+
+data_dir = "~/.local/share/hadron"
+max_budget_usd = 5.0
+
+[cerebro]
+# "mcp_stdio" (spawns cerebro-mcp), "http" (connects to cerebro-api), or "mock" (offline tests)
+mode = "mcp_stdio"
+api_url = "http://127.0.0.1:8765"
+api_token_env = "CEREBRO_API_TOKEN"
+# When unset, defaults to "$HADRON_DATA_DIR/cerebro" (or CEREBRO_DATA_DIR env var)
+# data_dir = "~/.local/share/hadron/cerebro"
+
+[llm]
+# "openai_compat" (ApexRouter :8888, Ollama, OpenRouter, OpenAI, xAI), "anthropic", or "gemini"
+provider = "openai_compat"
+base_url = "http://127.0.0.1:8888"
+api_key_env = "OPENAI_API_KEY"
+# Query live models via `hadron models` and bind your chosen frontier model ID here:
+default_model = "default"
+# Optional role overrides; when omitted, all roles use `default_model` (no forced model downgrade!)
+# fast_override = ""
+# deep_override = ""
+allow_tier_downshift = false
+default_temperature = 0.2
+max_output_tokens = 8192
+
+[rings.linac]
+max_orbits = 4
+min_composite = 0.55
+
+[rings.ps]
+max_orbits = 10
+min_focus = 0.70
+max_bunch_spread = 0.15
+
+[rings.sps]
+max_orbits = 8
+min_luminosity = 0.85
+min_composite = 0.82
+min_frozen_contract_orbits = 2
+
+[rings.lhc]
+max_orbits = 5
+min_coherence = 0.80
+min_composite = 0.90
+
+[vsm]
+max_concurrent_permits = 4
+initial_diff_line_cap = 150
+min_diff_line_cap = 60
+forbid_unsafe = true
+stagnation_orbit_limit = 3
+stagnation_min_delta = 0.01
+ast_hash_window = 8
+max_healer_attempts = 2
+
+[vsm.pid]
+target_failure_rate = 0.25
+kp = 1.2
+ki = 0.3
+kd = 0.4
+thrash_threshold = 0.35
+
+[morphogens]
+churn_decay = 0.30
+churn_diffusion = 0.25
+churn_impulse = 0.60
+inflammation_decay = 0.15
+inflammation_diffusion = 0.10
+inflammation_error_impulse = 0.35
+inflammation_heal_relief = 0.50
+atp_decay = 0.20
+atp_diffusion = 0.15
+mitosis_mass_threshold = 0.85
+
+[sandbox]
+collimator_timeout_secs = 30
+detector_timeout_secs = 45
+enable_landlock = true
+proptest_cases_ps = 32
+proptest_cases_sps = 128
+proptest_cases_lhc = 512

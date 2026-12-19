@@ -1,0 +1,119 @@
+# Hadron-RS — Wire, Port & Schema Contract
+
+> **Contract first** (house doctrine #1). Code follows this specification; any PR that alters wire payloads, tool schemas, config keys, or state transitions updates this document in the same commit.
+
+## 1. Scope
+
+Defines the authoritative contracts between `hadron-core` and its four external boundaries:
+1. **`MemoryPort` (`hadron-cerebro`)** — exact mapping onto live `CerebroCortex-RS` MCP (`cerebro-mcp`) and REST (`cerebro-api` `:8765`) payloads.
+2. **`LlmPort` (`hadron-llm`)** — dynamic `/models` discovery endpoints, role bindings, and bounded RF Cavity file-mutation payloads.
+3. **`SandboxPort` (`hadron-sandbox`)** — git worktree beam layouts, `cargo --message-format=json` diagnostics, `S3*` AST audit metrics, and `Landlock` containment rules.
+4. **Execution Surfaces (`hadron-cli`, `hadron-mcp`, `hadron-acp`)** — CLI subcommands, MCP JSON-RPC 2.0 tool schemas, and ACP `5.9` session events.
+
+---
+
+## 2. `MemoryPort` Live `CerebroCortex-RS` Wire Mapping
+
+Verified against `CerebroCortex-RS` `crates/cerebro/src/types.rs` and `crates/cerebro-mcp/src/dispatch.rs`:
+
+### 2.1 Beam Isolation Semantics (`BeamScope`)
+In `CerebroCortex-RS`, `recall(agent_id=X)` executes SQL:
+`(visibility='shared' OR (visibility='private' AND agent_id=?))`
+(`visibility='thread'` rows are excluded from semantic `recall` and accessed only via `get_thread_memories`).
+
+Therefore `hadron-cerebro` maps Hadron scopes onto Cerebro as follows:
+- **`MemoryScope::Shared`** → `visibility: "shared"`, `agent_id: "hadron:<role>"` (used for `Linac` frozen contracts, `Procedural` repair skills, `Affective` P6/S3* warnings, `Prospective` integration notes). Visible to both beams.
+- **`MemoryScope::Beam { bunch_id, polarity: Matter }`** → `visibility: "private"`, `agent_id: "hadron:matter:<bunch_id>"`. Invisible to `Antimatter` at the SQLite filter layer while supporting full vector + graph spreading-activation `recall`!
+- **`MemoryScope::Beam { bunch_id, polarity: Antimatter }`** → `visibility: "private"`, `agent_id: "hadron:antimatter:<bunch_id>"`. Invisible to `Matter` at the SQLite filter layer!
+
+### 2.2 Exact MCP Tool Payloads (`cerebro-mcp`)
+
+| `MemoryPort` Method | `cerebro-mcp` Tool(s) | Wire Arguments |
+|---|---|---|
+| `bootstrap_session(query, agent_id)` | `cognitive_bootstrap` | `{ "query": query, "agent_id": agent_id, "mode": "standard" }` |
+| `remember(req)` | `remember` (+ optional `associate`) | `{ "content": req.content, "memory_type": req.memory_type, "salience": req.salience, "tags": req.tags, "agent_id": effective_agent_id, "visibility": "shared" \| "private" }`, followed by `associate { "source_id": id, "target_id": dst, "link_type": "derived_from", "weight": 0.7 }` for each `link_to_ids`. |
+| `recall(query)` | `recall` | `{ "query": q.query, "agent_id": effective_agent_id, "top_k": q.limit }` (plus `"visibility": "shared"` when `SharedOnly` is requested); client post-filters optional `memory_types` / `tags_filter`. |
+| `store_repair_skill(req)` | `store_procedure` | `{ "content": req.content, "agent_id": "hadron:healer", "tags": req.tags, "derived_from": req.derived_from }` |
+| `record_skill_outcome(id, won)` | `record_procedure_outcome` | `{ "procedure_id": id, "success": won, "agent_id": "hadron:healer" }` |
+| `ingest_reference_file(path, tags)` | `ingest_file` | `{ "file_path": abs_path_str, "agent_id": "hadron:s4", "tags": tags }` |
+| `trigger_dream(agent_id)` | `dream_run` | `{ "agent_id": agent_id, "max_llm_calls": 20 }` |
+
+---
+
+## 3. `LlmPort` & Dynamic `/models` Contract (`hadron-llm`)
+
+### 3.1 Live `/models` Endpoint Discovery
+- **`ProviderKind::OpenAiCompat`** (OpenAI, Ollama, `apexrouter` `:8888`, vLLM, OpenRouter, xAI):
+  - `GET {base_url}/v1/models` with optional `Authorization: Bearer {key}` → parses `{ "data": [{ "id": "...", "owned_by": "..." }] }`.
+  - Fallback for native Ollama base URLs: `GET {base_url}/api/tags` → parses `{ "models": [{ "name": "..." }] }`.
+- **`ProviderKind::Anthropic`**:
+  - `GET {base_url}/v1/models` with `x-api-key` + `anthropic-version: 2023-06-01` → parses `{ "data": [{ "id": "...", "display_name": "..." }] }`.
+- **`ProviderKind::Gemini`**:
+  - `GET {base_url}/v1beta/models?key={key}` → filters models whose `supportedGenerationMethods` includes `"generateContent"`, stripping `"models/"` prefix for clean IDs.
+
+### 3.2 Role Resolution Rules
+`HadronConfig.llm`:
+- `provider`: `"openai_compat" | "anthropic" | "gemini"`
+- `base_url`: endpoint URL (e.g. `"http://127.0.0.1:8888"` or `"https://api.openai.com"`)
+- `api_key_env`: environment variable name holding the secret (never the raw secret in `hadron.toml`!)
+- `default_model`: primary frontier model ID chosen by user
+- `fast_override`: `Option<String>` (defaults to `None` → uses `default_model`)
+- `deep_override`: `Option<String>` (defaults to `None` → uses `default_model`)
+- `allow_tier_downshift`: `bool` (default `false`; VSM `S3` only downshifts to `fast_override` if `true` AND `fast_override.is_some()`).
+
+### 3.3 Structured RF Cavity Mutation Envelope
+Every RF Cavity LLM response is parsed into deterministic JSON (extracting fenced ```` ```json ```` blocks or strict JSON):
+```json
+{
+  "summary": "Implement LRU doubly-linked index with TTL expiry check on get_mut",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "files": [
+    {
+      "path": "src/cache.rs",
+      "content": "// full replacement Rust module source..."
+    }
+  ]
+}
+```
+Any entry in `files` whose normalized relative `path` contains `..`, is absolute, or is not in `particle.owned_paths` is **hard-rejected before touching disk**.
+
+---
+
+## 4. `hadron-mcp` JSON-RPC 2.0 Surface
+
+Protocol: newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`"2024-11-05"` & `"2025-03-26"` compatible).
+
+| Tool Name | Input Schema | Output / Behavior |
+|---|---|---|
+| `hadron_accelerate` | `{ "task": string, "workspace_path": string, "target_ring"?: "linac"\|"ps"\|"sps"\|"lhc", "apply_on_extract"?: bool, "wait"?: bool }` | Injects task into `Linac`. `wait: false` returns `{ "run_id", "status": "circulating" }`; `wait: true` streams `notifications/progress` per orbit and returns final report + branch/diff. |
+| `hadron_status` | `{ "run_id"?: string }` | Active bunches, rings, per-particle `EnergyVector`, `MorphogenState`, `S3` PID state, and Algedonic alerts. |
+| `hadron_inspect_particle` | `{ "particle_id": string }` | Orbit history, `StructuredDiagnostic`s, `S3*` AST audit metrics, and current owned file paths. |
+| `hadron_intervene` | `{ "run_id": string, "action": "abort"\|"amend_contract"\|"force_extract"\|"trigger_s4_pivot", "note"?: string }` | VSM System 5 supervisory hook. |
+| `hadron_collide_verify` | `{ "workspace_path": string, "module_path": string }` | Runs standalone `S3*` AST betrayal audit + sandboxed `Collimator`/`Detector` verification against an existing module. |
+| `hadron_dream` | `{ "agent_id"?: string }` | Triggers `MemoryPort::trigger_dream` consolidation. |
+
+---
+
+## 5. Environment Variables & Config Precedence
+
+Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HADRON_DATA_DIR` | `~/.local/share/hadron` | Ephemeral worktrees, shared `target_cache`, run state snapshots, logs |
+| `HADRON_CONFIG` | `~/.config/hadron/config.toml` | Explicit config TOML path override |
+| `HADRON_CEREBRO_BIN` | auto-discovered `cerebro-mcp` | Companion `cerebro-mcp` binary path |
+| `CEREBRO_DATA_DIR` | `$HADRON_DATA_DIR/cerebro` | Shared `CerebroCortex-RS` SQLite + vector data directory |
+| `CEREBRO_API_URL` | `http://127.0.0.1:8765` | Optional `HttpApiAdapter` endpoint when `cerebro.mode = "http"` |
+| `HADRON_LLM_PROVIDER` | `openai_compat` | Provider override (`openai_compat`, `anthropic`, `gemini`) |
+| `HADRON_LLM_BASE_URL` | `http://127.0.0.1:8888` | Base URL override for `/models` and completions |
+| `HADRON_MODEL` | *(from config)* | Overrides `llm.default_model` |
+
+---
+
+## 6. Honest Degrades
+
+- **Missing LLM API key / unreachable provider**: `hadron doctor` and `hadron run` report exact missing env var name (e.g., `"API key env var GEMINI_API_KEY is unset"`) immediately without hanging or burning retries.
+- **Missing `cerebro-mcp` binary**: `hadron doctor` reports discovery paths checked and suggests `hadron setup --install-cerebro`; `OrganismCoordinator` refuses to fake persistent memory silently unless explicitly configured with `cerebro.mode = "mock"`.
+- **Kernel without `Landlock` ABI (or non-Linux OS)**: `hadron-sandbox` logs a structured `WARN` to `stderr`, reports `LandlockStatus::Unsupported` in `hadron doctor`, and still enforces `Command::env_clear()`, worktree `owned_paths` validation, and process-group timeout `SIGKILL`.

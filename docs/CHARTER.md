@@ -1,0 +1,57 @@
+# Hadron-RS — Charter
+
+> **The decisions log below is BINDING.** Amend it with a dated entry; never silently.
+> Where this document and the code disagree, one of them is a bug — say which.
+> Where a later doc and `D1`–`D10` disagree, **`D1`–`D10` win**.
+
+## What This Is
+
+Hadron-RS is a standalone pure-Rust autonomous software engineering engine modeled as a four-ring cybernetic particle accelerator (`Linac → PS → SPS → LHC`) with counter-rotating `Matter` (implementation) and `Antimatter` (adversarial verification) beams, Stafford Beer's Viable System Model (`VSM S1–S5`), and out-of-process cognitive memory backed by `CerebroCortex-RS`. It exposes one `OrganismCoordinator` across three surfaces: CLI (`hadron`), MCP-over-stdio (`hadron-mcp`, drop-in ready for `ApexOS-RS`), and ACP-over-stdio (`hadron-acp`, native IDE integration).
+
+## What It Is Not
+
+- **Not an unconstrained agent chat room.** Agents never converse freely, negotiate requirements over prose, or self-report scalar success scores.
+- **Not a fork or vendor copy of `CerebroCortex-RS`.** Cognitive memory lives strictly out-of-process behind `MemoryPort`.
+- **Not a Docker-dependent heavy orchestrator.** Sandboxing uses rootless `git worktree` checkouts, a shared warmed `CARGO_TARGET_DIR`, sanitized environments, and Linux `Landlock` LSM rules so it runs cleanly on laptops, CI runners, and ARM64 Raspberry Pi 5 nodes.
+- **Not a hardcoded model wrapper.** Model selection uses dynamic `/models` endpoint discovery and respects user-configured frontier model bindings.
+
+## Decisions
+
+- **D1 (2026-12-19) — Rust 2024 Single 7-Crate Workspace.** Edition `2024` (MSRV `1.88+`), MIT license, zero copyleft dependencies, `rustfmt` and `clippy --workspace --all-targets -- -D warnings` enforced in CI from commit 0. `hadron-core` stays free of CLI/MCP/ACP transport dependencies.
+- **D2 (2026-12-19) — Deterministic Physics, Bounded RF Impulses.** `VSM S2` (oscillation detection & bunch phase-locking), `S3` (PID homeostasis), `S3*` (`syn` AST betrayal auditing), `P3`/`P7` (`cargo check`/`clippy` collimation), `P6` (Beam Dump apoptosis), and `petgraph` morphogen diffusion execute in 100% deterministic Rust with zero LLM calls. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
+- **D3 (2026-12-19) — Three-Layer `Matter` / `Antimatter` Blindness.** `Polarity::Antimatter` never sees `Polarity::Matter` implementation code, enforced simultaneously via: (1) prompt assembly, (2) separate git worktrees (`tests/` hidden from `matter`; `src/` reduced to `ContractParticle` stubs in `antimatter`) + Linux `Landlock` sibling-dir denial, and (3) `CerebroCortex-RS` beam-scoped `private` visibility (`hadron:matter:<bunch>` vs. `hadron:antimatter:<bunch>`).
+- **D4 (2026-12-19) — Out-of-Process Companion Brain (`hadron-cerebro`).** Connects to `cerebro-mcp` over stdio JSON-RPC (`McpStdioAdapter`), `cerebro-api` over HTTP (`HttpApiAdapter`, default `127.0.0.1:8765`), or `InMemoryMockAdapter` for fast deterministic tests. Uses live `CerebroCortex-RS` wire semantics (`remember` + `associate`, `recall`, `cognitive_bootstrap`, `store_procedure` + `record_procedure_outcome`, `ingest_file`, `dream_run`).
+- **D5 (2026-12-19) — Dynamic `/models` Endpoint Discovery & Role Respect.** `LlmPort::list_models()` queries live `/v1/models` (OpenAI-compatible / Ollama / ApexRouter / OpenRouter / xAI), `/v1beta/models` (Gemini), and `/v1/models` (Anthropic). `hadron.toml` binds logical roles (`default_model`, `fast_override`, `deep_override`) without hardcoded Rust model enums, and VSM System 3 modulates permits/diff-caps/temperature without downgrading the user's chosen model unless `allow_tier_downshift = true`.
+- **D6 (2026-12-19) — Sacred `stdout` Discipline.** Library and server crates (`hadron-core`, `hadron-sandbox`, `hadron-cerebro`, `hadron-llm`, `hadron-mcp`, `hadron-acp`) never write to `stdout`; all `tracing` subscribers emit exclusively to `stderr` or log files so stdio JSON-RPC framing is uncorrupted.
+- **D7 (2026-12-19) — Sanitized Rootless Sandbox (`env_clear` + `Landlock`).** Every `cargo` subprocess runs with `Command::env_clear()` and a strict non-secret allowlist (`PATH`, `CARGO_HOME`, `RUSTUP_HOME`, `CARGO_TARGET_DIR`, `TMPDIR`, `PROPTEST_CASES`, `RUSTFLAGS`), process-group timeout `SIGKILL`, and Linux `Landlock` filesystem confinement (gracefully degrading when kernel/OS lacks Landlock).
+- **D8 (2026-12-19) — Dual Sync/Async MCP Surface (`ApexOS-RS` Ready).** `hadron-mcp` uses hand-rolled newline-delimited JSON-RPC 2.0 (`2024-11-05` / `2025-03-26` compatible), handles `initialize` and `ping` inside the main loop (supporting `agy` CLI `server/discover`), and supports both `wait: true` progress streaming and `wait: false` non-blocking run handles.
+- **D9 (2026-12-19) — Repo-Scoped Cerebro Builder Identity (`HADRON`).** Development sessions in this repository use `agent_id = "HADRON"` in `CerebroCortex-RS` so Hadron's engineering history stays cleanly attributable while sharing colony-wide procedures.
+- **D10 (2026-12-19) — Public Repo & Autonomous Green-CI PR Merges.** Built in public at `buckster123/Hadron-RS`. Every post-bootstrap slice branches off `origin/main`, opens a PR via `gh pr create`, and is authorized to merge autonomously once local verification gates and GitHub Actions CI are green.
+
+## Phases & Checkable Gates
+
+| Phase | Scope | Done When |
+|---|---|---|
+| **P0** | Workspace skeleton, config, core models & port traits | `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings` passes across all 7 crates; `EnergyVector` multiplicative gate tests pass. |
+| **P1** | `hadron-sandbox` worktrees, Collimator, `S3*` AST audit, Landlock | Tempfile mini-crate integration tests prove: compile errors → `kinetic == 0.0` + `E0308`; `todo!()` → `kinetic <= 0.85`; added `#[ignore]` → `BetrayalViolation`; comment edits preserve `canonical_ast_hash`. |
+| **P2** | `hadron-cerebro` stdio/HTTP/mock adapters & beam isolation | Mock unit tests prove `hadron:matter:<b1>` `private` traces never leak to `hadron:antimatter:<b1>` while `shared` contracts appear in both; live `cerebro-mcp` roundtrip test passes. |
+| **P3** | `hadron-llm` providers, `/models` discovery & 5 RF prompt builders | Dynamic `/models` JSON parsers verified across OpenAI/Gemini/Anthropic fixtures; out-of-scope file mutations rejected before touching disk. |
+| **P4** | `hadron-core` VSM `S2`/`S3`/`S5`, Morphogens, Immune healer, Coordinator | Deterministic multi-ring simulation with scripted `MockLlmAdapter` drives `Linac → PS → SPS → LHC`, catches Orbit-1 bug via `Antimatter`, heals on Orbit-2, updates Cerebro skill ledger, and extracts git patch. |
+| **P5** | `hadron-cli`, `hadron-mcp`, `hadron-acp` frontends | `hadron doctor` succeeds live; `hadron-mcp` passes stdio `initialize` → `tools/list` → `hadron_status` with zero stdout noise; `hadron-acp` passes stdio `initialize` → `session/new` → `session/cancel`. |
+| **P6** | First Beam live commissioning | Live multi-module Rust task completes `Linac → LHC` with live LLM + live `cerebro-mcp` satisfying all 5 physical invariants (spend-gated on explicit run approval). |
+
+## Deliberately Out of v0.2
+
+**Permanently out**
+- Free-form multi-agent prose chat loops or unconstrained LLM self-grading without deterministic gates.
+- Vendoring or forking `CerebroCortex-RS` internals inside `Hadron-RS`.
+
+**Out of v0.2, honestly deferred**
+- Non-Rust language collimators and Tree-sitter `S3*` betrayal visitors (deferred until Rust accelerator physics are field-proven in Phase 6).
+- `ApexSupervisorMemoryAdapter` in-process bus bridge for `ApexOS-RS` (deferred until standalone `hadron-mcp` drop-in is field-tested).
+
+---
+
+## Amendments
+
+- **2026-12-19** — Charter adopted (`D1`–`D10`), incorporating `Hadron-Arch` Dispatch `#001` dynamic `/models` amendment and live `CerebroCortex-RS` / crates.io pre-flight audit findings.

@@ -1,0 +1,313 @@
+use crate::config::{ModelRole, ProviderKind};
+use crate::error::Result;
+use crate::model::{
+    AstAuditReport, BunchPlan, CollimatorReport, DetectorReport, FileMutation, HadronEvent,
+    MorphogenState, Polarity, RingKind, StructuredDiagnostic,
+};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// MemoryPort (CerebroCortex-RS companion boundary)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CerebroMemoryType {
+    Episodic,
+    Semantic,
+    Procedural,
+    Affective,
+    Prospective,
+    Schematic,
+}
+
+impl CerebroMemoryType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Episodic => "episodic",
+            Self::Semantic => "semantic",
+            Self::Procedural => "procedural",
+            Self::Affective => "affective",
+            Self::Prospective => "prospective",
+            Self::Schematic => "schematic",
+        }
+    }
+}
+
+/// Fail-closed memory visibility mapping onto CerebroCortex-RS SQLite scopes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MemoryScope {
+    /// Visible across all beams (`visibility = "shared"`).
+    Shared { role_agent_id: String },
+    /// Strictly isolated to a single beam (`visibility = "private"`, `agent_id = "hadron:{matter|antimatter}:{bunch_id}"`).
+    BeamIsolated { bunch_id: Uuid, polarity: Polarity },
+}
+
+impl MemoryScope {
+    pub fn wire_agent_and_visibility(&self) -> (String, &'static str) {
+        match self {
+            Self::Shared { role_agent_id } => (role_agent_id.clone(), "shared"),
+            Self::BeamIsolated { bunch_id, polarity } => (
+                format!("hadron:{}:{bunch_id}", polarity.as_str()),
+                "private",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RememberRequest {
+    pub content: String,
+    pub memory_type: CerebroMemoryType,
+    pub salience: Option<f32>,
+    pub tags: Vec<String>,
+    pub scope: MemoryScope,
+    pub link_to_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecallQuery {
+    pub query: String,
+    pub scope: MemoryScope,
+    pub shared_only: bool,
+    pub memory_types: Option<Vec<CerebroMemoryType>>,
+    pub tags_filter: Vec<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecalledMemory {
+    pub id: String,
+    pub content: String,
+    pub memory_type: CerebroMemoryType,
+    pub score: f32,
+    pub tags: Vec<String>,
+    pub is_skill_champion: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoreSkillRequest {
+    pub content: String,
+    pub tags: Vec<String>,
+    pub derived_from: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DreamReport {
+    pub summary: String,
+    pub consolidated_count: usize,
+}
+
+#[async_trait]
+pub trait MemoryPort: Send + Sync {
+    async fn bootstrap_session(&self, query: &str, agent_id: &str) -> Result<String>;
+    async fn remember(&self, req: RememberRequest) -> Result<String>;
+    async fn recall(&self, query: RecallQuery) -> Result<Vec<RecalledMemory>>;
+    async fn store_repair_skill(&self, req: StoreSkillRequest) -> Result<String>;
+    async fn record_skill_outcome(&self, procedure_id: &str, won: bool) -> Result<()>;
+    async fn ingest_reference_file(&self, path: &Path, tags: Vec<String>) -> Result<usize>;
+    async fn trigger_dream(&self, agent_id: Option<&str>) -> Result<DreamReport>;
+}
+
+// ---------------------------------------------------------------------------
+// SandboxPort (Git Worktrees, Collimator, S3* AST Auditor, Landlock Runner)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandlockStatus {
+    Enforced { abi_version: i32 },
+    DisabledByConfig,
+    Unsupported { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BunchWorktrees {
+    pub bunch_id: Uuid,
+    pub matter_dir: PathBuf,
+    pub antimatter_dir: PathBuf,
+    pub collider_dir: PathBuf,
+    pub shared_target_dir: PathBuf,
+}
+
+#[async_trait]
+pub trait SandboxPort: Send + Sync {
+    fn landlock_status(&self) -> LandlockStatus;
+
+    async fn prepare_bunch_worktrees(
+        &self,
+        source_repo: &Path,
+        run_id: Uuid,
+        bunch_id: Uuid,
+    ) -> Result<BunchWorktrees>;
+
+    /// Applies file replacements strictly restricted to `owned_paths`.
+    async fn apply_owned_mutations(
+        &self,
+        worktree_dir: &Path,
+        owned_paths: &[PathBuf],
+        mutations: &[FileMutation],
+    ) -> Result<()>;
+
+    /// Copies neutral contract files into both `matter` and `antimatter` worktrees.
+    async fn seed_contract_files(
+        &self,
+        worktrees: &BunchWorktrees,
+        contract_files: &[FileMutation],
+    ) -> Result<()>;
+
+    /// Merges `matter` (`src/`) and `antimatter` (`tests/`) into `collider_dir` for SPS/LHC collisions.
+    async fn sync_collider_worktree(
+        &self,
+        worktrees: &BunchWorktrees,
+        matter_paths: &[PathBuf],
+        antimatter_paths: &[PathBuf],
+    ) -> Result<()>;
+
+    async fn run_collimator(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        audited_paths: &[PathBuf],
+        polarity: Polarity,
+        baseline_assertions: usize,
+    ) -> Result<CollimatorReport>;
+
+    async fn run_detector(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        ring: RingKind,
+    ) -> Result<DetectorReport>;
+
+    fn audit_paths(
+        &self,
+        worktree_dir: &Path,
+        paths: &[PathBuf],
+        polarity: Polarity,
+        baseline_assertions: usize,
+    ) -> Result<AstAuditReport>;
+
+    async fn extract_verified_diff(
+        &self,
+        source_repo: &Path,
+        collider_dir: &Path,
+        run_id: Uuid,
+        apply_to_source: bool,
+    ) -> Result<String>;
+
+    async fn cleanup_bunch_worktrees(
+        &self,
+        source_repo: &Path,
+        worktrees: &BunchWorktrees,
+    ) -> Result<()>;
+}
+
+// ---------------------------------------------------------------------------
+// LlmPort (Dynamic /models Discovery & Bounded RF Cavity Impulses)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDescriptor {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub provider: ProviderKind,
+    pub owned_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RfPromptContext {
+    pub role: ModelRole,
+    pub model_id: String,
+    pub temperature: f32,
+    pub diff_line_cap: usize,
+    pub task_goal: String,
+    pub module_name: String,
+    pub ring: RingKind,
+    pub polarity: Polarity,
+    /// Read-only neutral contract files (`path -> content`).
+    pub contract_files: BTreeMap<PathBuf, String>,
+    /// Current content of files owned exclusively by this particle (`path -> content`).
+    pub owned_files: BTreeMap<PathBuf, String>,
+    /// Top root compiler/test errors from the most recent orbit only.
+    pub active_diagnostics: Vec<StructuredDiagnostic>,
+    /// Recalled Cerebro memories (`Procedural` skills, `Affective` pitfalls, `Semantic` contracts).
+    pub recalled_memories: Vec<RecalledMemory>,
+    pub morphogens: MorphogenState,
+    pub request_mitosis: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RfImpulseResponse {
+    pub summary: String,
+    pub files: Vec<FileMutation>,
+    pub bunch_plan: Option<BunchPlan>,
+    pub applied_skill_id: Option<String>,
+    pub contract_amendment_requested: Option<String>,
+    pub tokens_used: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoherenceRequest {
+    pub model_id: String,
+    pub task_goal: String,
+    pub contract_files: BTreeMap<PathBuf, String>,
+    pub final_diff_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoherenceVerdict {
+    pub coherence_score: f32,
+    pub rationale: String,
+    pub tokens_used: u32,
+}
+
+#[async_trait]
+pub trait LlmPort: Send + Sync {
+    async fn list_models(&self) -> Result<Vec<ModelDescriptor>>;
+    async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse>;
+    async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict>;
+}
+
+// ---------------------------------------------------------------------------
+// EventSink (Telemetry broadcast bus for CLI / MCP / ACP)
+// ---------------------------------------------------------------------------
+
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: HadronEvent);
+    fn subscribe(&self) -> broadcast::Receiver<HadronEvent>;
+}
+
+#[derive(Clone)]
+pub struct BroadcastEventBus {
+    tx: broadcast::Sender<HadronEvent>,
+}
+
+impl BroadcastEventBus {
+    pub fn new(capacity: usize) -> Self {
+        let (tx, _) = broadcast::channel(capacity.max(16));
+        Self { tx }
+    }
+}
+
+impl Default for BroadcastEventBus {
+    fn default() -> Self {
+        Self::new(256)
+    }
+}
+
+impl EventSink for BroadcastEventBus {
+    fn emit(&self, event: HadronEvent) {
+        let _ = self.tx.send(event);
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<HadronEvent> {
+        self.tx.subscribe()
+    }
+}

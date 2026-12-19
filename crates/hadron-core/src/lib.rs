@@ -1,0 +1,24 @@
+//! `hadron-core` — Pure deterministic domain models, accelerator ring state machines,
+//! multiplicative `EnergyVector`, port boundaries, and cybernetic control fabric for Hadron-RS.
+//!
+//! Stdio invariant: this crate never writes to `stdout`. All diagnostic events use `tracing`.
+
+pub mod config;
+pub mod error;
+pub mod model;
+pub mod ports;
+
+pub use config::{CerebroMode, HadronConfig, ModelRole, ProviderKind};
+pub use error::{HadronError, Result};
+pub use model::{
+    AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,
+    DetectorReport, DiagnosticLevel, DumpReason, EnergyVector, FileMutation, HadronEvent,
+    MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule, Polarity,
+    RingKind, RunStateSnapshot, StructuredDiagnostic,
+};
+pub use ports::{
+    BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
+    DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort, MemoryScope, ModelDescriptor,
+    RecallQuery, RecalledMemory, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPort,
+    StoreSkillRequest,
+};

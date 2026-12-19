@@ -1,0 +1,19 @@
+# Hadron-RS Backlog — Slice Ledger
+
+A row gets its `✅` when the slice is **merged, passes CI, and is verified live on real binaries/wire outputs** (house doctrine #5).
+
+## v0.2 — First Beam Accelerator Core & Multi-Surface Organism
+
+- [x] **S0 — Bootstrap & Phase 0 (`hadron-core` domain + 7-crate workspace)**: Repo charter, `docs/design.md` wire contracts, promoted `HADRON-01..04` specs, A2A Dispatch `#002`, `hadron.default.toml`, core models (`EnergyVector` multiplicative gates, `Particle`, `Bunch`, port traits), public GitHub CI (`2026-12-19`).
+- [ ] **S1 — Phase 1 (`hadron-sandbox` & VSM `S3*` AST Auditor)**: Ephemeral `matter` / `antimatter` / `collider` git worktrees with shared `CARGO_TARGET_DIR`, strict `owned_paths` guard, `cargo check`/`clippy` JSON Collimator, `syn` AST stub/assertion/hash/betrayal auditor, sanitized `env_clear()` + Linux `Landlock` runner.
+- [ ] **S2 — Phase 2 (`hadron-cerebro` Companion Adapter)**: Framing-safe stdio MCP JSON-RPC client, `McpStdioAdapter`, `HttpApiAdapter` (`:8765`), `InMemoryMockAdapter`, beam-isolated `private` agent scopes + `shared` contracts/procedures, `discover_or_install_cerebro()`.
+- [ ] **S3 — Phase 3 (`hadron-llm`, Dynamic `/models` & RF Prompts)**: Provider-agnostic client (`OpenAI-compat / Ollama / ApexRouter`, `Gemini`, `Anthropic`), live `list_models()` discovery, user-controlled role bindings, and deterministic RF Cavity prompt builders + strict patch parser for all 5 agent roles.
+- [ ] **S4 — Phase 4 (`hadron-core` VSM Loops, Morphogens & `OrganismCoordinator`)**: `petgraph` reaction-diffusion + `mass >= 0.85` mitosis, `S2` AST-hash limit-cycle damper + min-heap bunch scheduler, `S3` discrete PID controller, `S5` Algedonic cancellation tree, Adaptive Immune healer + Cerebro skill win/loss ledger, end-to-end scripted multi-ring simulation.
+- [ ] **S5 — Phase 5 (`hadron-cli`, `hadron-mcp`, `hadron-acp` Frontends)**: Full CLI (`setup`, `doctor`, `models`, `run`, `resume`, `status`, `particles`, `inspect`, `abort`, `recall`, `dream`), 6-tool MCP stdio server + `deploy/apexos-plugins.example.toml`, ACP `5.9` stdio server, live subprocess wire verification.
+- [ ] **S6 — Phase 6 ("First Beam" Live Commissioning)**: End-to-end live LLM + live `cerebro-mcp` multi-module benchmark verifying all 5 physical invariants (`Linac` contract freeze, blind `Antimatter` `proptest` generation, deterministic collision healing, zero `S3*` betrayals, Cerebro consolidation).
+
+## Post-v0.2 Parking
+
+- **`ApexSupervisorMemoryAdapter`**: Direct `ApexOS-RS` internal bus adapter avoiding a second `cerebro-mcp` reader process on memory-constrained Raspberry Pi 5 nodes.
+- **Polyglot Collimators & `S3*` Auditors**: Tree-sitter / TypeScript / Python / Go AST betrayal visitors extending Hadron beyond Rust workspaces.
+- **TUI Accelerator HUD (`hadron top`)**: Full-screen `ratatui` synchrotron ring visualizer streaming live `HadronEvent` telemetry.

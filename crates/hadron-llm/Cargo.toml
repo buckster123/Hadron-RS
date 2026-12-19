@@ -1,0 +1,19 @@
+[package]
+name = "hadron-llm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Multi-provider RF Cavity client, live /models discovery, and bounded prompt builders for Hadron-RS"
+
+[dependencies]
+hadron-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
