@@ -253,6 +253,7 @@ pub struct VsmConfig {
     pub stagnation_min_delta: f32,
     pub ast_hash_window: usize,
     pub max_healer_attempts: u32,
+    pub max_s4_amendments: u32,
     pub pid: PidConfig,
 }
 
@@ -267,6 +268,7 @@ impl Default for VsmConfig {
             stagnation_min_delta: 0.01,
             ast_hash_window: 8,
             max_healer_attempts: 3,
+            max_s4_amendments: 2,
             pid: PidConfig::default(),
         }
     }

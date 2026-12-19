@@ -8,8 +8,9 @@ pub mod rf_prompts;
 pub use hadron_core::LlmPort;
 pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient};
 pub use rf_prompts::{
-    BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, extract_json_payload,
-    parse_and_validate_rf_response, parse_coherence_verdict, sanitize_json_control_chars,
+    BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, build_system4_arbitrator_prompt,
+    extract_json_payload, parse_and_validate_rf_response, parse_coherence_verdict,
+    parse_system4_verdict, sanitize_json_control_chars,
 };
 
 #[cfg(test)]
@@ -169,9 +170,11 @@ Here is the bounded RF mutation:
             crate_rel_dir: PathBuf::from("crates/hadron-tui"),
             repo_skeleton_summary: None,
             focus_files,
+            s4_binding_ruling: Some("Return 0 on empty input".into()),
         };
 
         let built = build_rf_cavity_prompt(&ctx);
+        assert!(built.user.contains("VSM SYSTEM 4 BINDING RULING"));
         assert!(
             !built.user.contains("ACCIDENTAL_MATTER_SECRET_LEAK")
                 && !built
@@ -225,5 +228,62 @@ Here is the bounded RF mutation:
             parse_and_validate_rf_response(bad_anchor_del, Some(&unlocked), 100).unwrap_err(),
             HadronError::OwnershipViolation { .. }
         ));
+    }
+
+    #[test]
+    fn system4_arbitrator_prompt_and_parser_handle_all_three_verdicts() {
+        use hadron_core::{AmendmentPetition, System4Request, System4Verdict};
+        use std::path::Path;
+
+        let mut contracts = BTreeMap::new();
+        contracts.insert(
+            PathBuf::from("crates/vault/src/lib.rs"),
+            "pub trait Vault { fn fetch(&self) -> &str; }".into(),
+        );
+        let req = System4Request {
+            model_id: "frontier".into(),
+            task_goal: "Decode and return fresh owned String".into(),
+            contract_epoch: 1,
+            contract_files: contracts,
+            repo_skeleton_summary: None,
+            deterministic_diagnostic: "error[E0515]: cannot return reference to temporary".into(),
+            matter_petition: Some(AmendmentPetition {
+                symbol: "Vault::fetch".into(),
+                compiler_code: Some("E0515".into()),
+                rationale: "Returning &str from freshly decoded buffer violates E0515".into(),
+            }),
+            antimatter_petition: None,
+            recalled_memories: vec![],
+            target_package: Some("vault".into()),
+            crate_rel_dir: PathBuf::from("crates/vault"),
+        };
+
+        let built = build_system4_arbitrator_prompt(&req);
+        assert!(built.user.contains("E0515"));
+        assert!(built.user.contains("Vault::fetch"));
+
+        let amend_json = r#"{
+          "verdict": "amend_signatures",
+          "rationale": "Switch Vault::fetch return type to String",
+          "mutated_symbols": ["Vault"],
+          "updated_contract_files": [
+            { "path": "src/lib.rs", "content": "pub trait Vault { fn fetch(&self) -> String; }" }
+          ]
+        }"#;
+        let parsed = parse_system4_verdict(amend_json, Path::new("crates/vault"), 310).unwrap();
+        match parsed.verdict {
+            System4Verdict::AmendSignatures {
+                updated_contract_files,
+                mutated_symbols,
+                ..
+            } => {
+                assert_eq!(mutated_symbols, vec!["Vault"]);
+                assert_eq!(
+                    updated_contract_files[0].path,
+                    PathBuf::from("crates/vault/src/lib.rs")
+                );
+            }
+            other => panic!("expected AmendSignatures, got {other:?}"),
+        }
     }
 }

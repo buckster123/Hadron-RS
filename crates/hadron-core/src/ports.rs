@@ -4,6 +4,7 @@ use crate::model::{
     AstAuditReport, BunchPlan, CollimatorReport, DetectorReport, FileMutation, HadronEvent,
     HeadFileBaseline, MorphogenState, Polarity, RepoSkeleton, RingKind, StructuredDiagnostic,
 };
+use crate::vsm::{AmendmentPetition, System4ArbitrationResponse, System4Verdict};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -441,6 +442,8 @@ pub struct RfPromptContext {
     pub repo_skeleton_summary: Option<String>,
     #[serde(default)]
     pub focus_files: BTreeMap<PathBuf, String>,
+    #[serde(default)]
+    pub s4_binding_ruling: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -470,11 +473,45 @@ pub struct CoherenceVerdict {
     pub tokens_used: u32,
 }
 
+/// Strict `D3`-firewalled arbitration payload sent to `System4Arbitrator` (`D17`).
+/// Contains ONLY constitutional intent, neutral `contract_files` (+ optional `RepoSkeleton`),
+/// deterministic compiler/panic output, and sanitized `<= 500`-char code-stripped petitions —
+/// NEVER `Matter` implementation source or `Antimatter` full test files!
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct System4Request {
+    pub model_id: String,
+    pub task_goal: String,
+    pub contract_epoch: u32,
+    pub contract_files: BTreeMap<PathBuf, String>,
+    #[serde(default)]
+    pub repo_skeleton_summary: Option<String>,
+    pub deterministic_diagnostic: String,
+    pub matter_petition: Option<AmendmentPetition>,
+    pub antimatter_petition: Option<AmendmentPetition>,
+    pub recalled_memories: Vec<RecalledMemory>,
+    #[serde(default)]
+    pub target_package: Option<String>,
+    #[serde(default)]
+    pub crate_rel_dir: PathBuf,
+}
+
 #[async_trait]
 pub trait LlmPort: Send + Sync {
     async fn list_models(&self) -> Result<Vec<ModelDescriptor>>;
     async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse>;
     async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict>;
+
+    async fn arbitrate_system4(&self, _req: &System4Request) -> Result<System4ArbitrationResponse> {
+        Ok(System4ArbitrationResponse {
+            verdict: System4Verdict::RejectPetition {
+                target_beam: Polarity::Matter,
+                binding_ruling:
+                    "Frozen Neutral Contract stands; adapt implementation strictly to contract signatures."
+                        .to_string(),
+            },
+            tokens_used: 0,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------

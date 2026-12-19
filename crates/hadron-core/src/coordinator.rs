@@ -14,11 +14,13 @@ use crate::morphogen::{OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 use crate::ports::{
     BunchWorktrees, CerebroMemoryType, CoherenceRequest, EventSink, LlmPort, MemoryPort,
     MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
-    SandboxPackageScope, SandboxPort,
+    SandboxPackageScope, SandboxPort, System4Request,
 };
 use crate::vsm::{
-    AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, CycleCheckOutcome,
-    System3PidController, record_ast_hash_and_check_cycle, schedule_bunch_particles,
+    AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,
+    ContractAmendmentKind, CycleCheckOutcome, System3PidController, System4GateTracker,
+    System4Verdict, record_ast_hash_and_check_cycle, sanitize_amendment_petition,
+    schedule_bunch_particles, source_references_any_symbol,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -505,6 +507,7 @@ impl OrganismCoordinator {
                     .is_brownfield
                     .then(|| skeleton.rendered_summary.clone()),
                 focus_files: hydrated_focus_files.clone(),
+                s4_binding_ruling: None,
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -665,6 +668,8 @@ impl OrganismCoordinator {
             contract_particle_id: contract_particle.id,
             contract_paths: contract_files.keys().cloned().collect(),
             contract_frozen_orbits: 1,
+            contract_epoch: 1,
+            s4_amendments_used: 0,
             matter_particles: Vec::new(),
             antimatter_particles: Vec::new(),
             dependency_edges: Vec::new(),
@@ -834,6 +839,7 @@ impl OrganismCoordinator {
         let mut ps_cleared = false;
         let mut mitosis_flags: HashMap<Uuid, bool> = HashMap::new();
         let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
+        let mut s4_gates = System4GateTracker::new();
 
         for ps_wave in 1..=self.config.rings.ps.max_orbits {
             self.check_cancelled()?;
@@ -915,6 +921,7 @@ impl OrganismCoordinator {
                 let prompt_owned_files = hydrate_owned_files_for_prompt(lkg_ref, fallback_wt, p);
                 let effective_contracts =
                     build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
+                let s4_binding_ruling = p.pending_s4_ruling.take();
 
                 prepared_inputs.push(PsOrbitInput {
                     particle: p.clone(),
@@ -926,6 +933,7 @@ impl OrganismCoordinator {
                     prompt_owned_files,
                     effective_contracts,
                     downshift_requested,
+                    s4_binding_ruling,
                 });
             }
 
@@ -963,6 +971,7 @@ impl OrganismCoordinator {
             .await;
 
             let mut impulses: HashMap<Uuid, OrbitMorphogenImpulse> = HashMap::new();
+            let mut ps_gate_b_petitions: Vec<(Uuid, AmendmentPetition)> = Vec::new();
             for (pid_done, res) in wave_outcomes {
                 let outcome = res?;
                 let Some(p_idx) = beam_particles.iter().position(|p| p.id == pid_done) else {
@@ -974,7 +983,7 @@ impl OrganismCoordinator {
                     &mut bunch.last_green_snapshot
                 };
                 let is_matter = beam_particles[p_idx].polarity == Polarity::Matter;
-                let (imp, committed_lkg) = self
+                let (imp, committed_lkg, raw_petition) = self
                     .commit_ps_orbit_outcome(
                         &worktrees,
                         &frozen_contract_mem_id,
@@ -988,8 +997,19 @@ impl OrganismCoordinator {
                         &mut algedonic_alerts,
                     )
                     .await;
-                if is_matter && committed_lkg {
-                    bunch.lkg_generation += 1;
+                if is_matter {
+                    if committed_lkg {
+                        bunch.lkg_generation += 1;
+                    }
+                    if let Some(petition) = s4_gates.observe_ps_matter_orbit(
+                        beam_particles[p_idx].id,
+                        &beam_particles[p_idx].module_name,
+                        beam_particles[p_idx].energy.kinetic,
+                        &beam_particles[p_idx].active_diagnostics,
+                        raw_petition.as_deref(),
+                    ) {
+                        ps_gate_b_petitions.push((pid_done, petition));
+                    }
                 }
                 impulses.insert(pid_done, imp);
             }
@@ -1012,6 +1032,43 @@ impl OrganismCoordinator {
                 &impulses,
                 &self.config.morphogens,
             );
+
+            // VSM System 4 Gate B (`D17`): 3 consecutive `PS` `K == 0.0` orbits on the same
+            // contract-boundary `rustc` error code with a structured `AmendmentPetition`.
+            for (petitioner_id, matter_petition) in ps_gate_b_petitions {
+                if bunch.s4_amendments_used >= self.config.vsm.max_s4_amendments {
+                    break;
+                }
+                let det_diag = beam_particles
+                    .iter()
+                    .find(|p| p.id == petitioner_id)
+                    .map(|p| format_diagnostics_for_s4(&p.active_diagnostics))
+                    .unwrap_or_default();
+                let _ = self
+                    .execute_system4_arbitration(
+                        run_id,
+                        RingKind::Ps,
+                        &req.task,
+                        &skeleton,
+                        &pkg_scope,
+                        &entry_rel,
+                        &manifest_rel,
+                        &src_root_str,
+                        &worktrees,
+                        &mut bunch,
+                        &mut contract_particle,
+                        &mut contract_files,
+                        &mut last_green_antimatter,
+                        &mut beam_particles,
+                        &[petitioner_id],
+                        &det_diag,
+                        Some(matter_petition),
+                        None,
+                        &mut total_tokens,
+                        &mut algedonic_alerts,
+                    )
+                    .await?;
+            }
             mitosis_flags.clear();
             for m_id in morph_rep.mitosis_candidates {
                 mitosis_flags.insert(m_id, true);
@@ -1153,6 +1210,7 @@ impl OrganismCoordinator {
         let mut sps_cleared = false;
         let mut pending_heal_audit: Option<(String, Option<String>, String)> = None;
         let mut escalate_antimatter_roots: Vec<String> = Vec::new();
+        let mut last_matter_petition: Option<AmendmentPetition> = None;
 
         for _ in 0..self.config.rings.sps.max_orbits {
             self.check_cancelled()?;
@@ -1388,6 +1446,8 @@ impl OrganismCoordinator {
             };
 
             let mut any_matter_mutated = false;
+            let mut any_antimatter_mutated = false;
+            let mut current_antimatter_petition: Option<AmendmentPetition> = None;
             let mut no_op_matter_roots: Vec<String> = Vec::new();
 
             for p in beam_particles.iter_mut().filter(|p| {
@@ -1500,6 +1560,7 @@ impl OrganismCoordinator {
                     crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
                     repo_skeleton_summary: None,
                     focus_files: BTreeMap::new(),
+                    s4_binding_ruling: p.pending_s4_ruling.take(),
                 };
 
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -1581,6 +1642,19 @@ impl OrganismCoordinator {
                 });
 
                 let did_mutate = !rf.files.is_empty() || !rf.delete_files.is_empty();
+                if let Some(raw_pet) = rf
+                    .contract_amendment_requested
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let clean_pet = sanitize_amendment_petition(raw_pet, &p.module_name, None);
+                    if p.polarity == Polarity::Matter {
+                        last_matter_petition = Some(clean_pet);
+                    } else {
+                        current_antimatter_petition = Some(clean_pet);
+                    }
+                }
                 if did_mutate {
                     p.healer_attempts += 1;
                     if p.polarity == Polarity::Matter {
@@ -1591,6 +1665,13 @@ impl OrganismCoordinator {
                             &mut bunch.last_green_snapshot,
                         );
                         bunch.lkg_generation += 1;
+                    } else if p.polarity == Polarity::Antimatter {
+                        any_antimatter_mutated = true;
+                        sync_particle_files_into_lkg(
+                            &worktrees.antimatter_dir,
+                            &p.owned_paths,
+                            &mut last_green_antimatter,
+                        );
                     }
                     pending_heal_audit = Some((
                         fingerprint.clone(),
@@ -1598,6 +1679,13 @@ impl OrganismCoordinator {
                         rf.summary.clone(),
                     ));
                 } else if p.polarity == Polarity::Matter {
+                    if last_matter_petition.is_none() && !rf.summary.trim().is_empty() {
+                        last_matter_petition = Some(sanitize_amendment_petition(
+                            &rf.summary,
+                            &p.module_name,
+                            None,
+                        ));
+                    }
                     let root = p
                         .module_name
                         .split("::")
@@ -1608,6 +1696,13 @@ impl OrganismCoordinator {
                         no_op_matter_roots.push(root);
                     }
                 } else {
+                    if current_antimatter_petition.is_none() && !rf.summary.trim().is_empty() {
+                        current_antimatter_petition = Some(sanitize_amendment_petition(
+                            &rf.summary,
+                            &p.module_name,
+                            None,
+                        ));
+                    }
                     p.healer_attempts += 1;
                 }
                 p.status = ParticleStatus::Circulating {
@@ -1623,6 +1718,107 @@ impl OrganismCoordinator {
                 && !no_op_matter_roots.is_empty()
             {
                 escalate_antimatter_roots = no_op_matter_roots;
+            } else if target_polarity == Polarity::Antimatter && !escalated_anti_roots.is_empty() {
+                // VSM System 4 Gate A (`D17`): evaluated strictly after a full bilateral
+                // `Matter -> D3-blind Antimatter` cycle on `fingerprint`!
+                let gate_a_fired = s4_gates.observe_sps_bilateral_cycle(
+                    &fingerprint,
+                    any_antimatter_mutated,
+                    current_antimatter_petition.is_some(),
+                );
+                if gate_a_fired && bunch.s4_amendments_used < self.config.vsm.max_s4_amendments {
+                    let mut bilateral_implicated = implicated_ids.clone();
+                    for bp in &beam_particles {
+                        if bp.polarity == Polarity::Matter
+                            && !bp.is_fissioned()
+                            && escalated_anti_roots.iter().any(|r| {
+                                bp.module_name.split("::").next().unwrap_or(&bp.module_name) == r
+                            })
+                            && !bilateral_implicated.contains(&bp.id)
+                        {
+                            bilateral_implicated.push(bp.id);
+                        }
+                    }
+                    let det_diag = format_diagnostics_for_s4(&combined_diags);
+                    let outcome = self
+                        .execute_system4_arbitration(
+                            run_id,
+                            RingKind::Sps,
+                            &req.task,
+                            &skeleton,
+                            &pkg_scope,
+                            &entry_rel,
+                            &manifest_rel,
+                            &src_root_str,
+                            &worktrees,
+                            &mut bunch,
+                            &mut contract_particle,
+                            &mut contract_files,
+                            &mut last_green_antimatter,
+                            &mut beam_particles,
+                            &bilateral_implicated,
+                            &det_diag,
+                            last_matter_petition.take(),
+                            current_antimatter_petition.take(),
+                            &mut total_tokens,
+                            &mut algedonic_alerts,
+                        )
+                        .await?;
+                    match outcome {
+                        S4ExecutionOutcome::Rejected { target_beam } => {
+                            for bp in &mut beam_particles {
+                                if bp.polarity == target_beam
+                                    && (bilateral_implicated.is_empty()
+                                        || bilateral_implicated.contains(&bp.id))
+                                {
+                                    bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                                }
+                            }
+                            if target_beam == Polarity::Antimatter {
+                                escalate_antimatter_roots = escalated_anti_roots;
+                            }
+                        }
+                        S4ExecutionOutcome::ClarifiedDocOnly => {
+                            pending_heal_audit = None;
+                            s4_gates.clear_sps_history();
+                            for bp in &mut beam_particles {
+                                if bilateral_implicated.is_empty()
+                                    || bilateral_implicated.contains(&bp.id)
+                                {
+                                    bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                                }
+                            }
+                        }
+                        S4ExecutionOutcome::AmendedSignatures { affected_ids } => {
+                            pending_heal_audit = None;
+                            s4_gates.clear_sps_history();
+                            if !affected_ids.is_empty() {
+                                self.reconcile_affected_particles_in_ps(
+                                    run_id,
+                                    bunch_id,
+                                    &req.task,
+                                    &worktrees,
+                                    &pkg_scope,
+                                    &src_root_str,
+                                    &tests_root_str,
+                                    &frozen_contract_mem_id,
+                                    &contract_files,
+                                    &mut bunch,
+                                    &mut last_green_antimatter,
+                                    &mut beam_particles,
+                                    &affected_ids,
+                                    &mut pid,
+                                    &mut downshift_requested,
+                                    &mut total_orbits,
+                                    &mut total_tokens,
+                                    &mut algedonic_alerts,
+                                )
+                                .await?;
+                            }
+                        }
+                        S4ExecutionOutcome::InvalidRejectedBySandbox => {}
+                    }
+                }
             }
 
             if beam_particles
@@ -1941,6 +2137,7 @@ impl OrganismCoordinator {
             crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
             repo_skeleton_summary: None,
             focus_files: BTreeMap::new(),
+            s4_binding_ruling: inp.s4_binding_ruling,
         };
 
         let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -2070,7 +2267,7 @@ impl OrganismCoordinator {
         downshift_requested: &mut bool,
         total_tokens: &mut u64,
         algedonic_alerts: &mut Vec<String>,
-    ) -> (OrbitMorphogenImpulse, bool) {
+    ) -> (OrbitMorphogenImpulse, bool, Option<String>) {
         let (energy_before, is_quarantined, rf, col, candidate_owned_files) = match outcome {
             PsOrbitOutcome::RecoverableRfError { diagnostic } => {
                 particle.energy.kinetic = 0.0;
@@ -2100,6 +2297,7 @@ impl OrganismCoordinator {
                         ..Default::default()
                     },
                     false,
+                    None,
                 );
             }
             PsOrbitOutcome::Completed(done) => (
@@ -2354,6 +2552,7 @@ impl OrganismCoordinator {
                 delta_energy: delta_e,
             },
             committed_lkg,
+            rf.contract_amendment_requested,
         )
     }
 
@@ -2847,6 +3046,746 @@ impl OrganismCoordinator {
             top_failure,
         });
     }
+
+    /// Executes VSM `System 4` (`D17`) contract arbitration behind the strict `D3` anti-laundering
+    /// firewall (never passing `Matter` implementation source or `Antimatter` full test files).
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_system4_arbitration(
+        &self,
+        run_id: Uuid,
+        current_ring: RingKind,
+        task_goal: &str,
+        skeleton: &RepoSkeleton,
+        pkg_scope: &SandboxPackageScope,
+        entry_rel: &Path,
+        manifest_rel: &Path,
+        src_root_str: &str,
+        worktrees: &BunchWorktrees,
+        bunch: &mut Bunch,
+        contract_particle: &mut Particle,
+        contract_files: &mut BTreeMap<PathBuf, String>,
+        last_green_antimatter: &mut BTreeMap<PathBuf, Vec<u8>>,
+        beam_particles: &mut [Particle],
+        implicated_ids: &[Uuid],
+        deterministic_diagnostic: &str,
+        matter_petition: Option<AmendmentPetition>,
+        antimatter_petition: Option<AmendmentPetition>,
+        total_tokens: &mut u64,
+        algedonic_alerts: &mut Vec<String>,
+    ) -> Result<S4ExecutionOutcome> {
+        bunch.s4_amendments_used += 1;
+
+        let recalled = self
+            .memory
+            .recall(RecallQuery {
+                query: format!(
+                    "system4 contract {} {}",
+                    task_goal, deterministic_diagnostic
+                ),
+                scope: MemoryScope::Shared {
+                    role_agent_id: "hadron:s4".to_string(),
+                },
+                shared_only: true,
+                memory_types: Some(vec![
+                    CerebroMemoryType::Semantic,
+                    CerebroMemoryType::Affective,
+                ]),
+                tags_filter: Vec::new(),
+                limit: 3,
+            })
+            .await
+            .unwrap_or_default();
+
+        let model_id = self
+            .config
+            .llm
+            .resolve_model(ModelRole::System4Architect, false)
+            .to_string();
+        self.emit(HadronEvent::OctantEntered {
+            run_id,
+            particle_id: contract_particle.id,
+            module_name: "contract::s4".to_string(),
+            polarity: Polarity::Neutral,
+            ring: current_ring,
+            octant: Octant::RfCavity,
+            orbit: bunch.contract_epoch,
+            detail: format!(
+                "role=System4Architect model={model_id} epoch={} used={}/{}",
+                bunch.contract_epoch, bunch.s4_amendments_used, self.config.vsm.max_s4_amendments
+            ),
+        });
+
+        let s4_req = System4Request {
+            model_id,
+            task_goal: task_goal.to_string(),
+            contract_epoch: bunch.contract_epoch,
+            contract_files: contract_files.clone(),
+            repo_skeleton_summary: skeleton
+                .is_brownfield
+                .then(|| skeleton.rendered_summary.clone()),
+            deterministic_diagnostic: deterministic_diagnostic.to_string(),
+            matter_petition,
+            antimatter_petition,
+            recalled_memories: recalled,
+            target_package: pkg_scope.target_package.clone(),
+            crate_rel_dir: skeleton.crate_rel_dir.clone(),
+        };
+
+        let s4_resp = self.llm.arbitrate_system4(&s4_req).await?;
+        *total_tokens += u64::from(s4_resp.tokens_used);
+
+        match s4_resp.verdict {
+            System4Verdict::RejectPetition {
+                target_beam,
+                binding_ruling,
+            } => {
+                let _ = self
+                    .memory
+                    .remember(RememberRequest {
+                        content: format!(
+                            "System 4 Ruling (epoch {}, target={}): {}",
+                            bunch.contract_epoch,
+                            target_beam.as_str(),
+                            binding_ruling
+                        ),
+                        memory_type: CerebroMemoryType::Semantic,
+                        salience: Some(0.90),
+                        tags: vec![
+                            "hadron:contract".to_string(),
+                            "hadron:s4_ruling".to_string(),
+                            format!("bunch:{}", bunch.id),
+                        ],
+                        scope: MemoryScope::Shared {
+                            role_agent_id: "hadron:s4".to_string(),
+                        },
+                        link_to_ids: Vec::new(),
+                    })
+                    .await;
+                self.emit(HadronEvent::CerebroActivity {
+                    run_id,
+                    op: "s4_ruling".to_string(),
+                    scope_label: "shared (hadron:s4)".to_string(),
+                    count: 1,
+                    has_champion: false,
+                    detail: format!(
+                        "Rejected petition -> binding ruling for `{}`",
+                        target_beam.as_str()
+                    ),
+                });
+                self.emit(HadronEvent::ContractAmended {
+                    run_id,
+                    bunch_id: bunch.id,
+                    epoch: bunch.contract_epoch,
+                    kind: ContractAmendmentKind::Rejected.as_str().to_string(),
+                    mutated_symbols: Vec::new(),
+                    summary: binding_ruling.clone(),
+                });
+
+                for p in beam_particles.iter_mut() {
+                    if !p.is_fissioned()
+                        && p.polarity == target_beam
+                        && (implicated_ids.is_empty() || implicated_ids.contains(&p.id))
+                    {
+                        p.pending_s4_ruling = Some(binding_ruling.clone());
+                    }
+                }
+                Ok(S4ExecutionOutcome::Rejected { target_beam })
+            }
+            System4Verdict::ClarifySemantics {
+                updated_contract_files,
+                rationale,
+            } => {
+                let Some(validated_rs) = self
+                    .validate_and_verify_s4_contract_files(
+                        run_id,
+                        current_ring,
+                        skeleton,
+                        pkg_scope,
+                        entry_rel,
+                        manifest_rel,
+                        src_root_str,
+                        worktrees,
+                        bunch.id,
+                        bunch.contract_epoch + 1,
+                        contract_particle,
+                        contract_files,
+                        last_green_antimatter,
+                        updated_contract_files,
+                        algedonic_alerts,
+                    )
+                    .await?
+                else {
+                    return Ok(S4ExecutionOutcome::InvalidRejectedBySandbox);
+                };
+
+                bunch.contract_epoch += 1;
+                bunch.contract_frozen_orbits = 0;
+
+                for f in &validated_rs {
+                    contract_files.insert(f.path.clone(), f.content.clone());
+                    if !bunch.contract_paths.contains(&f.path) {
+                        bunch.contract_paths.push(f.path.clone());
+                    }
+                    last_green_antimatter.insert(f.path.clone(), f.content.as_bytes().to_vec());
+                    write_rel_file(&worktrees.antimatter_dir, &f.path, &f.content)?;
+                    if !is_matter_beam_owned(&f.path, beam_particles) {
+                        bunch
+                            .last_green_snapshot
+                            .insert(f.path.clone(), f.content.as_bytes().to_vec());
+                        write_rel_file(&worktrees.matter_dir, &f.path, &f.content)?;
+                        write_rel_file(&worktrees.collider_dir, &f.path, &f.content)?;
+                    }
+                }
+                bunch.lkg_generation += 1;
+
+                let _ = self
+                    .memory
+                    .remember(RememberRequest {
+                        content: format!(
+                            "System 4 Semantic Clarification (epoch {}): {}",
+                            bunch.contract_epoch, rationale
+                        ),
+                        memory_type: CerebroMemoryType::Semantic,
+                        salience: Some(0.90),
+                        tags: vec![
+                            "hadron:contract".to_string(),
+                            "hadron:s4_clarify".to_string(),
+                            format!("bunch:{}", bunch.id),
+                        ],
+                        scope: MemoryScope::Shared {
+                            role_agent_id: "hadron:s4".to_string(),
+                        },
+                        link_to_ids: Vec::new(),
+                    })
+                    .await;
+                self.emit(HadronEvent::ContractAmended {
+                    run_id,
+                    bunch_id: bunch.id,
+                    epoch: bunch.contract_epoch,
+                    kind: ContractAmendmentKind::DocOnly.as_str().to_string(),
+                    mutated_symbols: Vec::new(),
+                    summary: rationale.clone(),
+                });
+
+                let ruling = format!(
+                    "Contract clarified at epoch {} (doc/semantic clarification only): {}",
+                    bunch.contract_epoch, rationale
+                );
+                for p in beam_particles.iter_mut() {
+                    if !p.is_fissioned()
+                        && (implicated_ids.is_empty() || implicated_ids.contains(&p.id))
+                    {
+                        p.pending_s4_ruling = Some(ruling.clone());
+                    }
+                }
+                Ok(S4ExecutionOutcome::ClarifiedDocOnly)
+            }
+            System4Verdict::AmendSignatures {
+                updated_contract_files,
+                mutated_symbols,
+                rationale,
+            } => {
+                let Some(validated_rs) = self
+                    .validate_and_verify_s4_contract_files(
+                        run_id,
+                        current_ring,
+                        skeleton,
+                        pkg_scope,
+                        entry_rel,
+                        manifest_rel,
+                        src_root_str,
+                        worktrees,
+                        bunch.id,
+                        bunch.contract_epoch + 1,
+                        contract_particle,
+                        contract_files,
+                        last_green_antimatter,
+                        updated_contract_files,
+                        algedonic_alerts,
+                    )
+                    .await?
+                else {
+                    return Ok(S4ExecutionOutcome::InvalidRejectedBySandbox);
+                };
+
+                bunch.contract_epoch += 1;
+                bunch.contract_frozen_orbits = 0;
+
+                // Identify ONLY particles whose owned files reference `mutated_symbols` (or whose
+                // owned contract stub was amended), keeping unaffected green modules phase-locked!
+                let updated_paths: Vec<PathBuf> =
+                    validated_rs.iter().map(|f| f.path.clone()).collect();
+                let mut affected_ids: Vec<Uuid> = Vec::new();
+                for p in beam_particles.iter().filter(|p| !p.is_fissioned()) {
+                    let (lkg_ref, wt_ref) = if p.polarity == Polarity::Antimatter {
+                        (&*last_green_antimatter, worktrees.antimatter_dir.as_path())
+                    } else {
+                        (&bunch.last_green_snapshot, worktrees.matter_dir.as_path())
+                    };
+                    let files = hydrate_owned_files_for_prompt(lkg_ref, wt_ref, p);
+                    let touches_symbol = files
+                        .values()
+                        .any(|src| source_references_any_symbol(src, &mutated_symbols))
+                        || mutated_symbols.iter().any(|sym| {
+                            let short = sym.rsplit("::").next().unwrap_or(sym.as_str()).trim();
+                            short == p.module_name
+                                || short == p.module_name.split("::").next().unwrap_or("")
+                        })
+                        || updated_paths
+                            .iter()
+                            .any(|up| validate_particle_mutation_path(up, &p.owned_paths).is_ok());
+                    if touches_symbol {
+                        affected_ids.push(p.id);
+                    }
+                }
+                if affected_ids.is_empty() {
+                    affected_ids.extend(implicated_ids.iter().copied());
+                }
+
+                // Preserve existing `Matter` PS implementations in `pending_draft` BEFORE writing
+                // any epoch-N `todo!()` contract stubs into `bunch.last_green_snapshot` / `matter_dir`!
+                let ruling = format!(
+                    "Contract amended to epoch {} (`amend_signatures`, mutated_symbols={:?}): {}. Adapt your implementation/tests strictly to the updated Neutral Contract.",
+                    bunch.contract_epoch, mutated_symbols, rationale
+                );
+                for p in beam_particles.iter_mut() {
+                    if !p.is_fissioned() && affected_ids.contains(&p.id) {
+                        if p.polarity == Polarity::Matter && p.pending_draft.is_empty() {
+                            let existing = hydrate_owned_files_for_prompt(
+                                &bunch.last_green_snapshot,
+                                &worktrees.matter_dir,
+                                p,
+                            );
+                            p.pending_draft = existing;
+                        }
+                        p.morphogens.churn = 1.0;
+                        p.energy.kinetic = 0.0;
+                        p.healer_attempts = 0;
+                        p.pending_s4_ruling = Some(ruling.clone());
+                        p.status = ParticleStatus::Circulating {
+                            ring: RingKind::Ps,
+                            octant: Octant::RfCavity,
+                        };
+                    }
+                }
+
+                // Invalidate dependent Stage-2 `SubContract` signature freezes (`D14` + `D17`)
+                // while retaining `anchor_path` registration for collider sync!
+                for sc in &mut bunch.sub_contracts {
+                    let hits_sc = source_references_any_symbol(&sc.anchor_source, &mutated_symbols)
+                        || sc
+                            .child_signatures
+                            .values()
+                            .any(|sig| source_references_any_symbol(sig, &mutated_symbols));
+                    if hits_sc {
+                        sc.child_signatures.clear();
+                    }
+                }
+
+                for f in &validated_rs {
+                    contract_files.insert(f.path.clone(), f.content.clone());
+                    if !bunch.contract_paths.contains(&f.path) {
+                        bunch.contract_paths.push(f.path.clone());
+                    }
+                    last_green_antimatter.insert(f.path.clone(), f.content.as_bytes().to_vec());
+                    write_rel_file(&worktrees.antimatter_dir, &f.path, &f.content)?;
+                    let owned_by_unaffected_matter = beam_particles.iter().any(|p| {
+                        !p.is_fissioned()
+                            && p.polarity == Polarity::Matter
+                            && !affected_ids.contains(&p.id)
+                            && validate_particle_mutation_path(&f.path, &p.owned_paths).is_ok()
+                    });
+                    if !owned_by_unaffected_matter {
+                        bunch
+                            .last_green_snapshot
+                            .insert(f.path.clone(), f.content.as_bytes().to_vec());
+                        write_rel_file(&worktrees.matter_dir, &f.path, &f.content)?;
+                        write_rel_file(&worktrees.collider_dir, &f.path, &f.content)?;
+                    }
+                }
+                bunch.lkg_generation += 1;
+
+                let _ = self
+                    .memory
+                    .remember(RememberRequest {
+                        content: format!(
+                            "System 4 Contract Amendment (epoch {}, symbols={:?}): {}",
+                            bunch.contract_epoch, mutated_symbols, rationale
+                        ),
+                        memory_type: CerebroMemoryType::Semantic,
+                        salience: Some(0.95),
+                        tags: vec![
+                            "hadron:contract".to_string(),
+                            "hadron:s4_amend".to_string(),
+                            format!("bunch:{}", bunch.id),
+                        ],
+                        scope: MemoryScope::Shared {
+                            role_agent_id: "hadron:s4".to_string(),
+                        },
+                        link_to_ids: Vec::new(),
+                    })
+                    .await;
+                self.emit(HadronEvent::CerebroActivity {
+                    run_id,
+                    op: "s4_amend".to_string(),
+                    scope_label: "shared (hadron:s4)".to_string(),
+                    count: validated_rs.len(),
+                    has_champion: false,
+                    detail: format!(
+                        "Amended Neutral contract -> epoch {} (affected_particles={})",
+                        bunch.contract_epoch,
+                        affected_ids.len()
+                    ),
+                });
+                self.emit(HadronEvent::ContractAmended {
+                    run_id,
+                    bunch_id: bunch.id,
+                    epoch: bunch.contract_epoch,
+                    kind: ContractAmendmentKind::AmendSignatures.as_str().to_string(),
+                    mutated_symbols,
+                    summary: rationale,
+                });
+
+                Ok(S4ExecutionOutcome::AmendedSignatures { affected_ids })
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn validate_and_verify_s4_contract_files(
+        &self,
+        run_id: Uuid,
+        current_ring: RingKind,
+        skeleton: &RepoSkeleton,
+        pkg_scope: &SandboxPackageScope,
+        entry_rel: &Path,
+        manifest_rel: &Path,
+        src_root_str: &str,
+        worktrees: &BunchWorktrees,
+        bunch_id: Uuid,
+        candidate_epoch: u32,
+        contract_particle: &Particle,
+        current_contracts: &BTreeMap<PathBuf, String>,
+        last_green_antimatter: &BTreeMap<PathBuf, Vec<u8>>,
+        updated_contract_files: Vec<FileMutation>,
+        algedonic_alerts: &mut Vec<String>,
+    ) -> Result<Option<Vec<FileMutation>>> {
+        let (_, rs_only) = match normalize_and_validate_linac_delta(
+            skeleton,
+            entry_rel,
+            manifest_rel,
+            None,
+            updated_contract_files,
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let msg = format!("System 4 amendment rejected by zone ownership firewall: {e}");
+                algedonic_alerts.push(msg.clone());
+                self.emit(HadronEvent::AlgedonicAlert {
+                    run_id,
+                    severity: "pain".to_string(),
+                    message: msg,
+                });
+                return Ok(None);
+            }
+        };
+        if rs_only.is_empty() {
+            return Ok(None);
+        }
+
+        let wt_parent = worktrees
+            .antimatter_dir
+            .parent()
+            .unwrap_or(&worktrees.antimatter_dir);
+        let verify_dir = wt_parent.join(format!("s4-verify-{bunch_id}-ep{candidate_epoch}"));
+        let mut src_stub_lkg: BTreeMap<PathBuf, Vec<u8>> = last_green_antimatter
+            .iter()
+            .filter(|(p, _)| p.starts_with(src_root_str))
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect();
+        for (p, content) in current_contracts {
+            if p.starts_with(src_root_str) && !src_stub_lkg.contains_key(p) {
+                src_stub_lkg.insert(p.clone(), content.as_bytes().to_vec());
+            }
+        }
+
+        self.sandbox
+            .prepare_lkg_overlay(
+                &worktrees.antimatter_dir,
+                &verify_dir,
+                &[src_root_str],
+                &src_stub_lkg,
+            )
+            .await?;
+        for f in &rs_only {
+            write_rel_file(&verify_dir, &f.path, &f.content)?;
+        }
+
+        let mut audited_paths: Vec<PathBuf> = contract_particle.owned_paths.clone();
+        for f in &rs_only {
+            if !audited_paths.contains(&f.path) {
+                audited_paths.push(f.path.clone());
+            }
+        }
+
+        let col_res = self
+            .sandbox
+            .run_collimator_scoped(
+                &verify_dir,
+                &worktrees.shared_target_dir,
+                &audited_paths,
+                Polarity::Neutral,
+                0,
+                pkg_scope,
+            )
+            .await;
+        let _ = std::fs::remove_dir_all(&verify_dir);
+        let col = col_res?;
+
+        self.emit_collimator_event(
+            run_id,
+            contract_particle.id,
+            "contract::s4",
+            Polarity::Neutral,
+            current_ring,
+            &col,
+        );
+
+        if !col.compiled || !col.ast_audit.betrayals.is_empty() {
+            let msg = format!(
+                "System 4 amendment rejected by Collimator/S3* (compiled={}, errors={}, betrayals={:?})",
+                col.compiled, col.error_count, col.ast_audit.betrayals
+            );
+            algedonic_alerts.push(msg.clone());
+            self.emit(HadronEvent::AlgedonicAlert {
+                run_id,
+                severity: "pain".to_string(),
+                message: msg,
+            });
+            return Ok(None);
+        }
+
+        Ok(Some(rs_only))
+    }
+
+    /// Selective `PS` reconciliation pass executed when `System4Verdict::AmendSignatures` fires
+    /// inside `SPS`: runs ONLY particles in `affected_ids` while keeping unaffected green sibling
+    /// modules phase-locked (`0` extra RF calls)!
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_affected_particles_in_ps(
+        &self,
+        run_id: Uuid,
+        bunch_id: Uuid,
+        task_goal: &str,
+        worktrees: &BunchWorktrees,
+        pkg_scope: &SandboxPackageScope,
+        src_root_str: &str,
+        tests_root_str: &str,
+        frozen_contract_mem_id: &str,
+        contract_files: &BTreeMap<PathBuf, String>,
+        bunch: &mut Bunch,
+        last_green_antimatter: &mut BTreeMap<PathBuf, Vec<u8>>,
+        beam_particles: &mut [Particle],
+        affected_ids: &[Uuid],
+        pid: &mut System3PidController,
+        downshift_requested: &mut bool,
+        total_orbits: &mut u32,
+        total_tokens: &mut u64,
+        algedonic_alerts: &mut Vec<String>,
+    ) -> Result<()> {
+        self.emit(HadronEvent::RingTransition {
+            run_id,
+            bunch_id,
+            from: RingKind::Sps,
+            to: RingKind::Ps,
+        });
+        bunch.current_ring = RingKind::Ps;
+
+        let max_reconcile_waves = self.config.rings.ps.max_orbits.clamp(2, 4);
+        let min_focus = self.config.rings.ps.min_focus;
+        let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
+
+        for _ in 1..=max_reconcile_waves {
+            self.check_cancelled()?;
+            let ready_to_run: Vec<Uuid> = beam_particles
+                .iter()
+                .filter(|p| {
+                    !p.is_fissioned()
+                        && affected_ids.contains(&p.id)
+                        && !matches!(p.status, ParticleStatus::Apoptosed { .. })
+                        && !is_particle_ps_ready(p, min_focus, mitosis_threshold)
+                })
+                .map(|p| p.id)
+                .collect();
+            if ready_to_run.is_empty() {
+                break;
+            }
+
+            let bunch_active_count = ready_to_run.len().max(1);
+            pid.begin_wave();
+            let (_, permit_limit, wave_diff_cap) = pid.current_state();
+            let mut prepared_inputs = Vec::with_capacity(ready_to_run.len());
+
+            for pid_to_run in &ready_to_run {
+                let Some(p_idx) = beam_particles.iter().position(|p| p.id == *pid_to_run) else {
+                    continue;
+                };
+                let p = &mut beam_particles[p_idx];
+                let energy_before = p.energy;
+                p.orbit_count += 1;
+                *total_orbits += 1;
+
+                let is_quarantined = matches!(p.status, ParticleStatus::Quarantined { .. });
+                let (lkg_ref, fallback_wt) = if p.polarity == Polarity::Antimatter {
+                    (&*last_green_antimatter, worktrees.antimatter_dir.as_path())
+                } else {
+                    (&bunch.last_green_snapshot, worktrees.matter_dir.as_path())
+                };
+                let prompt_owned_files = hydrate_owned_files_for_prompt(lkg_ref, fallback_wt, p);
+                let effective_contracts =
+                    build_effective_contract_files(p, contract_files, &bunch.sub_contracts);
+                let s4_binding_ruling = p.pending_s4_ruling.take();
+
+                prepared_inputs.push(PsOrbitInput {
+                    particle: p.clone(),
+                    energy_before,
+                    is_quarantined,
+                    effective_diff_cap: wave_diff_cap,
+                    effective_mitosis: false,
+                    cytokinesis_stem: p
+                        .cytokinesis_unlocked
+                        .then(|| p.primary_cytokinesis_stem())
+                        .flatten(),
+                    prompt_owned_files,
+                    effective_contracts,
+                    downshift_requested: *downshift_requested,
+                    s4_binding_ruling,
+                });
+            }
+
+            let sem = Arc::new(tokio::sync::Semaphore::new(permit_limit.max(1)));
+            let lkg_matter_snap = &bunch.last_green_snapshot;
+            let lkg_anti_snap = &*last_green_antimatter;
+            let wave_outcomes = futures::future::join_all(prepared_inputs.into_iter().map(|inp| {
+                let sem = sem.clone();
+                async move {
+                    let _permit = sem.acquire_owned().await.expect("semaphore open");
+                    let pid_key = inp.particle.id;
+                    let res = self
+                        .execute_ps_orbit_isolated(
+                            task_goal,
+                            worktrees,
+                            lkg_matter_snap,
+                            lkg_anti_snap,
+                            pkg_scope,
+                            src_root_str,
+                            tests_root_str,
+                            inp,
+                        )
+                        .await;
+                    (pid_key, res)
+                }
+            }))
+            .await;
+
+            for (pid_done, res) in wave_outcomes {
+                let outcome = res?;
+                let Some(p_idx) = beam_particles.iter().position(|p| p.id == pid_done) else {
+                    continue;
+                };
+                let target_lkg = if beam_particles[p_idx].polarity == Polarity::Antimatter {
+                    &mut *last_green_antimatter
+                } else {
+                    &mut bunch.last_green_snapshot
+                };
+                let is_matter = beam_particles[p_idx].polarity == Polarity::Matter;
+                let (_, committed_lkg, _) = self
+                    .commit_ps_orbit_outcome(
+                        worktrees,
+                        frozen_contract_mem_id,
+                        &mut beam_particles[p_idx],
+                        target_lkg,
+                        outcome,
+                        pid,
+                        bunch_active_count,
+                        downshift_requested,
+                        total_tokens,
+                        algedonic_alerts,
+                    )
+                    .await;
+                if is_matter && committed_lkg {
+                    bunch.lkg_generation += 1;
+                }
+            }
+        }
+
+        self.emit(HadronEvent::RingTransition {
+            run_id,
+            bunch_id,
+            from: RingKind::Ps,
+            to: RingKind::Sps,
+        });
+        bunch.current_ring = RingKind::Sps;
+        for p in beam_particles.iter_mut() {
+            if !p.is_fissioned() && !matches!(p.status, ParticleStatus::Apoptosed { .. }) {
+                p.status = ParticleStatus::Circulating {
+                    ring: RingKind::Sps,
+                    octant: Octant::Detector,
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+enum S4ExecutionOutcome {
+    Rejected { target_beam: Polarity },
+    ClarifiedDocOnly,
+    AmendedSignatures { affected_ids: Vec<Uuid> },
+    InvalidRejectedBySandbox,
+}
+
+fn format_diagnostics_for_s4(diags: &[StructuredDiagnostic]) -> String {
+    diags
+        .iter()
+        .take(4)
+        .map(|d| {
+            let code = d.code.as_deref().unwrap_or("DIAG");
+            if d.rendered_span.trim().is_empty() {
+                format!("[{code}] {}:{} {}", d.file.display(), d.line, d.message)
+            } else {
+                format!(
+                    "[{code}] {}:{} {}\n{}",
+                    d.file.display(),
+                    d.line,
+                    d.message,
+                    d.rendered_span
+                        .lines()
+                        .take(8)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn is_matter_beam_owned(candidate: &Path, beam_particles: &[Particle]) -> bool {
+    beam_particles.iter().any(|p| {
+        p.polarity == Polarity::Matter
+            && !p.is_fissioned()
+            && validate_particle_mutation_path(candidate, &p.owned_paths).is_ok()
+    })
+}
+
+fn write_rel_file(root: &Path, rel: &Path, content: &str) -> Result<()> {
+    let dst = root.join(rel);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(dst, content)?;
+    Ok(())
 }
 
 struct PsOrbitInput {
@@ -2859,6 +3798,7 @@ struct PsOrbitInput {
     prompt_owned_files: BTreeMap<PathBuf, String>,
     effective_contracts: BTreeMap<PathBuf, String>,
     downshift_requested: bool,
+    s4_binding_ruling: Option<String>,
 }
 
 struct PsOrbitCompleted {

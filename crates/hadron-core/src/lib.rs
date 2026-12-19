@@ -40,10 +40,13 @@ pub use ports::{
     BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
     DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort, MemoryScope, ModelDescriptor,
     RecallQuery, RecalledMemory, RememberRequest, RfImpulseResponse, RfPromptContext,
-    SandboxPackageScope, SandboxPort, StoreSkillRequest,
+    SandboxPackageScope, SandboxPort, StoreSkillRequest, System4Request,
 };
 pub use vsm::{
-    AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, BunchSchedule,
-    CycleCheckOutcome, HomeostaticDirective, S3Homeostat, System3PidController,
-    record_ast_hash_and_check_cycle, schedule_bunch_particles,
+    AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,
+    BunchSchedule, ContractAmendmentKind, CycleCheckOutcome, HomeostaticDirective,
+    MAX_PETITION_CHARS, S3Homeostat, System3PidController, System4ArbitrationResponse,
+    System4GateTracker, System4Verdict, is_contract_boundary_error,
+    record_ast_hash_and_check_cycle, sanitize_amendment_petition, schedule_bunch_particles,
+    source_references_any_symbol,
 };

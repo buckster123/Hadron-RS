@@ -1,7 +1,8 @@
 use hadron_core::{
     BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, HadronError, ModelRole, Polarity,
-    Result, RfImpulseResponse, RfPromptContext, sanitize_clean_relative_path,
-    validate_particle_deletion_path, validate_particle_mutation_path,
+    Result, RfImpulseResponse, RfPromptContext, System4ArbitrationResponse, System4Request,
+    System4Verdict, sanitize_clean_relative_path, validate_particle_deletion_path,
+    validate_particle_mutation_path,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Ring: {}). Implement production Rust code \
              strictly inside your `owned_files` to satisfy the read-only `contract_files` with zero `todo!()` stubs, \
              zero `#[allow(...)]` suppressions, and zero `unsafe`. Keep total diff within ~{} lines. \
+             Only if a frozen contract signature is genuinely lifetime-impossible or contradictory against the Task Goal, \
+             set `contract_amendment_requested` to a concise 1-sentence specification petition (`Symbol: rationale`, no code blocks). \
              Respond ONLY with a single JSON object.",
             ctx.ring.as_str(),
             ctx.diff_line_cap
@@ -120,7 +123,14 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         ctx.polarity.as_str()
     ));
 
-    // Deterministic Morphogen banners
+    // Deterministic VSM System 4 binding ruling & Morphogen banners
+    if let Some(ruling) = &ctx.s4_binding_ruling
+        && !ruling.trim().is_empty()
+    {
+        user.push_str(&format!(
+            "\n> [VSM SYSTEM 4 BINDING RULING — OBEY STRICTLY]: {ruling}\n"
+        ));
+    }
     if ctx.morphogens.churn >= 0.45 {
         user.push_str(
             "\n> [MORPHOGEN ALERT — CHURN HIGH]: UPSTREAM API UNSTABLE: Keep adapter layer thin; avoid deep coupling.\n",
@@ -494,6 +504,167 @@ pub fn parse_coherence_verdict(raw: &str, tokens_used: u32) -> Result<CoherenceV
     Ok(CoherenceVerdict {
         coherence_score: parsed.coherence_score.clamp(0.0, 1.0),
         rationale: parsed.rationale,
+        tokens_used,
+    })
+}
+
+/// Builds the strict `D3`-firewalled VSM `System 4` arbitration prompt (`D17`).
+/// Never includes `Matter` implementation files or `Antimatter` full test files so private bugs
+/// cannot be laundered into neutral contract law.
+pub fn build_system4_arbitrator_prompt(req: &System4Request) -> BuiltPrompt {
+    let system = "You are Hadron-RS VSM System4Arbitrator (D17 — D3-Firewalled Contract Arbitration Court). \
+        You arbitrate verified architectural stalemates between Beam TI-2 (Matter) and Beam TI-8 (Antimatter) \
+        using ONLY the Constitutional User Task Goal, the frozen Neutral Contract files, deterministic compiler/test \
+        diagnostics, and sanitized specification petitions (you never view beam implementation or full test source). \
+        Choose the most conservative sound ruling:\n\
+        1. `reject_petition`: If the frozen contract is sound and unambiguous, reject the petition and issue a concise \
+           `binding_ruling` instructing `target_beam` (`\"matter\"` or `\"antimatter\"`) how to comply.\n\
+        2. `clarify_semantics`: If signatures are sound but edge-case semantics were under-specified, update doc comments \
+           or constants ONLY in `updated_contract_files` without changing public signatures.\n\
+        3. `amend_signatures`: Only when a contract signature is borrow/lifetime-impossible or directly contradicts the \
+           User Task Goal, emit compiling updated Neutral Contract file(s) in `updated_contract_files` (including both \
+           `lib.rs` and any `Current Neutral Contract Files` module `todo!()` skeleton whose `impl` signature must match \
+           so `cargo check` passes) and list every changed trait/struct/fn identifier in `mutated_symbols` (preserving \
+           all unrelated brownfield exports).\n\
+        Respond ONLY with a single valid JSON object."
+        .to_string();
+
+    let mut user = format!(
+        "## Constitutional User Task Goal (VSM S5)\n{}\n\n## Current Contract Epoch: `{}`\n",
+        req.task_goal, req.contract_epoch
+    );
+
+    if let Some(skel) = &req.repo_skeleton_summary
+        && !skel.trim().is_empty()
+    {
+        user.push_str("\n## Brownfield HEAD RepoSkeleton\n");
+        user.push_str(skel);
+        user.push('\n');
+    }
+
+    user.push_str("\n## Current Neutral Contract Files\n");
+    for (p, content) in &req.contract_files {
+        user.push_str(&format!(
+            "### `{}`\n```rust\n{}\n```\n",
+            p.display(),
+            content
+        ));
+    }
+
+    user.push_str(&format!(
+        "\n## Deterministic Compiler / Detector Diagnostic\n```\n{}\n```\n",
+        req.deterministic_diagnostic.trim()
+    ));
+
+    if let Some(mp) = &req.matter_petition {
+        user.push_str(&format!(
+            "\n## Sanitized Matter Petition (`symbol={}`, `code={}`)\n{}\n",
+            mp.symbol,
+            mp.compiler_code.as_deref().unwrap_or("none"),
+            mp.rationale
+        ));
+    }
+    if let Some(ap) = &req.antimatter_petition {
+        user.push_str(&format!(
+            "\n## Sanitized Antimatter Petition (`symbol={}`)\n{}\n",
+            ap.symbol, ap.rationale
+        ));
+    }
+
+    if !req.recalled_memories.is_empty() {
+        user.push_str("\n## Recalled Shared CerebroCortex Precedents\n");
+        for mem in req.recalled_memories.iter().take(3) {
+            user.push_str(&format!(
+                "- ({}) {}\n",
+                mem.memory_type.as_str(),
+                mem.content
+            ));
+        }
+    }
+
+    user.push_str(
+        r#"
+## Required JSON Output Schema (Choose ONE `verdict` variant)
+```json
+{
+  "verdict": "reject_petition",
+  "target_beam": "matter",
+  "binding_ruling": "Concise authoritative ruling explaining how target_beam must satisfy the contract"
+}
+```
+OR
+```json
+{
+  "verdict": "clarify_semantics",
+  "rationale": "Clarified zero-boundary doc invariant without altering signatures",
+  "updated_contract_files": [
+    { "path": "src/lib.rs", "content": "// Full updated Neutral contract file..." }
+  ]
+}
+```
+OR
+```json
+{
+  "verdict": "amend_signatures",
+  "rationale": "Changed borrowed return reference to owned Vec<u8> to resolve E0515 lifetime deadlock",
+  "mutated_symbols": ["VaultReader"],
+  "updated_contract_files": [
+    { "path": "src/lib.rs", "content": "// Full updated compiling Neutral contract file..." }
+  ]
+}
+```
+"#,
+    );
+
+    BuiltPrompt { system, user }
+}
+
+pub fn parse_system4_verdict(
+    raw: &str,
+    crate_rel_dir: &Path,
+    tokens_used: u32,
+) -> Result<System4ArbitrationResponse> {
+    let json_slice = extract_json_payload(raw);
+    let mut verdict: System4Verdict = match serde_json::from_str(json_slice) {
+        Ok(v) => v,
+        Err(_) => {
+            let cleaned = sanitize_json_control_chars(json_slice);
+            serde_json::from_str(&cleaned)
+                .map_err(|e| HadronError::Llm(format!("malformed System4Verdict JSON: {e}")))?
+        }
+    };
+
+    let normalize_contract_mutations = |files: &mut Vec<FileMutation>| -> Result<()> {
+        for f in files.iter_mut() {
+            let prefixed = if !crate_rel_dir.as_os_str().is_empty()
+                && !f.path.starts_with(crate_rel_dir)
+                && f.path.starts_with("src")
+            {
+                crate_rel_dir.join(&f.path)
+            } else {
+                f.path.clone()
+            };
+            f.path = sanitize_clean_relative_path(&prefixed)?;
+        }
+        Ok(())
+    };
+
+    match &mut verdict {
+        System4Verdict::RejectPetition { .. } => {}
+        System4Verdict::ClarifySemantics {
+            updated_contract_files,
+            ..
+        }
+        | System4Verdict::AmendSignatures {
+            updated_contract_files,
+            ..
+        } => {
+            normalize_contract_mutations(updated_contract_files)?;
+        }
+    }
+
+    Ok(System4ArbitrationResponse {
+        verdict,
         tokens_used,
     })
 }

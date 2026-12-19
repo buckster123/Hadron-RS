@@ -250,6 +250,9 @@ pub struct Particle {
     pub last_pub_api_hash: u64,
     /// Structured compiler/test diagnostics from the most recent orbit ONLY.
     pub active_diagnostics: Vec<StructuredDiagnostic>,
+    /// Optional VSM `System 4` binding ruling injected on the particle's next RF orbit (`D17`).
+    #[serde(default)]
+    pub pending_s4_ruling: Option<String>,
     pub history: Vec<OrbitSnapshot>,
     pub status: ParticleStatus,
     pub created_at: DateTime<Utc>,
@@ -293,6 +296,7 @@ impl Particle {
             recent_ast_hashes: VecDeque::with_capacity(8),
             last_pub_api_hash: 0,
             active_diagnostics: Vec::new(),
+            pending_s4_ruling: None,
             history: Vec::new(),
             status: ParticleStatus::Circulating {
                 ring: initial_ring,
@@ -502,6 +506,10 @@ pub struct Bunch {
     pub contract_particle_id: Uuid,
     pub contract_paths: Vec<PathBuf>,
     pub contract_frozen_orbits: u32,
+    #[serde(default = "default_contract_epoch")]
+    pub contract_epoch: u32,
+    #[serde(default)]
+    pub s4_amendments_used: u32,
     pub matter_particles: Vec<Uuid>,
     pub antimatter_particles: Vec<Uuid>,
     /// Adjacency edges (`upstream_particle_id -> downstream_particle_id`) for morphogen diffusion.
@@ -517,6 +525,10 @@ pub struct Bunch {
     #[serde(default)]
     pub lkg_generation: u32,
     pub worktree_root: PathBuf,
+}
+
+fn default_contract_epoch() -> u32 {
+    1
 }
 
 /// Single file replacement proposed by an RF Cavity impulse.
@@ -829,6 +841,15 @@ pub enum HadronEvent {
         severity: String,
         message: String,
     },
+    ContractAmended {
+        run_id: Uuid,
+        bunch_id: Uuid,
+        epoch: u32,
+        kind: String,
+        #[serde(default)]
+        mutated_symbols: Vec<String>,
+        summary: String,
+    },
     RunCompleted {
         run_id: Uuid,
         extracted: bool,
@@ -859,6 +880,7 @@ impl HadronEvent {
             | Self::ParticleQuarantined { run_id, .. }
             | Self::ParticleApoptosed { run_id, .. }
             | Self::AlgedonicAlert { run_id, .. }
+            | Self::ContractAmended { run_id, .. }
             | Self::RunCompleted { run_id, .. } => *run_id,
         }
     }

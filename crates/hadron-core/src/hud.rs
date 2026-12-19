@@ -838,6 +838,28 @@ impl HudState {
                     ),
                 );
             }
+            HadronEvent::ContractAmended {
+                epoch,
+                kind,
+                mutated_symbols,
+                summary,
+                ..
+            } => {
+                let syms = if mutated_symbols.is_empty() {
+                    String::new()
+                } else {
+                    format!(" symbols=[{}]", mutated_symbols.join(", "))
+                };
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    true,
+                    format!(
+                        "[S4 · epoch {epoch} · {kind}]{syms} {}",
+                        truncate_one_line(summary, 76)
+                    ),
+                );
+            }
             HadronEvent::RunCompleted {
                 extracted,
                 branch_or_patch,

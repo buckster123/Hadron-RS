@@ -1177,3 +1177,399 @@ core-math = { path = "../core-math" }
         "Delta-only git extraction must never overwrite or restamp untouched sibling workspace crates!"
     );
 }
+
+#[tokio::test]
+async fn real_rustc_system4_arbitrator_amends_deadlocked_contract_and_selectively_reconciles_only_affected_module()
+ {
+    use hadron_core::flight::FlightTailReader;
+    use hadron_core::hud::HudState;
+    use hadron_core::{Polarity, System4ArbitrationResponse, System4Request, System4Verdict};
+    use std::path::{Path, PathBuf};
+    use std::process::Command as StdCommand;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("s4_target_crate");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+
+    std::fs::write(
+        repo_dir.join("Cargo.toml"),
+        r#"[package]
+name = "s4-target-crate"
+version = "0.1.0"
+edition = "2024"
+"#,
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "").unwrap();
+
+    assert!(
+        StdCommand::new("git")
+            .arg("init")
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        StdCommand::new("git")
+            .args(["add", "-A"])
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        StdCommand::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-m",
+                "init crate",
+            ])
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    struct System4E2eLlm {
+        logger_rf_calls: AtomicU32,
+        vault_matter_ps_calls: AtomicU32,
+        vault_anti_ps_calls: AtomicU32,
+        s4_calls: AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for System4E2eLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<hadron_core::ModelDescriptor>> {
+            ScriptedMockLlmClient::new(vec![], 0.98).list_models().await
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &hadron_core::RfPromptContext,
+        ) -> hadron_core::Result<hadron_core::RfImpulseResponse> {
+            use hadron_core::{
+                BunchPlan, FileMutation, ModelRole, PlannedModule, RfImpulseResponse,
+            };
+
+            if ctx.module_name == "logger" {
+                self.logger_rf_calls.fetch_add(1, Ordering::SeqCst);
+            }
+
+            match ctx.role {
+                ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                    summary: "Freeze epoch-1 contract with over-constrained single-byte decode_hex"
+                        .into(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "Hex payload vault + independent logger".into(),
+                        contract_paths: vec![PathBuf::from("src/lib.rs")],
+                        modules: vec![
+                            PlannedModule {
+                                module_name: "vault".into(),
+                                matter_paths: vec![PathBuf::from("src/vault.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "tests/vault_adversarial.rs",
+                                )],
+                                depends_on: vec![],
+                            },
+                            PlannedModule {
+                                module_name: "logger".into(),
+                                matter_paths: vec![PathBuf::from("src/logger.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "tests/logger_adversarial.rs",
+                                )],
+                                depends_on: vec![],
+                            },
+                        ],
+                    }),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/lib.rs"),
+                            content: "pub mod logger;\npub mod vault;\n\npub trait Vault {\n    fn decode_hex(&self, input: &str) -> Option<u8>;\n}\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/vault.rs"),
+                            content: "pub struct HexVault;\n\nimpl crate::Vault for HexVault {\n    fn decode_hex(&self, _input: &str) -> Option<u8> {\n        todo!()\n    }\n}\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/logger.rs"),
+                            content: "pub fn format_tag(_tag: &str) -> String {\n    todo!()\n}\n".into(),
+                        },
+                    ],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 240,
+                }),
+                ModelRole::MatterCoder if ctx.module_name == "logger" => Ok(RfImpulseResponse {
+                    summary: "Implement independent logger::format_tag".into(),
+                    bunch_plan: None,
+                    files: vec![FileMutation {
+                        path: PathBuf::from("src/logger.rs"),
+                        content: "pub fn format_tag(tag: &str) -> String {\n    format!(\"[{}]\", tag.trim().to_ascii_uppercase())\n}\n".into(),
+                    }],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 120,
+                }),
+                ModelRole::AntimatterFalsifier if ctx.module_name == "logger" => {
+                    Ok(RfImpulseResponse {
+                        summary: "Adversarial tests for independent logger".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/logger_adversarial.rs"),
+                            content: "use s4_target_crate::logger::format_tag;\n\n#[test]\nfn formats_trimmed_uppercase_tag() {\n    assert_eq!(format_tag(\" s4 \"), \"[S4]\");\n}\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 120,
+                    })
+                }
+                ModelRole::MatterCoder if ctx.module_name == "vault" => {
+                    let call = self.vault_matter_ps_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        Ok(RfImpulseResponse {
+                            summary: "Epoch-1 single-byte HexVault implementation".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/vault.rs"),
+                                content: "// SECRET_MATTER_VAULT_IMPL_DO_NOT_LEAK\npub struct HexVault;\n\nimpl crate::Vault for HexVault {\n    fn decode_hex(&self, input: &str) -> Option<u8> {\n        if input.len() != 2 {\n            return None;\n        }\n        u8::from_str_radix(input, 16).ok()\n    }\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 160,
+                        })
+                    } else {
+                        // Selective Epoch-2 PS reconciliation!
+                        let ruling = ctx.s4_binding_ruling.as_deref().unwrap_or("");
+                        assert!(
+                            ruling.contains("epoch 2") && ruling.contains("amend_signatures"),
+                            "Expected System 4 epoch-2 binding ruling banner, got: {ruling}"
+                        );
+                        let preserved_src = ctx
+                            .owned_files
+                            .get(Path::new("src/vault.rs"))
+                            .expect("vault.rs must be hydrated in owned_files");
+                        assert!(
+                            preserved_src.contains("SECRET_MATTER_VAULT_IMPL_DO_NOT_LEAK"),
+                            "pending_draft must preserve Matter's existing PS implementation across System 4 stub updates!"
+                        );
+                        Ok(RfImpulseResponse {
+                            summary: "Adapt HexVault to epoch-2 Option<Vec<u8>> signature".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/vault.rs"),
+                                content: "// SECRET_MATTER_VAULT_IMPL_DO_NOT_LEAK\npub struct HexVault;\n\nimpl crate::Vault for HexVault {\n    fn decode_hex(&self, input: &str) -> Option<Vec<u8>> {\n        if !input.len().is_multiple_of(2) {\n            return None;\n        }\n        (0..input.len())\n            .step_by(2)\n            .map(|i| u8::from_str_radix(&input[i..i + 2], 16).ok())\n            .collect()\n    }\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 180,
+                        })
+                    }
+                }
+                ModelRole::AntimatterFalsifier if ctx.module_name == "vault" => {
+                    let call = self.vault_anti_ps_calls.fetch_add(1, Ordering::SeqCst);
+                    if call == 0 {
+                        Ok(RfImpulseResponse {
+                            summary: "Adversarial multi-byte hex test per user task".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("tests/vault_adversarial.rs"),
+                                content: "// SECRET_ANTIMATTER_TEST_BODY_DO_NOT_LEAK\nuse s4_target_crate::Vault;\nuse s4_target_crate::vault::HexVault;\n\n#[test]\nfn decodes_multi_byte_hex_payload() {\n    let v = HexVault;\n    assert!(v.decode_hex(\"cafe\").is_some(), \"multi-byte hex payload must decode\");\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 150,
+                        })
+                    } else {
+                        Ok(RfImpulseResponse {
+                            summary: "Adapt multi-byte hex assertion to epoch-2 Vec<u8> contract"
+                                .into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("tests/vault_adversarial.rs"),
+                                content: "// SECRET_ANTIMATTER_TEST_BODY_DO_NOT_LEAK\nuse s4_target_crate::Vault;\nuse s4_target_crate::vault::HexVault;\n\n#[test]\nfn decodes_multi_byte_hex_payload() {\n    let v = HexVault;\n    assert_eq!(v.decode_hex(\"cafe\"), Some(vec![0xca, 0xfe]));\n    assert_eq!(v.decode_hex(\"abc\"), None);\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 160,
+                        })
+                    }
+                }
+                ModelRole::Healer if ctx.polarity == Polarity::Matter => Ok(RfImpulseResponse {
+                    summary: "Matter complies with Option<u8>; petitioning System 4".into(),
+                    bunch_plan: None,
+                    files: vec![],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: Some(
+                        "Vault::decode_hex: Single `u8` cannot hold multi-byte payload ```rust\nfn leak() { SECRET_MATTER_FENCED_CODE(); }\n```"
+                            .into(),
+                    ),
+                    tokens_used: 100,
+                }),
+                ModelRole::Healer if ctx.polarity == Polarity::Antimatter => Ok(RfImpulseResponse {
+                    summary: "Antimatter test reflects user multi-byte spec; petitioning System 4"
+                        .into(),
+                    bunch_plan: None,
+                    files: vec![],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: Some(
+                        "Vault::decode_hex: User spec demands multi-byte hex payloads { SECRET_ANTI_BRACE_CODE(); }"
+                            .into(),
+                    ),
+                    tokens_used: 100,
+                }),
+                _ => unreachable!(
+                    "Unexpected role {:?} on module {}",
+                    ctx.role, ctx.module_name
+                ),
+            }
+        }
+
+        async fn arbitrate_system4(
+            &self,
+            req: &System4Request,
+        ) -> hadron_core::Result<System4ArbitrationResponse> {
+            self.s4_calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.contract_epoch, 1);
+
+            // D3 Anti-Laundering Firewall assertions:
+            // 1. Zero Matter implementation or Antimatter test bodies in `contract_files`!
+            for (path, body) in &req.contract_files {
+                assert!(
+                    !body.contains("SECRET_MATTER_VAULT_IMPL_DO_NOT_LEAK"),
+                    "D3 VIOLATION: Matter implementation leaked into System4Request via {}",
+                    path.display()
+                );
+                assert!(
+                    !body.contains("SECRET_ANTIMATTER_TEST_BODY_DO_NOT_LEAK"),
+                    "D3 VIOLATION: Antimatter test body leaked into System4Request via {}",
+                    path.display()
+                );
+            }
+            // 2. Fenced and braced code blocks were stripped from both petitions!
+            let mp = req
+                .matter_petition
+                .as_ref()
+                .expect("Matter petition must be present");
+            let ap = req
+                .antimatter_petition
+                .as_ref()
+                .expect("Antimatter petition must be present");
+            assert!(!mp.rationale.contains("SECRET_MATTER_FENCED_CODE"));
+            assert!(!ap.rationale.contains("SECRET_ANTI_BRACE_CODE"));
+
+            Ok(System4ArbitrationResponse {
+                verdict: System4Verdict::AmendSignatures {
+                    mutated_symbols: vec!["Vault".to_string()],
+                    rationale:
+                        "Widened `Vault::decode_hex` return type from `Option<u8>` to `Option<Vec<u8>>` to satisfy multi-byte hex specification."
+                            .to_string(),
+                    updated_contract_files: vec![
+                        hadron_core::FileMutation {
+                            path: PathBuf::from("src/lib.rs"),
+                            content: "pub mod logger;\npub mod vault;\n\npub trait Vault {\n    fn decode_hex(&self, input: &str) -> Option<Vec<u8>>;\n}\n".into(),
+                        },
+                        hadron_core::FileMutation {
+                            path: PathBuf::from("src/vault.rs"),
+                            content: "pub struct HexVault;\n\nimpl crate::Vault for HexVault {\n    fn decode_hex(&self, _input: &str) -> Option<Vec<u8>> {\n        todo!()\n    }\n}\n".into(),
+                        },
+                    ],
+                },
+                tokens_used: 210,
+            })
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &hadron_core::CoherenceRequest,
+        ) -> hadron_core::Result<hadron_core::CoherenceVerdict> {
+            Ok(hadron_core::CoherenceVerdict {
+                coherence_score: 0.98,
+                rationale: "Epoch-2 multi-byte HexVault and independent logger pass all tests"
+                    .into(),
+                tokens_used: 90,
+            })
+        }
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(System4E2eLlm {
+        logger_rf_calls: AtomicU32::new(0),
+        vault_matter_ps_calls: AtomicU32::new(0),
+        vault_anti_ps_calls: AtomicU32::new(0),
+        s4_calls: AtomicU32::new(0),
+    });
+    let bus = Arc::new(BroadcastEventBus::default());
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Build a multi-byte hex payload Vault and an independent audit Logger".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: None,
+            focus_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    assert!(report.extracted, "System 4 amended run must extract at LHC");
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(llm.s4_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        llm.logger_rf_calls.load(Ordering::SeqCst),
+        2,
+        "Unaffected `logger` (1 Matter + 1 Antimatter in initial PS) must stay phase-locked with ZERO extra RF calls during System 4 reconciliation!"
+    );
+    assert_eq!(llm.vault_matter_ps_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(llm.vault_anti_ps_calls.load(Ordering::SeqCst), 2);
+
+    let bunch_snap = &report.snapshot.bunches[0];
+    assert_eq!(bunch_snap.contract_epoch, 2);
+    assert_eq!(bunch_snap.s4_amendments_used, 1);
+
+    // Fold recorded JSONL flight log through `HudState` and verify `[S4 · epoch 2 · amend_signatures]`
+    let ev_path = repo_dir
+        .join(".hadron/runs")
+        .join(report.run_id.to_string())
+        .join("events.jsonl");
+    let mut reader = FlightTailReader::new(ev_path);
+    let envs = reader.poll_next_batch().unwrap();
+    let mut hud = HudState::new();
+    for env in &envs {
+        hud.apply_envelope(env);
+    }
+    assert!(
+        hud.feed.iter().any(
+            |line| line.summary.contains("[S4 · epoch 2 · amend_signatures]")
+                && line.summary.contains("Vault")
+        ),
+        "HudState feed must record System 4 epoch-2 amendment, got: {:?}",
+        hud.feed
+    );
+}
