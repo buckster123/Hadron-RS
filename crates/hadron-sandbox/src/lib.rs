@@ -3,6 +3,7 @@
 
 pub mod ast_audit;
 pub mod collimator;
+pub mod rfq;
 pub mod runner;
 pub mod worktree;
 
@@ -10,7 +11,8 @@ use async_trait::async_trait;
 use hadron_core::config::SandboxConfig;
 use hadron_core::{
     AstAuditReport, BunchWorktrees, CollimatorReport, DetectorReport, DiagnosticLevel,
-    FileMutation, LandlockStatus, Polarity, Result, RingKind, SandboxPort, StructuredDiagnostic,
+    FileMutation, HadronError, LandlockStatus, Polarity, RepoSkeleton, Result, RingKind,
+    SandboxPackageScope, SandboxPort, StructuredDiagnostic,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,7 +43,18 @@ impl LocalSandboxAdapter {
         }
     }
 
-    fn prepare_shared_target_for_worktree(&self, worktree_dir: &Path, shared_target_dir: &Path) {
+    fn prepare_shared_target_for_worktree(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        crate_rel_dir: &Path,
+        target_package: Option<&str>,
+    ) {
+        let pkg_dir = if crate_rel_dir.as_os_str().is_empty() {
+            worktree_dir.to_path_buf()
+        } else {
+            worktree_dir.join(crate_rel_dir)
+        };
         let now_plus = std::time::SystemTime::now() + Duration::from_millis(25);
         let stamp = {
             let mut guard = self
@@ -52,8 +65,8 @@ impl LocalSandboxAdapter {
             *guard = next;
             next
         };
-        stamp_local_sources(worktree_dir, stamp);
-        invalidate_root_pkg_artifacts(worktree_dir, shared_target_dir);
+        stamp_local_sources(&pkg_dir, stamp);
+        invalidate_pkg_artifacts(&pkg_dir, shared_target_dir, target_package);
     }
 
     fn proptest_cases_for_ring(&self, ring: RingKind) -> u32 {
@@ -132,11 +145,107 @@ impl SandboxPort for LocalSandboxAdapter {
         polarity: Polarity,
         baseline_assertions: usize,
     ) -> Result<CollimatorReport> {
+        self.run_collimator_scoped(
+            worktree_dir,
+            shared_target_dir,
+            audited_paths,
+            polarity,
+            baseline_assertions,
+            &SandboxPackageScope::default(),
+        )
+        .await
+    }
+
+    async fn index_workspace(
+        &self,
+        workspace_path: &Path,
+        task: &str,
+        target_package: Option<&str>,
+        focus_paths: &[PathBuf],
+    ) -> Result<RepoSkeleton> {
+        let rfq_target_dir = self.data_dir.join("rfq_meta_cache");
+        rfq::index_workspace(
+            workspace_path,
+            task,
+            target_package,
+            focus_paths,
+            &rfq_target_dir,
+            self.config.enable_landlock,
+        )
+        .await
+    }
+
+    async fn verify_baseline_package(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        scope: &SandboxPackageScope,
+    ) -> Result<()> {
         let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(worktree_dir, shared_target_dir);
+        self.prepare_shared_target_for_worktree(
+            worktree_dir,
+            shared_target_dir,
+            &scope.crate_rel_dir,
+            scope.target_package.as_deref(),
+        );
+        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let mut args = vec!["check".to_string(), "--message-format=json".to_string()];
+        if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
+            args.push("-p".to_string());
+            args.push(pkg.to_string());
+        }
+        args.push("--tests".to_string());
+
+        let spec = runner::SandboxCommandSpec {
+            program: "cargo".to_string(),
+            args,
+            cwd: worktree_dir.to_path_buf(),
+            shared_target_dir: shared_target_dir.to_path_buf(),
+            extra_readonly_paths: extra_ro,
+            proptest_cases: None,
+            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
+            enable_landlock: self.config.enable_landlock,
+        };
+        let out = runner::run_sandboxed_command(&spec).await?;
+        let (errors, _, diags) = collimator::parse_cargo_json_diagnostics(&out.stdout);
+        if !out.exit_ok || errors > 0 || out.timed_out {
+            let first_msg = diags
+                .iter()
+                .find(|d| d.level == DiagnosticLevel::Error)
+                .map(|d| format!("{}:{} {}", d.file.display(), d.line, d.message))
+                .unwrap_or_else(|| out.stderr.lines().take(5).collect::<Vec<_>>().join(" | "));
+            return Err(HadronError::Sandbox(format!(
+                "RFQ pre-injector aborted: baseline HEAD package '{}' failed `cargo check --tests`: {}",
+                scope.target_package.as_deref().unwrap_or("<root>"),
+                first_msg
+            )));
+        }
+        Ok(())
+    }
+
+    async fn run_collimator_scoped(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        audited_paths: &[PathBuf],
+        polarity: Polarity,
+        baseline_assertions: usize,
+        scope: &SandboxPackageScope,
+    ) -> Result<CollimatorReport> {
+        let _guard = self.collimator_lock.lock().await;
+        self.prepare_shared_target_for_worktree(
+            worktree_dir,
+            shared_target_dir,
+            &scope.crate_rel_dir,
+            scope.target_package.as_deref(),
+        );
 
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
         let mut check_args = vec!["check".to_string(), "--message-format=json".to_string()];
+        if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
+            check_args.push("-p".to_string());
+            check_args.push(pkg.to_string());
+        }
         if polarity == Polarity::Antimatter {
             check_args.push("--tests".to_string());
         }
@@ -187,6 +296,10 @@ impl SandboxPort for LocalSandboxAdapter {
         // When compilation succeeds, run clippy + System 3* AST audit.
         if compiled {
             let mut clippy_args = vec!["clippy".to_string(), "--message-format=json".to_string()];
+            if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
+                clippy_args.push("-p".to_string());
+                clippy_args.push(pkg.to_string());
+            }
             if polarity == Polarity::Antimatter {
                 clippy_args.push("--tests".to_string());
             }
@@ -218,7 +331,7 @@ impl SandboxPort for LocalSandboxAdapter {
             }
         }
 
-        let ast_audit = ast_audit::audit_worktree_paths(
+        let mut ast_audit = ast_audit::audit_worktree_paths(
             worktree_dir,
             audited_paths,
             polarity,
@@ -226,6 +339,19 @@ impl SandboxPort for LocalSandboxAdapter {
             self.forbid_unsafe,
         )
         .unwrap_or_default();
+
+        // Brownfield `D16` `AmbientSymbolDeletion` check on any touched `HEAD` files!
+        let ambient_betrayals = ast_audit::audit_ambient_preservation(
+            worktree_dir,
+            audited_paths,
+            &scope.head_files,
+            scope.is_brownfield,
+        );
+        for ab in ambient_betrayals {
+            if !ast_audit.betrayals.contains(&ab) {
+                ast_audit.betrayals.push(ab);
+            }
+        }
 
         for b in &ast_audit.betrayals {
             diagnostics.push(StructuredDiagnostic {
@@ -253,12 +379,38 @@ impl SandboxPort for LocalSandboxAdapter {
         shared_target_dir: &Path,
         ring: RingKind,
     ) -> Result<DetectorReport> {
+        self.run_detector_scoped(
+            worktree_dir,
+            shared_target_dir,
+            ring,
+            &SandboxPackageScope::default(),
+        )
+        .await
+    }
+
+    async fn run_detector_scoped(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        ring: RingKind,
+        scope: &SandboxPackageScope,
+    ) -> Result<DetectorReport> {
         let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(worktree_dir, shared_target_dir);
+        self.prepare_shared_target_for_worktree(
+            worktree_dir,
+            shared_target_dir,
+            &scope.crate_rel_dir,
+            scope.target_package.as_deref(),
+        );
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let mut args = vec!["test".to_string()];
+        if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
+            args.push("-p".to_string());
+            args.push(pkg.to_string());
+        }
         let test_spec = runner::SandboxCommandSpec {
             program: "cargo".to_string(),
-            args: vec!["test".to_string()],
+            args,
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
@@ -291,6 +443,64 @@ impl SandboxPort for LocalSandboxAdapter {
             &out.stdout,
             &out.stderr,
         ))
+    }
+
+    async fn verify_workspace_gate(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        scope: &SandboxPackageScope,
+    ) -> Result<CollimatorReport> {
+        if !scope.is_multi_crate_workspace {
+            return Ok(CollimatorReport {
+                compiled: true,
+                ..Default::default()
+            });
+        }
+        let _guard = self.collimator_lock.lock().await;
+        self.prepare_shared_target_for_worktree(
+            worktree_dir,
+            shared_target_dir,
+            &scope.crate_rel_dir,
+            scope.target_package.as_deref(),
+        );
+        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let spec = runner::SandboxCommandSpec {
+            program: "cargo".to_string(),
+            args: vec![
+                "check".to_string(),
+                "--workspace".to_string(),
+                "--tests".to_string(),
+                "--message-format=json".to_string(),
+            ],
+            cwd: worktree_dir.to_path_buf(),
+            shared_target_dir: shared_target_dir.to_path_buf(),
+            extra_readonly_paths: extra_ro,
+            proptest_cases: None,
+            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
+            enable_landlock: self.config.enable_landlock,
+        };
+        let out = runner::run_sandboxed_command(&spec).await?;
+        let (mut errors, warnings, mut diagnostics) =
+            collimator::parse_cargo_json_diagnostics(&out.stdout);
+        if out.timed_out {
+            errors += 1;
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("WORKSPACE_GATE_TIMEOUT".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("<workspace>"),
+                line: 0,
+                message: "cargo check --workspace --tests timed out".to_string(),
+                rendered_span: String::new(),
+            });
+        }
+        Ok(CollimatorReport {
+            compiled: out.exit_ok && errors == 0 && !out.timed_out,
+            error_count: errors,
+            warning_count: warnings,
+            diagnostics,
+            ast_audit: AstAuditReport::default(),
+        })
     }
 
     fn audit_paths(
@@ -384,14 +594,23 @@ fn stamp_dir_recursive(dir: &Path, stamp: std::time::SystemTime) {
     }
 }
 
-/// Invalidates ONLY the root package's artifacts (`deps/lib<pkg>-*`, `incremental/<pkg>-*`, and
+/// Invalidates ONLY the target package's artifacts (`deps/lib<pkg>-*`, `incremental/<pkg>-*`, and
 /// both 1-level Cargo <=1.97 and 2-level Cargo 1.98+/1.100+ `.fingerprint` directories) inside
 /// `shared_target_dir`, preserving 100% of external dependency `.rlib`/`.rmeta` artifacts (`docs/gotchas.md`).
-fn invalidate_root_pkg_artifacts(worktree_dir: &Path, shared_target_dir: &Path) {
-    let Ok(manifest) = std::fs::read_to_string(worktree_dir.join("Cargo.toml")) else {
-        return;
-    };
-    let Some(pkg_name) = extract_cargo_pkg_name(&manifest) else {
+fn invalidate_pkg_artifacts(
+    pkg_dir: &Path,
+    shared_target_dir: &Path,
+    explicit_pkg_name: Option<&str>,
+) {
+    let resolved_name = explicit_pkg_name
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::fs::read_to_string(pkg_dir.join("Cargo.toml"))
+                .ok()
+                .and_then(|m| extract_cargo_pkg_name(&m))
+        });
+    let Some(pkg_name) = resolved_name else {
         return;
     };
     let pkg_under = pkg_name.replace('-', "_");
@@ -401,7 +620,7 @@ fn invalidate_root_pkg_artifacts(worktree_dir: &Path, shared_target_dir: &Path) 
         format!("lib{pkg_under}-"),
         format!("lib{pkg_under}."),
     ];
-    if let Ok(test_entries) = std::fs::read_dir(worktree_dir.join("tests")) {
+    if let Ok(test_entries) = std::fs::read_dir(pkg_dir.join("tests")) {
         for entry in test_entries.flatten() {
             let p = entry.path();
             if p.extension().is_some_and(|e| e == "rs")
@@ -512,7 +731,7 @@ fn remove_path_any(p: &Path) {
     }
 }
 
-fn extract_cargo_pkg_name(manifest: &str) -> Option<String> {
+pub(crate) fn extract_cargo_pkg_name(manifest: &str) -> Option<String> {
     let mut in_package = false;
     for line in manifest.lines() {
         let trimmed = line.trim();
@@ -1052,7 +1271,7 @@ pub(self) fn module_private_helper() -> u32 {
         std::fs::write(fp_sharded.join("lib-mini_sample"), b"").unwrap();
         std::fs::write(fp_external.join("lib-proptest"), b"").unwrap();
 
-        invalidate_root_pkg_artifacts(&wt, &target);
+        invalidate_pkg_artifacts(&wt, &target, None);
 
         assert!(!deps.join("libmini_sample-aaaa.rmeta").exists());
         assert!(!deps.join("edge_adversarial-bbbb").exists());
@@ -1061,5 +1280,131 @@ pub(self) fn module_private_helper() -> u32 {
         // External crate `.rlib` and sharded fingerprint stay 100% warm!
         assert!(deps.join("libproptest-cccc.rlib").exists());
         assert!(fp_external.exists());
+    }
+
+    #[tokio::test]
+    async fn rfq_indexer_resolves_multi_crate_workspace_focus_files_and_catches_ambient_symbol_deletion()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("multi_ws");
+        std::fs::create_dir_all(ws.join("crates/alpha-core/src")).unwrap();
+        std::fs::create_dir_all(ws.join("crates/beta-ui/src")).unwrap();
+        std::fs::write(
+            ws.join("Cargo.toml"),
+            r#"[workspace]
+resolver = "2"
+members = ["crates/alpha-core", "crates/beta-ui"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("crates/alpha-core/Cargo.toml"),
+            r#"[package]
+name = "alpha-core"
+version = "0.1.0"
+edition = "2024"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("crates/alpha-core/src/lib.rs"),
+            "pub fn base_tick() -> u64 { 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("crates/beta-ui/Cargo.toml"),
+            r#"[package]
+name = "beta-ui"
+version = "0.1.0"
+edition = "2024"
+dependencies = { alpha-core = { path = "../alpha-core" } }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("crates/beta-ui/src/lib.rs"),
+            "pub mod sparkline;\npub mod theme;\npub fn render_header() -> String { String::from(\"ok\") }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("crates/beta-ui/src/sparkline.rs"),
+            "pub struct SparkGauge {\n    pub samples: Vec<u64>,\n}\n\npub fn normalize_samples(v: &[u64]) -> Vec<u64> {\n    v.to_vec()\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("crates/beta-ui/src/theme.rs"),
+            "pub struct Palette {\n    pub accent: u32,\n}\n",
+        )
+        .unwrap();
+
+        let sandbox =
+            LocalSandboxAdapter::new(tmp.path().join("data"), SandboxConfig::default(), true);
+        let skel = sandbox
+            .index_workspace(
+                &ws,
+                "Add histogram export helper alongside SparkGauge normalize_samples",
+                Some("beta-ui"),
+                &[],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(skel.target_package, "beta-ui");
+        assert!(skel.is_brownfield);
+        assert!(skel.is_multi_crate_workspace);
+        assert_eq!(skel.crate_rel_dir, PathBuf::from("crates/beta-ui"));
+        assert_eq!(
+            skel.entry_rel_path,
+            PathBuf::from("crates/beta-ui/src/lib.rs")
+        );
+        // BM25 ranking should surface `sparkline.rs` ahead of `theme.rs`!
+        assert_eq!(
+            skel.focus_files.first(),
+            Some(&PathBuf::from("crates/beta-ui/src/sparkline.rs"))
+        );
+
+        let scope = SandboxPackageScope::from_skeleton(&skel);
+        let shared_target = tmp.path().join("shared_target");
+        sandbox
+            .verify_baseline_package(&ws, &shared_target, &scope)
+            .await
+            .unwrap();
+
+        // Additive extension in `lib.rs` passes with zero AmbientSymbolDeletion betrayals
+        std::fs::write(
+            ws.join("crates/beta-ui/src/lib.rs"),
+            "pub mod sparkline;\npub mod theme;\npub fn render_header() -> String { String::from(\"ok\") }\npub fn render_footer() -> &'static str { \"v0.5\" }\n",
+        )
+        .unwrap();
+        let clean = ast_audit::audit_ambient_preservation(
+            &ws,
+            &[PathBuf::from("crates/beta-ui/src/lib.rs")],
+            &skel.head_files,
+            skel.is_brownfield,
+        );
+        assert!(
+            clean.is_empty(),
+            "additive extension must pass, got {clean:?}"
+        );
+
+        // Deleting pre-existing `pub fn render_header` or `pub mod theme;` triggers AmbientSymbolDeletion!
+        std::fs::write(
+            ws.join("crates/beta-ui/src/lib.rs"),
+            "pub mod sparkline;\npub fn render_footer() -> &'static str { \"v0.5\" }\n",
+        )
+        .unwrap();
+        let violations = ast_audit::audit_ambient_preservation(
+            &ws,
+            &[PathBuf::from("crates/beta-ui/src/lib.rs")],
+            &skel.head_files,
+            skel.is_brownfield,
+        );
+        assert!(
+            violations
+                .iter()
+                .all(|v| v.kind == BetrayalKind::AmbientSymbolDeletion)
+                && violations.len() >= 2,
+            "expected AmbientSymbolDeletion for missing `theme` mod and `render_header` fn, got {violations:?}"
+        );
     }
 }

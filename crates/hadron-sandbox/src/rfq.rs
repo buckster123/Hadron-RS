@@ -1,0 +1,543 @@
+//! Deterministic zero-token `RFQ` Pre-Injector & Brownfield Workspace Indexer (`< 100 ms`, `D16`).
+//!
+//! Runs `cargo metadata --no-deps --format-version 1` with a sanitized environment to separate
+//! `workspace_root` from `target_package`, builds a `syn` `RepoSkeleton` + per-file `HEAD` `S3*`
+//! baseline, and selects top-4 BM25/symbol-ranked `focus_files` for `Linac` `SpecArchitect`.
+
+use crate::ast_audit;
+use crate::runner::{SandboxCommandSpec, run_sandboxed_command};
+use hadron_core::{HadronError, HeadFileBaseline, RepoSkeleton, Result};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const MAX_FOCUS_FILES: usize = 4;
+const MAX_RENDERED_SKELETON_CHARS: usize = 10_000;
+
+#[derive(Debug, Deserialize)]
+struct CargoMetadata {
+    workspace_root: String,
+    #[serde(default)]
+    workspace_members: Vec<String>,
+    packages: Vec<CargoPackage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CargoPackage {
+    id: String,
+    name: String,
+    manifest_path: String,
+    #[serde(default)]
+    targets: Vec<CargoTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CargoTarget {
+    #[serde(default)]
+    kind: Vec<String>,
+    src_path: String,
+}
+
+pub async fn index_workspace(
+    workspace_path: &Path,
+    task: &str,
+    target_package: Option<&str>,
+    focus_paths: &[PathBuf],
+    shared_target_dir: &Path,
+    enable_landlock: bool,
+) -> Result<RepoSkeleton> {
+    if !workspace_path.exists() {
+        return Err(HadronError::Sandbox(format!(
+            "workspace_path '{}' does not exist",
+            workspace_path.display()
+        )));
+    }
+
+    // Notice: for `cargo metadata --no-deps`, Landlock would restrict reads above `workspace_path`
+    // if the caller passed a member subdirectory (`crates/hadron-tui`) whose parent `.git` and root
+    // `Cargo.toml` sit one or two directories higher! Walk upward to locate the outermost Cargo
+    // workspace root first so Landlock covers the true workspace root.
+    let discovered_root = discover_outermost_cargo_root(workspace_path);
+
+    let spec = SandboxCommandSpec {
+        program: "cargo".to_string(),
+        args: vec![
+            "metadata".to_string(),
+            "--no-deps".to_string(),
+            "--format-version".to_string(),
+            "1".to_string(),
+        ],
+        cwd: discovered_root.clone(),
+        shared_target_dir: shared_target_dir.to_path_buf(),
+        extra_readonly_paths: Vec::new(),
+        proptest_cases: None,
+        timeout: Duration::from_secs(20),
+        enable_landlock,
+    };
+
+    let meta_opt = match run_sandboxed_command(&spec).await {
+        Ok(out) if out.exit_ok => serde_json::from_str::<CargoMetadata>(&out.stdout).ok(),
+        _ => None,
+    };
+
+    let Some(meta) = meta_opt else {
+        return build_fallback_single_crate_skeleton(
+            &discovered_root,
+            task,
+            target_package,
+            focus_paths,
+        );
+    };
+
+    let ws_root = PathBuf::from(&meta.workspace_root);
+    let member_set: HashSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
+    let member_pkgs: Vec<&CargoPackage> = if member_set.is_empty() {
+        meta.packages.iter().collect()
+    } else {
+        meta.packages
+            .iter()
+            .filter(|p| member_set.contains(p.id.as_str()))
+            .collect()
+    };
+
+    if member_pkgs.is_empty() {
+        return build_fallback_single_crate_skeleton(&ws_root, task, target_package, focus_paths);
+    }
+
+    let is_multi_crate_workspace = member_pkgs.len() > 1;
+    let selected_pkg = select_target_package(&member_pkgs, workspace_path, task, target_package)?;
+
+    let manifest_abs = PathBuf::from(&selected_pkg.manifest_path);
+    let crate_abs_dir = manifest_abs
+        .parent()
+        .unwrap_or(ws_root.as_path())
+        .to_path_buf();
+    let crate_rel_dir = crate_abs_dir
+        .strip_prefix(&ws_root)
+        .unwrap_or_else(|_| Path::new(""))
+        .to_path_buf();
+    let manifest_rel_path = manifest_abs
+        .strip_prefix(&ws_root)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| {
+            if crate_rel_dir.as_os_str().is_empty() {
+                PathBuf::from("Cargo.toml")
+            } else {
+                crate_rel_dir.join("Cargo.toml")
+            }
+        });
+
+    let entry_rel_path = resolve_entry_rel_path(selected_pkg, &ws_root, &crate_rel_dir);
+
+    let mut skel = RepoSkeleton {
+        workspace_root: ws_root.clone(),
+        target_package: selected_pkg.name.clone(),
+        crate_rel_dir,
+        is_brownfield: false,
+        is_multi_crate_workspace,
+        entry_rel_path,
+        manifest_rel_path,
+        head_files: BTreeMap::new(),
+        focus_files: Vec::new(),
+        rendered_summary: String::new(),
+    };
+
+    populate_skeleton_from_disk(&mut skel, task, focus_paths);
+    Ok(skel)
+}
+
+fn discover_outermost_cargo_root(start: &Path) -> PathBuf {
+    let canon = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let mut cur = if canon.is_file() {
+        canon.parent().unwrap_or(&canon).to_path_buf()
+    } else {
+        canon.clone()
+    };
+    let mut outermost_manifest_dir = cur.clone();
+
+    loop {
+        if cur.join("Cargo.toml").is_file() {
+            outermost_manifest_dir = cur.clone();
+            if let Ok(txt) = std::fs::read_to_string(cur.join("Cargo.toml"))
+                && txt.contains("[workspace]")
+            {
+                return cur;
+            }
+        }
+        if cur.join(".git").exists() {
+            return outermost_manifest_dir;
+        }
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent == cur {
+            break;
+        }
+        cur = parent.to_path_buf();
+    }
+    outermost_manifest_dir
+}
+
+fn select_target_package<'a>(
+    member_pkgs: &[&'a CargoPackage],
+    requested_path: &Path,
+    task: &str,
+    explicit_pkg: Option<&str>,
+) -> Result<&'a CargoPackage> {
+    if let Some(wanted) = explicit_pkg.map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted_norm = wanted.replace('_', "-");
+        if let Some(found) = member_pkgs
+            .iter()
+            .copied()
+            .find(|p| p.name == wanted || p.name.replace('_', "-") == wanted_norm)
+        {
+            return Ok(found);
+        }
+        let available: Vec<&str> = member_pkgs.iter().map(|p| p.name.as_str()).collect();
+        return Err(HadronError::Config(format!(
+            "target package '{wanted}' not found in workspace; available packages: [{}]",
+            available.join(", ")
+        )));
+    }
+
+    if member_pkgs.len() == 1 {
+        return Ok(member_pkgs[0]);
+    }
+
+    // Check if `requested_path` points inside a specific member crate directory!
+    let req_canon =
+        std::fs::canonicalize(requested_path).unwrap_or_else(|_| requested_path.to_path_buf());
+    for pkg in member_pkgs {
+        if let Some(pkg_dir) = Path::new(&pkg.manifest_path).parent() {
+            let pkg_canon =
+                std::fs::canonicalize(pkg_dir).unwrap_or_else(|_| pkg_dir.to_path_buf());
+            if req_canon == pkg_canon || req_canon.starts_with(&pkg_canon) {
+                // Only match when pkg_dir is a strict subdirectory of workspace_root (not root crate itself)
+                if pkg_dir.join("Cargo.toml").is_file() && req_canon == pkg_canon {
+                    return Ok(pkg);
+                }
+            }
+        }
+    }
+
+    // Check if the task explicitly names one of the workspace packages (longest name wins).
+    let task_lower = task.to_lowercase();
+    let mut prompt_matches: Vec<&CargoPackage> = member_pkgs
+        .iter()
+        .copied()
+        .filter(|p| {
+            let hy = p.name.to_lowercase();
+            let un = hy.replace('-', "_");
+            task_lower.contains(&hy) || task_lower.contains(&un)
+        })
+        .collect();
+    prompt_matches.sort_by(|a, b| {
+        b.name
+            .len()
+            .cmp(&a.name.len())
+            .then_with(|| has_lib_target(b).cmp(&has_lib_target(a)))
+    });
+    if let Some(best) = prompt_matches.first() {
+        return Ok(best);
+    }
+
+    // Default to primary `*-core` library crate, or first library crate in workspace.
+    if let Some(core_pkg) = member_pkgs
+        .iter()
+        .copied()
+        .find(|p| p.name.ends_with("-core") && has_lib_target(p))
+    {
+        return Ok(core_pkg);
+    }
+    if let Some(lib_pkg) = member_pkgs.iter().copied().find(|p| has_lib_target(p)) {
+        return Ok(lib_pkg);
+    }
+    Ok(member_pkgs[0])
+}
+
+fn has_lib_target(pkg: &CargoPackage) -> bool {
+    pkg.targets.iter().any(|t| {
+        t.kind
+            .iter()
+            .any(|k| k == "lib" || k == "rlib" || k == "proc-macro")
+    })
+}
+
+fn resolve_entry_rel_path(pkg: &CargoPackage, ws_root: &Path, crate_rel_dir: &Path) -> PathBuf {
+    for t in &pkg.targets {
+        if t.kind
+            .iter()
+            .any(|k| k == "lib" || k == "rlib" || k == "proc-macro")
+            && let Ok(rel) = Path::new(&t.src_path).strip_prefix(ws_root)
+        {
+            return rel.to_path_buf();
+        }
+    }
+    let default_lib = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("src/lib.rs")
+    } else {
+        crate_rel_dir.join("src/lib.rs")
+    };
+    if ws_root.join(&default_lib).is_file() {
+        return default_lib;
+    }
+    let default_main = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("src/main.rs")
+    } else {
+        crate_rel_dir.join("src/main.rs")
+    };
+    if ws_root.join(&default_main).is_file() {
+        return default_main;
+    }
+    default_lib
+}
+
+fn build_fallback_single_crate_skeleton(
+    ws_root: &Path,
+    task: &str,
+    target_package: Option<&str>,
+    focus_paths: &[PathBuf],
+) -> Result<RepoSkeleton> {
+    let pkg_name = target_package
+        .map(str::to_string)
+        .or_else(|| {
+            std::fs::read_to_string(ws_root.join("Cargo.toml"))
+                .ok()
+                .and_then(|m| crate::extract_cargo_pkg_name(&m))
+        })
+        .unwrap_or_default();
+
+    let mut skel = RepoSkeleton {
+        workspace_root: ws_root.to_path_buf(),
+        target_package: pkg_name,
+        crate_rel_dir: PathBuf::new(),
+        is_brownfield: false,
+        is_multi_crate_workspace: false,
+        entry_rel_path: PathBuf::from("src/lib.rs"),
+        manifest_rel_path: PathBuf::from("Cargo.toml"),
+        head_files: BTreeMap::new(),
+        focus_files: Vec::new(),
+        rendered_summary: String::new(),
+    };
+    populate_skeleton_from_disk(&mut skel, task, focus_paths);
+    Ok(skel)
+}
+
+fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths: &[PathBuf]) {
+    let src_root = skel.src_root();
+    let tests_root = skel.tests_root();
+
+    let mut rs_files = Vec::new();
+    collect_rs_files_recursive(&skel.workspace_root, &src_root, &mut rs_files);
+    collect_rs_files_recursive(&skel.workspace_root, &tests_root, &mut rs_files);
+    rs_files.sort();
+    rs_files.dedup();
+
+    for rel in rs_files {
+        let full = skel.workspace_root.join(&rel);
+        let Ok(src) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        if let Ok(base) = ast_audit::extract_head_file_baseline(&src, &rel) {
+            skel.head_files.insert(rel, base);
+        }
+    }
+
+    let src_file_count = skel
+        .head_files
+        .keys()
+        .filter(|k| k.starts_with(&src_root))
+        .count();
+    let test_file_count = skel
+        .head_files
+        .keys()
+        .filter(|k| k.starts_with(&tests_root))
+        .count();
+    let total_src_loc: usize = skel
+        .head_files
+        .iter()
+        .filter(|(k, _)| k.starts_with(&src_root))
+        .map(|(_, b)| b.loc)
+        .sum();
+    let non_placeholder_syms = skel
+        .head_files
+        .values()
+        .flat_map(|b| &b.pub_symbols)
+        .filter(|s| s.as_str() != "fn placeholder")
+        .count();
+
+    skel.is_brownfield = src_file_count >= 2
+        || test_file_count >= 1
+        || total_src_loc > 8
+        || (skel.is_multi_crate_workspace && non_placeholder_syms >= 1);
+
+    // Rank top-K (`<= 4`) existing `src/**/*.rs` focus files (excluding `entry_rel_path`, which
+    // is already hydrated directly in `contract_files`).
+    let mut chosen: Vec<PathBuf> = Vec::new();
+    for hint in focus_paths {
+        let norm = skel.normalize_crate_rel_path(hint);
+        if norm != skel.entry_rel_path
+            && skel.head_files.contains_key(&norm)
+            && !chosen.contains(&norm)
+            && chosen.len() < MAX_FOCUS_FILES
+        {
+            chosen.push(norm);
+        }
+    }
+
+    if chosen.len() < MAX_FOCUS_FILES {
+        let query_terms = tokenize_query_terms(task);
+        let mut scored: Vec<(i64, PathBuf)> = skel
+            .head_files
+            .iter()
+            .filter(|(rel, _)| {
+                rel.starts_with(&src_root) && **rel != skel.entry_rel_path && !chosen.contains(*rel)
+            })
+            .map(|(rel, base)| (score_file_relevance(rel, base, &query_terms), rel.clone()))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (score, rel) in scored {
+            if chosen.len() >= MAX_FOCUS_FILES {
+                break;
+            }
+            if score > 0 || chosen.is_empty() {
+                chosen.push(rel);
+            }
+        }
+    }
+    skel.focus_files = chosen;
+
+    if skel.is_brownfield {
+        skel.rendered_summary = render_skeleton_markdown(skel, total_src_loc);
+    }
+}
+
+fn collect_rs_files_recursive(ws_root: &Path, rel_dir: &Path, out: &mut Vec<PathBuf>) {
+    let abs = ws_root.join(rel_dir);
+    let Ok(entries) = std::fs::read_dir(abs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let rel = rel_dir.join(entry.file_name());
+        if p.is_dir() {
+            collect_rs_files_recursive(ws_root, &rel, out);
+        } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(rel);
+        }
+    }
+}
+
+fn tokenize_query_terms(text: &str) -> Vec<String> {
+    const STOPWORDS: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "that",
+        "this",
+        "from",
+        "into",
+        "add",
+        "implement",
+        "build",
+        "create",
+        "module",
+        "rust",
+        "crate",
+        "function",
+        "struct",
+        "trait",
+        "test",
+        "tests",
+        "zero",
+        "clean",
+        "support",
+        "using",
+    ];
+    let mut terms: Vec<String> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| w.len() >= 3 && !STOPWORDS.contains(&w.as_str()))
+        .collect();
+    terms.sort();
+    terms.dedup();
+    terms
+}
+
+fn score_file_relevance(rel: &Path, base: &HeadFileBaseline, terms: &[String]) -> i64 {
+    if terms.is_empty() {
+        return base.pub_symbols.len() as i64;
+    }
+    let path_lower = rel.to_string_lossy().to_ascii_lowercase();
+    let stem_lower = rel
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let syms_lower = base.pub_symbols.join(" ").to_ascii_lowercase();
+    let stub_lower = base.signature_stub.to_ascii_lowercase();
+
+    let mut score = 0i64;
+    for t in terms {
+        if stem_lower == *t {
+            score += 40;
+        } else if path_lower.contains(t) {
+            score += 20;
+        }
+        if syms_lower.contains(t) {
+            score += 12;
+        }
+        if stub_lower.contains(t) {
+            score += 4;
+        }
+    }
+    score
+}
+
+fn render_skeleton_markdown(skel: &RepoSkeleton, total_src_loc: usize) -> String {
+    let mut out = String::new();
+    let crate_dir_disp = if skel.crate_rel_dir.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        skel.crate_rel_dir.display().to_string()
+    };
+    out.push_str(&format!(
+        "Target Package: `{}` (crate_dir: `{}`, multi_crate_workspace: `{}`, head_files: {}, src_loc: {})\n",
+        skel.target_package,
+        crate_dir_disp,
+        skel.is_multi_crate_workspace,
+        skel.head_files.len(),
+        total_src_loc
+    ));
+    out.push_str(
+        "Pre-existing `HEAD` files (AmbientReadOnly unless selected as DeltaContract / Focus):\n",
+    );
+    for (rel, base) in &skel.head_files {
+        out.push_str(&format!(
+            "- `{}` ({} LOC, {} fns, {} asserts)\n",
+            rel.display(),
+            base.loc,
+            base.total_fn_count,
+            base.assertion_count
+        ));
+    }
+    out.push_str("\nPublic / Crate Signatures (`HEAD` `RepoSkeleton`):\n");
+    for (rel, base) in &skel.head_files {
+        if !rel.starts_with(skel.src_root()) || base.signature_stub.trim().is_empty() {
+            continue;
+        }
+        let block = format!(
+            "### `{}`\n```rust\n{}\n```\n",
+            rel.display(),
+            base.signature_stub.trim()
+        );
+        if out.len() + block.len() > MAX_RENDERED_SKELETON_CHARS {
+            out.push_str("// ... (additional signatures omitted to fit RF context budget)\n");
+            break;
+        }
+        out.push_str(&block);
+    }
+    out
+}

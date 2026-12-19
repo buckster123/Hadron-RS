@@ -718,11 +718,8 @@ impl HudState {
                             Some(format!("Stage-2 -> {} children", children.len()));
                     } else if let Some(sub) = unlocked_subtree {
                         p.cytokinesis_subtree = Some(sub.clone());
-                        if let Some(stem) = sub
-                            .strip_prefix("src/")
-                            .and_then(|s| s.strip_suffix("/*.rs"))
-                        {
-                            let dir = PathBuf::from("src").join(stem);
+                        if let Some(dir_str) = sub.strip_suffix("/*.rs") {
+                            let dir = PathBuf::from(dir_str);
                             if !p.owned_paths.contains(&dir) {
                                 p.owned_paths.push(dir);
                             }

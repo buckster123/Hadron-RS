@@ -233,6 +233,8 @@ async fn main() -> Result<()> {
                         workspace_path: cwd.clone(),
                         target_ring: RingKind::Lhc,
                         apply_on_extract: false,
+                        target_package: None,
+                        focus_paths: Vec::new(),
                     })
                     .await;
                 let _ = stream_task.await;

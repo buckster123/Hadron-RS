@@ -176,11 +176,20 @@ pub async fn create_bunch_worktrees(
         }
     }
 
-    // Physical beam blindness: hide integration `tests/` inside the `matter` worktree so
-    // `Matter` only sees its own unit scope and `ContractParticle`.
+    // Physical beam blindness: hide integration `tests/` inside the `matter` worktree (both at
+    // root and inside `crates/*/tests` for multi-crate workspaces) so `Matter` only sees its own
+    // unit scope and `ContractParticle`.
     let matter_tests = matter_dir.join("tests");
     if matter_tests.exists() {
         let _ = std::fs::remove_dir_all(&matter_tests);
+    }
+    if let Ok(crates_entries) = std::fs::read_dir(matter_dir.join("crates")) {
+        for entry in crates_entries.flatten() {
+            let member_tests = entry.path().join("tests");
+            if member_tests.is_dir() {
+                let _ = std::fs::remove_dir_all(member_tests);
+            }
+        }
     }
 
     Ok(BunchWorktrees {
@@ -228,7 +237,11 @@ pub async fn extract_diff_or_branch(
     };
 
     if apply_to_source {
-        copy_dir_recursive(collider_dir, source_repo)?;
+        if collider_dir.join(".git").exists() {
+            apply_git_delta_only(collider_dir, source_repo).await?;
+        } else {
+            copy_dir_recursive(collider_dir, source_repo)?;
+        }
     } else if has_valid_git_head(source_repo).await && collider_dir.join(".git").exists() {
         let branch_name = format!("hadron/{run_id}");
         let _ = Command::new("git")
@@ -257,6 +270,43 @@ pub async fn extract_diff_or_branch(
     }
 
     Ok(diff)
+}
+
+/// Copies ONLY modified/added files (and removes deleted slice files) reported by
+/// `git status --porcelain -uall -z` inside `collider_dir` back into `source_repo`, leaving all
+/// untouched files and sibling workspace crates undisturbed (`D16`).
+async fn apply_git_delta_only(collider_dir: &Path, source_repo: &Path) -> Result<()> {
+    let out = Command::new("git")
+        .args(["status", "--porcelain", "-uall", "-z"])
+        .current_dir(collider_dir)
+        .output()
+        .await?;
+    if !out.status.success() {
+        return copy_dir_recursive(collider_dir, source_repo);
+    }
+
+    for entry in out.stdout.split(|&b| b == 0) {
+        if entry.len() < 4 {
+            continue;
+        }
+        let status = &entry[..2];
+        let rel_str = String::from_utf8_lossy(&entry[3..]);
+        let rel = Path::new(rel_str.as_ref());
+        if rel.starts_with(".hadron") || rel.starts_with("target") || rel.starts_with(".git") {
+            continue;
+        }
+        let src = collider_dir.join(rel);
+        let dst = source_repo.join(rel);
+        if src.is_file() {
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(&src, &dst)?;
+        } else if (status[0] == b'D' || status[1] == b'D') && dst.is_file() {
+            let _ = std::fs::remove_file(&dst);
+        }
+    }
+    Ok(())
 }
 
 pub async fn remove_bunch_worktrees(source_repo: &Path, worktrees: &BunchWorktrees) -> Result<()> {

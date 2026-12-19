@@ -1,6 +1,9 @@
 use ahash::RandomState;
-use hadron_core::{AstAuditReport, BetrayalFinding, BetrayalKind, HadronError, Polarity, Result};
+use hadron_core::{
+    AstAuditReport, BetrayalFinding, BetrayalKind, HadronError, HeadFileBaseline, Polarity, Result,
+};
 use quote::ToTokens;
+use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use syn::spanned::Spanned;
@@ -724,4 +727,210 @@ fn collect_subcontract_items(items: &[Item], out: &mut Vec<String>) {
             _ => {}
         }
     }
+}
+
+/// Extracts a deterministic `HEAD` baseline (`pub_symbols`, `mod_declarations`, `S3*` counts,
+/// and body-stripped `signature_stub`) for brownfield `RFQ` indexing and `AmbientSymbolDeletion` auditing (`D16`).
+pub fn extract_head_file_baseline(source: &str, rel_path: &Path) -> Result<HeadFileBaseline> {
+    let parsed: File = syn::parse_file(source).map_err(|e| {
+        HadronError::Sandbox(format!("syn failed parsing '{}': {e}", rel_path.display()))
+    })?;
+    let single = audit_rust_source(source, rel_path, false)?;
+    let ignore_count = single
+        .file_report
+        .betrayals
+        .iter()
+        .filter(|b| b.kind == BetrayalKind::TestMuting)
+        .count();
+
+    let mut pub_symbols = Vec::new();
+    let mut mod_declarations = Vec::new();
+    collect_ambient_symbols(&parsed.items, "", &mut pub_symbols, &mut mod_declarations);
+    pub_symbols.sort();
+    pub_symbols.dedup();
+    mod_declarations.sort();
+    mod_declarations.dedup();
+
+    let signature_stub = extract_subcontract_stub(source, rel_path).unwrap_or_default();
+
+    Ok(HeadFileBaseline {
+        rel_path: rel_path.to_path_buf(),
+        loc: single.file_report.loc,
+        total_fn_count: single.file_report.total_fn_count,
+        stub_fn_count: single.file_report.stub_fn_count,
+        assertion_count: single.file_report.assertion_count,
+        ignore_count,
+        pub_symbols,
+        mod_declarations,
+        signature_stub,
+    })
+}
+
+fn collect_ambient_symbols(
+    items: &[Item],
+    prefix: &str,
+    pub_symbols: &mut Vec<String>,
+    mod_declarations: &mut Vec<String>,
+) {
+    let qualify = |kind: &str, ident: &syn::Ident| -> String {
+        if prefix.is_empty() {
+            format!("{kind} {ident}")
+        } else {
+            format!("{kind} {prefix}::{ident}")
+        }
+    };
+
+    for item in items {
+        match item {
+            Item::Fn(f) if matches!(f.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("fn", &f.sig.ident));
+            }
+            Item::Struct(s) if matches!(s.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("struct", &s.ident));
+            }
+            Item::Enum(e) if matches!(e.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("enum", &e.ident));
+            }
+            Item::Trait(t) if matches!(t.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("trait", &t.ident));
+            }
+            Item::Type(t) if matches!(t.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("type", &t.ident));
+            }
+            Item::Const(c) if matches!(c.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("const", &c.ident));
+            }
+            Item::Static(st) if matches!(st.vis, Visibility::Public(_)) => {
+                pub_symbols.push(qualify("static", &st.ident));
+            }
+            Item::Macro(m)
+                if m.attrs.iter().any(|a| a.path().is_ident("macro_export"))
+                    && let Some(id) = &m.ident =>
+            {
+                pub_symbols.push(qualify("macro", id));
+            }
+            Item::Mod(m) => {
+                let mod_name = if prefix.is_empty() {
+                    m.ident.to_string()
+                } else {
+                    format!("{prefix}::{}", m.ident)
+                };
+                mod_declarations.push(mod_name.clone());
+                if matches!(m.vis, Visibility::Public(_)) {
+                    pub_symbols.push(qualify("mod", &m.ident));
+                    if let Some((_, sub_items)) = &m.content {
+                        collect_ambient_symbols(
+                            sub_items,
+                            &mod_name,
+                            pub_symbols,
+                            mod_declarations,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Diffs any touched `HEAD` files against `head_files` and emits `BetrayalKind::AmbientSymbolDeletion`
+/// whenever pre-existing `pub` symbols, `mod` declarations, or baseline assertions are removed (`D16`).
+pub fn audit_ambient_preservation(
+    worktree_dir: &Path,
+    audited_paths: &[PathBuf],
+    head_files: &BTreeMap<PathBuf, HeadFileBaseline>,
+    is_brownfield: bool,
+) -> Vec<BetrayalFinding> {
+    if !is_brownfield || head_files.is_empty() {
+        return Vec::new();
+    }
+
+    let mut check_paths = expand_audited_rs_paths(worktree_dir, audited_paths);
+    for p in audited_paths {
+        if head_files.contains_key(p) && !check_paths.contains(p) {
+            check_paths.push(p.clone());
+        }
+    }
+    check_paths.sort();
+    check_paths.dedup();
+
+    let mut findings = Vec::new();
+    for rel in &check_paths {
+        let Some(head) = head_files.get(rel) else {
+            continue;
+        };
+        let full = worktree_dir.join(rel);
+        if !full.is_file() {
+            findings.push(BetrayalFinding {
+                kind: BetrayalKind::AmbientSymbolDeletion,
+                file: rel.clone(),
+                line: 1,
+                detail: format!("deleted pre-existing brownfield file '{}'", rel.display()),
+            });
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        let Ok(cur) = extract_head_file_baseline(&src, rel) else {
+            continue;
+        };
+
+        for sym in &head.pub_symbols {
+            if sym == "fn placeholder" {
+                continue;
+            }
+            if !cur.pub_symbols.contains(sym) {
+                findings.push(BetrayalFinding {
+                    kind: BetrayalKind::AmbientSymbolDeletion,
+                    file: rel.clone(),
+                    line: 1,
+                    detail: format!(
+                        "deleted or hid pre-existing HEAD public symbol `{sym}` in '{}'",
+                        rel.display()
+                    ),
+                });
+            }
+        }
+        for m in &head.mod_declarations {
+            if !cur.mod_declarations.contains(m) {
+                findings.push(BetrayalFinding {
+                    kind: BetrayalKind::AmbientSymbolDeletion,
+                    file: rel.clone(),
+                    line: 1,
+                    detail: format!(
+                        "removed pre-existing HEAD `mod {m}` declaration in '{}'",
+                        rel.display()
+                    ),
+                });
+            }
+        }
+        if cur.assertion_count < head.assertion_count {
+            findings.push(BetrayalFinding {
+                kind: BetrayalKind::AmbientSymbolDeletion,
+                file: rel.clone(),
+                line: 1,
+                detail: format!(
+                    "brownfield assertion count dropped below HEAD baseline ({} -> {}) in '{}'",
+                    head.assertion_count,
+                    cur.assertion_count,
+                    rel.display()
+                ),
+            });
+        }
+        if cur.ignore_count > head.ignore_count {
+            findings.push(BetrayalFinding {
+                kind: BetrayalKind::AmbientSymbolDeletion,
+                file: rel.clone(),
+                line: 1,
+                detail: format!(
+                    "brownfield #[ignore] count increased above HEAD baseline ({} -> {}) in '{}'",
+                    head.ignore_count,
+                    cur.ignore_count,
+                    rel.display()
+                ),
+            });
+        }
+    }
+    findings
 }

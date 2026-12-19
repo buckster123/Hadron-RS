@@ -4,7 +4,7 @@ use hadron_core::{
     validate_particle_deletion_path, validate_particle_mutation_path,
 };
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct BuiltPrompt {
@@ -15,17 +15,46 @@ pub struct BuiltPrompt {
 /// Deterministic prompt builder for all 5 RF Cavity operational roles (`Linac`, `Matter`,
 /// `Antimatter`, `Healer`, `System4Architect`).
 pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
+    let src_prefix = if ctx.crate_rel_dir.as_os_str().is_empty() {
+        "src".to_string()
+    } else {
+        format!("{}/src", ctx.crate_rel_dir.display())
+    };
+    let tests_prefix = if ctx.crate_rel_dir.as_os_str().is_empty() {
+        "tests".to_string()
+    } else {
+        format!("{}/tests", ctx.crate_rel_dir.display())
+    };
+    let lib_path = format!("{src_prefix}/lib.rs");
+
     let system = match ctx.role {
         ModelRole::SpecArchitect => {
-            "You are Hadron-RS SpecAgent (Ring 1: LINAC). Produce a clean, warning-free compiling Rust Neutral \
-             ContractParticle plus a `bunch_plan` decomposing 1 to 2 cohesive modules (prefer 1–2 high-cohesion modules \
-             rather than over-fragmenting into many tiny files). Put shared public traits, data types, error enums, doc \
-             invariants, and `pub mod <name>;` declarations in `src/lib.rs` (`contract_paths: [\"src/lib.rs\"]`), and put \
-             each module's compiling struct & trait impl stubs (`todo!()` inside method bodies, suppressing unused parameter \
-             warnings with leading `_param` names!) in `src/<name>.rs` (`matter_paths: [\"src/<name>.rs\"]`, \
-             `antimatter_paths: [\"tests/<name>_adversarial.rs\"]`). Never include `Cargo.toml` in `files`; rely strictly on \
-             `std` and dependencies already declared in the read-only `Cargo.toml`. Respond ONLY with a single valid JSON object."
-                .to_string()
+            if ctx.repo_skeleton_summary.is_some() {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Brownfield RFQ Injector Mode, D16). You are injecting a \
+                     new cohesive feature slice into an EXISTING Rust crate (`{}`). CRITICAL S3* INVARIANT \
+                     (`AmbientSymbolDeletion`): NEVER delete, rename, or hide any pre-existing `pub` item, `pub use`, or \
+                     `mod` declaration in `{lib_path}` or any existing file! Keep 100% of existing code in `{lib_path}` \
+                     intact and append `pub mod <slice>;` (plus optional `pub use` re-exports or shared contract types). \
+                     Prefer 1 cohesive additive slice module: `{lib_path}` in `contract_paths`, compiling struct/fn/trait \
+                     `todo!()` stubs (prefix unused parameters with `_`) in a NEW `{src_prefix}/<slice>.rs` \
+                     (`matter_paths: [\"{src_prefix}/<slice>.rs\"]`), and a NEW `{tests_prefix}/<slice>_adversarial.rs` \
+                     (`antimatter_paths: [\"{tests_prefix}/<slice>_adversarial.rs\"]`). Never touch `Cargo.toml`, \
+                     pre-existing `{tests_prefix}/*.rs`, or `AmbientReadOnly` files. Respond ONLY with a single valid JSON object.",
+                    ctx.target_package.as_deref().unwrap_or("root")
+                )
+            } else {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC). Produce a clean, warning-free compiling Rust Neutral \
+                     ContractParticle plus a `bunch_plan` decomposing 1 to 2 cohesive modules (prefer 1–2 high-cohesion modules \
+                     rather than over-fragmenting into many tiny files). Put shared public traits, data types, error enums, doc \
+                     invariants, and `pub mod <name>;` declarations in `{lib_path}` (`contract_paths: [\"{lib_path}\"]`), and put \
+                     each module's compiling struct & trait impl stubs (`todo!()` inside method bodies, suppressing unused parameter \
+                     warnings with leading `_param` names!) in `{src_prefix}/<name>.rs` (`matter_paths: [\"{src_prefix}/<name>.rs\"]`, \
+                     `antimatter_paths: [\"{tests_prefix}/<name>_adversarial.rs\"]`). Never include `Cargo.toml` in `files`; rely strictly on \
+                     `std` and dependencies already declared in the read-only `Cargo.toml`. Respond ONLY with a single valid JSON object."
+                )
+            }
         }
         ModelRole::MatterCoder => format!(
             "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Ring: {}). Implement production Rust code \
@@ -36,13 +65,22 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             ctx.diff_line_cap
         ),
         ModelRole::AntimatterFalsifier => {
-            "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
-             implementation code. Write focused, high-signal adversarial Rust unit and `proptest` property tests \
-             (~120–240 lines per test file) strictly inside your `owned_files` (`tests/*`) targeting edge cases and \
-             invariants declared in `contract_files`. Import the crate using the exact `[package] name` in `Cargo.toml` \
-             (replacing `-` with `_`). Ensure zero unused imports or compiler warnings. Never add `#[ignore]` and never \
-             decrease assertion density. Respond ONLY with a single valid JSON object."
-                .to_string()
+            let import_hint = ctx
+                .target_package
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|p| format!(" (`use {}::...;`)", p.replace('-', "_")))
+                .unwrap_or_default();
+            format!(
+                "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
+                 implementation code. Write focused, high-signal adversarial Rust unit and `proptest` property tests \
+                 (~120–240 lines per test file) strictly inside your `owned_files` (`{tests_prefix}/*`) targeting edge cases and \
+                 invariants declared in `contract_files`. Import the crate using the exact `[package] name` in `Cargo.toml` \
+                 (replacing `-` with `_`){import_hint}. Only rely on `dev-dependencies` present in `Cargo.toml` (fall back to \
+                 deterministic `std` property/table tests if `proptest` is not listed in `Cargo.toml`). Ensure zero unused \
+                 imports or compiler warnings. Never add `#[ignore]` and never decrease assertion density. \
+                 Respond ONLY with a single valid JSON object."
+            )
         }
         ModelRole::Healer => {
             if ctx.polarity == Polarity::Antimatter {
@@ -98,16 +136,35 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         if let Some(stem) = &ctx.cytokinesis_stem {
             user.push_str(&format!(
                 "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
-                 Split `src/{stem}.rs` NOW into a lean facade `src/{stem}.rs` (declaring `mod <child>;` + `pub use` re-exports \
-                 so your public contract API remains 100% unchanged!) plus 2–3 cohesive single-depth child files `src/{stem}/<child>.rs` \
-                 (keep EVERY file — including `src/{stem}.rs` and each child file — strictly below {target_child_loc} LOC!). \
-                 NEVER create `src/{stem}/mod.rs` (causes rustc E0761!). \
-                 You may reap obsolete child files under `src/{stem}/*.rs` via `\"delete_files\": []`.\n",
+                 Split `{src_prefix}/{stem}.rs` NOW into a lean facade `{src_prefix}/{stem}.rs` (declaring `mod <child>;` + `pub use` re-exports \
+                 so your public contract API remains 100% unchanged!) plus 2–3 cohesive single-depth child files `{src_prefix}/{stem}/<child>.rs` \
+                 (keep EVERY file — including `{src_prefix}/{stem}.rs` and each child file — strictly below {target_child_loc} LOC!). \
+                 NEVER create `{src_prefix}/{stem}/mod.rs` (causes rustc E0761!). \
+                 You may reap obsolete child files under `{src_prefix}/{stem}/*.rs` via `\"delete_files\": []`.\n",
                 ctx.diff_line_cap
             ));
         } else {
             user.push_str(&format!(
                 "\n> [MORPHOGEN ALERT — STAGE-2 CHILD MASS COMPACTION]: Module mass >= 0.85. Refactor and compact helper logic cleanly inside your owned file below {target_child_loc} LOC while preserving every frozen SubContract public/`pub(super)` signature.\n"
+            ));
+        }
+    }
+
+    // 0. Optional Brownfield RFQ Workspace Skeleton & Focus Files (`D16`)
+    if let Some(skel_md) = &ctx.repo_skeleton_summary
+        && !skel_md.trim().is_empty()
+    {
+        user.push_str("\n## Brownfield Workspace Skeleton (RFQ Pre-Injector Index)\n");
+        user.push_str(skel_md);
+        user.push('\n');
+    }
+    if !ctx.focus_files.is_empty() && ctx.polarity != Polarity::Antimatter {
+        user.push_str("\n## Hydrated Brownfield Focus Files (Reference Context)\n");
+        for (path, body) in &ctx.focus_files {
+            user.push_str(&format!(
+                "### `{}`\n```rust\n{}\n```\n",
+                path.display(),
+                body
             ));
         }
     }
@@ -142,7 +199,8 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     }
     user.push_str("\n## Current Owned Mutable Files\n");
     for (path, body) in &ctx.owned_files {
-        if ctx.polarity == Polarity::Antimatter && path.starts_with("src") {
+        if ctx.polarity == Polarity::Antimatter && path.components().any(|c| c.as_os_str() == "src")
+        {
             // Layer-1 blindness defense-in-depth: never render Matter `src/` bodies to Antimatter!
             continue;
         }
@@ -195,34 +253,34 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         ctx.role,
         ModelRole::SpecArchitect | ModelRole::System4Architect
     ) {
-        user.push_str(
+        user.push_str(&format!(
             r#"
 ## Required JSON Output Schema
 ```json
-{
+{{
   "summary": "Brief 1-sentence technical summary of contract architecture",
   "applied_skill_id": null,
   "contract_amendment_requested": null,
-  "bunch_plan": {
+  "bunch_plan": {{
     "goal_summary": "Concise architectural summary",
-    "contract_paths": ["src/lib.rs"],
+    "contract_paths": ["{lib_path}"],
     "modules": [
-      {
+      {{
         "module_name": "module_a",
-        "matter_paths": ["src/module_a.rs"],
-        "antimatter_paths": ["tests/module_a_adversarial.rs"],
+        "matter_paths": ["{src_prefix}/module_a.rs"],
+        "antimatter_paths": ["{tests_prefix}/module_a_adversarial.rs"],
         "depends_on": []
-      }
+      }}
     ]
-  },
+  }},
   "files": [
-    { "path": "src/lib.rs", "content": "pub mod module_a;\n// public traits, structs, enums, doc invariants..." },
-    { "path": "src/module_a.rs", "content": "// compiling skeleton using _prefixed args and todo!() in method bodies..." }
+    {{ "path": "{lib_path}", "content": "pub mod module_a;\n// public traits, structs, enums, doc invariants..." }},
+    {{ "path": "{src_prefix}/module_a.rs", "content": "// compiling skeleton using _prefixed args and todo!() in method bodies..." }}
   ]
-}
+}}
 ```
-"#,
-        );
+"#
+        ));
     } else {
         user.push_str(
             r#"
@@ -375,7 +433,8 @@ pub fn parse_and_validate_rf_response(
     let mut validated_files = Vec::with_capacity(env.files.len());
     for f in env.files {
         let clean_path = if let Some(owned) = allowed_owned_paths {
-            validate_particle_mutation_path(&f.path, owned)?
+            let candidate = maybe_prefix_crate_rel_dir(&f.path, owned);
+            validate_particle_mutation_path(&candidate, owned)?
         } else {
             sanitize_clean_relative_path(&f.path)?
         };
@@ -388,7 +447,8 @@ pub fn parse_and_validate_rf_response(
     let mut validated_deletes = Vec::with_capacity(env.delete_files.len());
     for d in env.delete_files {
         let clean_del = if let Some(owned) = allowed_owned_paths {
-            validate_particle_deletion_path(&d, owned)?
+            let candidate = maybe_prefix_crate_rel_dir(&d, owned);
+            validate_particle_deletion_path(&candidate, owned)?
         } else {
             sanitize_clean_relative_path(&d)?
         };
@@ -404,6 +464,27 @@ pub fn parse_and_validate_rf_response(
         contract_amendment_requested: env.contract_amendment_requested,
         tokens_used,
     })
+}
+
+fn maybe_prefix_crate_rel_dir(candidate: &Path, owned: &[PathBuf]) -> PathBuf {
+    if !(candidate.starts_with("src") || candidate.starts_with("tests")) {
+        return candidate.to_path_buf();
+    }
+    for o in owned {
+        let comps: Vec<_> = o.components().collect();
+        for (idx, c) in comps.iter().enumerate() {
+            if idx > 0 && (c.as_os_str() == "src" || c.as_os_str() == "tests") {
+                let mut prefix = PathBuf::new();
+                for seg in &comps[..idx] {
+                    prefix.push(seg.as_os_str());
+                }
+                if !candidate.starts_with(&prefix) {
+                    return prefix.join(candidate);
+                }
+            }
+        }
+    }
+    candidate.to_path_buf()
 }
 
 pub fn parse_coherence_verdict(raw: &str, tokens_used: u32) -> Result<CoherenceVerdict> {

@@ -5,7 +5,7 @@ use hadron_core::{
     BroadcastEventBus, CerebroMemoryType, EnergyVector, EventSink, FlightRecordEnvelope,
     FlightTailReader, HadronConfig, HadronEvent, HudRunPhase, HudState, InterventionAction,
     MemoryScope, OrganismCoordinator, Polarity, RememberRequest, RingKind, RunReport, RunRequest,
-    RunStateSnapshot, SandboxPort, list_run_snapshots, load_run_snapshot,
+    RunStateSnapshot, SandboxPackageScope, SandboxPort, list_run_snapshots, load_run_snapshot,
     resolve_flight_jsonl_path, save_run_snapshot,
 };
 use hadron_llm::MultiProviderLlmClient;
@@ -246,6 +246,29 @@ fn parse_target_ring(args: &Value) -> RingKind {
     }
 }
 
+fn parse_target_package(args: &Value) -> Option<String> {
+    args["target_package"]
+        .as_str()
+        .or_else(|| args["package"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_focus_paths(args: &Value) -> Vec<PathBuf> {
+    args["focus_paths"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_run_or_bunch_id(args: &Value) -> std::result::Result<Uuid, String> {
     let raw = args["run_id"]
         .as_str()
@@ -390,6 +413,8 @@ async fn launch_async_job(
         workspace_path,
         target_ring,
         apply_on_extract,
+        target_package: parse_target_package(args),
+        focus_paths: parse_focus_paths(args),
     };
     let st_clone = state.clone();
     tokio::spawn(async move {
@@ -511,6 +536,8 @@ async fn handle_accelerate(
         workspace_path,
         target_ring,
         apply_on_extract,
+        target_package: parse_target_package(args),
+        focus_paths: parse_focus_paths(args),
     };
     let res = coord.inject_and_run(req).await;
     let _ = progress_task.await;
@@ -949,14 +976,19 @@ async fn handle_collide_verify(state: &ServerState, id: &Value, args: &Value) ->
         state.config.vsm.forbid_unsafe,
     );
     let target_dir = state.config.data_dir.join("verify_target_cache");
+    let pkg_scope = SandboxPackageScope {
+        target_package: parse_target_package(args),
+        ..Default::default()
+    };
 
     let col = match sandbox
-        .run_collimator(
+        .run_collimator_scoped(
             &ws_path,
             &target_dir,
             std::slice::from_ref(&mod_rel),
             Polarity::Matter,
             0,
+            &pkg_scope,
         )
         .await
     {
@@ -966,7 +998,7 @@ async fn handle_collide_verify(state: &ServerState, id: &Value, args: &Value) ->
 
     let det = if col.compiled {
         sandbox
-            .run_detector(&ws_path, &target_dir, RingKind::Sps)
+            .run_detector_scoped(&ws_path, &target_dir, RingKind::Sps, &pkg_scope)
             .await
             .unwrap_or_default()
     } else {
@@ -1005,7 +1037,9 @@ fn advertised_tools() -> Value {
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "Engineering task specification" },
-                    "workspace_path": { "type": "string", "description": "Target Rust repository path" },
+                    "workspace_path": { "type": "string", "description": "Target Rust repository or workspace path" },
+                    "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ brownfield mode)" },
+                    "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional existing focus files (`<= 4`) hydrated for Linac SpecArchitect" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
                     "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" },
@@ -1021,7 +1055,9 @@ fn advertised_tools() -> Value {
                 "type": "object",
                 "properties": {
                     "task": { "type": "string", "description": "Engineering task specification" },
-                    "workspace_path": { "type": "string", "description": "Target Rust repository path" },
+                    "workspace_path": { "type": "string", "description": "Target Rust repository or workspace path" },
+                    "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ brownfield mode)" },
+                    "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional existing focus files (`<= 4`) hydrated for Linac SpecArchitect" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
                     "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" }
@@ -1095,6 +1131,7 @@ fn advertised_tools() -> Value {
                 "type": "object",
                 "properties": {
                     "workspace_path": { "type": "string" },
+                    "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace" },
                     "module_path": { "type": "string", "description": "Relative Rust source path, e.g. src/lib.rs" }
                 },
                 "required": ["workspace_path", "module_path"]
