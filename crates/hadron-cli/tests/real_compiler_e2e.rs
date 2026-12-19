@@ -478,3 +478,363 @@ edition = "2024"
     assert!(frame_str.contains("HADRON-RS SYNCHROTRON"));
     assert!(frame_str.contains("src/adder/*.rs"));
 }
+
+/// Real `rustc` + `Landlock` E2E verification for `v0.4-rc` (`D14` / `DISPATCH #005` Pillar 3):
+/// 1. Stage-1 Cytokinesis splits `src/engine.rs` into `src/engine/{clamp,norm,scale}.rs` (3 children,
+///    `aggregate_loc >= 2 * mass_ceiling_loc`).
+/// 2. Stage-2 Inter-Particle Fission freezes `src/engine.rs` + `syn`-extracted `pub`/`pub(super)`
+///    signatures into `Bunch.sub_contracts`, transitions parent `engine` to `ParticleStatus::Fissioned`,
+///    and spawns 3 child `Particle`s (`engine::clamp`, `engine::norm`, `engine::scale`).
+/// 3. Concurrent `PS` wave (`permits >= 2`) runs `engine::scale` (which intentionally emits a broken
+///    type error `K = 0.00`!) simultaneously alongside `engine::clamp` (`K = 1.00`) over isolated
+///    `Last-Known-Good` (`LKG`) scratch overlays — proving `engine::scale`'s error does NOT poison
+///    `engine::clamp`'s concurrent `cargo check`, and `engine::scale` self-heals from `pending_draft`!
+/// 4. `SPS` catches a runtime panic inside `src/engine/clamp.rs`, surgically quarantines ONLY
+///    `engine::clamp` (leaving `engine::norm` and `engine::scale` untouched!), heals via `SubContract`,
+///    and extracts at `LHC` with `FISS` + `EXTR` HUD badges!
+#[tokio::test]
+async fn real_rustc_stage2_fission_freezes_subcontract_isolates_concurrent_lkg_draft_and_heals_child_in_sps()
+ {
+    use hadron_core::{ParticleStatus, Polarity};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("stage2_fission_crate");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::write(
+        repo_dir.join("Cargo.toml"),
+        r#"[package]
+name = "stage2-engine"
+version = "0.1.0"
+edition = "2024"
+"#,
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "pub fn placeholder() {}\n").unwrap();
+
+    struct Stage2FissionLlm {
+        scale_child_calls: AtomicU32,
+        sps_healer_calls: AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for Stage2FissionLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<hadron_core::ModelDescriptor>> {
+            ScriptedMockLlmClient::new(vec![], 0.98).list_models().await
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &hadron_core::RfPromptContext,
+        ) -> hadron_core::Result<hadron_core::RfImpulseResponse> {
+            use hadron_core::{
+                BunchPlan, FileMutation, ModelRole, PlannedModule, RfImpulseResponse,
+            };
+            use std::path::PathBuf;
+
+            // Layer-1/3 Blindness check: Antimatter must NEVER receive SubContract entries!
+            if ctx.polarity == Polarity::Antimatter {
+                assert!(
+                    !ctx.contract_files
+                        .keys()
+                        .any(|k| k.to_string_lossy().contains("SUBCONTRACT")),
+                    "SubContract signatures leaked into Antimatter prompt!"
+                );
+            }
+
+            match ctx.role {
+                ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                    summary: "Freeze SignalEngine contract".into(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "3-stage signal pipeline".into(),
+                        contract_paths: vec![PathBuf::from("src/lib.rs")],
+                        modules: vec![PlannedModule {
+                            module_name: "engine".into(),
+                            matter_paths: vec![PathBuf::from("src/engine.rs")],
+                            antimatter_paths: vec![PathBuf::from("tests/engine_adversarial.rs")],
+                            depends_on: vec![],
+                        }],
+                    }),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/lib.rs"),
+                            content: "pub mod engine;\n\npub trait SignalEngine {\n    fn process(&self, val: u32, factor: u32, cap: u32) -> u32;\n}\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/engine.rs"),
+                            content: "use crate::SignalEngine;\n\npub struct Pipeline;\n\nimpl SignalEngine for Pipeline {\n    fn process(&self, _val: u32, _factor: u32, _cap: u32) -> u32 {\n        todo!()\n    }\n}\n".into(),
+                        },
+                    ],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 280,
+                }),
+                ModelRole::MatterCoder => {
+                    if ctx.module_name == "engine" {
+                        if ctx.cytokinesis_stem.as_deref() == Some("engine") {
+                            // Stage-1 split into facade + 3 child files totaling >= 2 * 16 = 32 LOC,
+                            // where `scale.rs` (15 LOC) and `clamp.rs` (15 LOC) have mass >= 0.85
+                            // while `norm.rs` (6 LOC) is already lean (< 0.85)!
+                            Ok(RfImpulseResponse {
+                                summary: "Split src/engine.rs into norm, scale, and clamp children"
+                                    .into(),
+                                bunch_plan: None,
+                                files: vec![
+                                    FileMutation {
+                                        path: PathBuf::from("src/engine.rs"),
+                                        content: "mod clamp;\nmod norm;\nmod scale;\npub use clamp::Pipeline;\n"
+                                            .into(),
+                                    },
+                                    FileMutation {
+                                        path: PathBuf::from("src/engine/norm.rs"),
+                                        content: "pub(super) fn normalize_input(v: u32) -> u32 {\n    if v == 0 {\n        0\n    } else {\n        v\n    }\n}\n"
+                                            .into(),
+                                    },
+                                    FileMutation {
+                                        path: PathBuf::from("src/engine/scale.rs"),
+                                        content: "use super::norm::normalize_input;\n\nfn step_a(x: u32) -> u32 {\n    x\n}\n\nfn step_b(x: u32) -> u32 {\n    x\n}\n\nfn step_c(x: u32) -> u32 {\n    x\n}\n\npub(super) fn scale_signal(v: u32, factor: u32) -> u32 {\n    let clean = normalize_input(v);\n    let a = step_a(clean);\n    let b = step_b(a);\n    let c = step_c(b);\n    c.saturating_mul(factor)\n}\n"
+                                            .into(),
+                                    },
+                                    FileMutation {
+                                        path: PathBuf::from("src/engine/clamp.rs"),
+                                        content: "use super::scale::scale_signal;\nuse crate::SignalEngine;\n\npub struct Pipeline;\n\nfn pre_cap(c: u32) -> u32 {\n    c\n}\n\nfn post_cap(v: u32, lim: u32) -> u32 {\n    v.min(lim)\n}\n\nimpl SignalEngine for Pipeline {\n    fn process(&self, val: u32, factor: u32, cap: u32) -> u32 {\n        let scaled = scale_signal(val, factor);\n        let lim = pre_cap(cap);\n        post_cap(scaled, lim)\n    }\n}\n"
+                                            .into(),
+                                    },
+                                ],
+                                delete_files: vec![],
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                tokens_used: 340,
+                            })
+                        } else {
+                            // Wave 1: monolithic 20-LOC file > mass_ceiling_loc (16) -> unlocks Stage-1!
+                            Ok(RfImpulseResponse {
+                                summary: "Initial monolithic Pipeline (>16 LOC)".into(),
+                                bunch_plan: None,
+                                files: vec![FileMutation {
+                                    path: PathBuf::from("src/engine.rs"),
+                                    content: "use crate::SignalEngine;\n\npub struct Pipeline;\n\nfn norm(v: u32) -> u32 {\n    v\n}\n\nfn scale(v: u32, f: u32) -> u32 {\n    norm(v).saturating_mul(f)\n}\n\nfn clamp(v: u32, c: u32) -> u32 {\n    if v > c {\n        c\n    } else {\n        v\n    }\n}\n\nimpl SignalEngine for Pipeline {\n    fn process(&self, val: u32, factor: u32, cap: u32) -> u32 {\n        clamp(scale(val, factor), cap)\n    }\n}\n".into(),
+                                }],
+                                delete_files: vec![],
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                tokens_used: 260,
+                            })
+                        }
+                    } else if ctx.module_name == "engine::scale" {
+                        // Verify SubContract was injected into child Matter particle!
+                        assert!(
+                            ctx.contract_files.contains_key(std::path::Path::new("src/engine.rs")),
+                            "Stage-2 child must see frozen src/engine.rs anchor in contract_files"
+                        );
+                        assert!(
+                            ctx.contract_files
+                                .keys()
+                                .any(|k| k.to_string_lossy().contains("SIBLING SUBCONTRACT SIGNATURES")),
+                            "Stage-2 child must see sibling SubContract signature stubs"
+                        );
+
+                        let attempt = self.scale_child_calls.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            // Wave 3: Intentionally emit a broken Rust type error concurrently with `engine::clamp`!
+                            Ok(RfImpulseResponse {
+                                summary: "Broken draft in engine::scale (testing LKG isolation)".into(),
+                                bunch_plan: None,
+                                files: vec![FileMutation {
+                                    path: PathBuf::from("src/engine/scale.rs"),
+                                    content: "pub(super) fn scale_signal(_v: u32, _factor: u32) -> u32 {\n    \"BROKEN_SCALE_DRAFT_TYPE_MISMATCH\"\n}\n".into(),
+                                }],
+                                delete_files: vec![],
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                tokens_used: 120,
+                            })
+                        } else {
+                            // Wave 4: Verify `pending_draft` preserved our exact broken draft text!
+                            let draft_seen = &ctx.owned_files[std::path::Path::new("src/engine/scale.rs")];
+                            assert!(
+                                draft_seen.contains("BROKEN_SCALE_DRAFT_TYPE_MISMATCH"),
+                                "Particle::pending_draft must preserve K=0.0 draft for next self-heal orbit, got: {draft_seen}"
+                            );
+                            Ok(RfImpulseResponse {
+                                summary: "Compacted clean engine::scale preserving pub(super) signature".into(),
+                                bunch_plan: None,
+                                files: vec![FileMutation {
+                                    path: PathBuf::from("src/engine/scale.rs"),
+                                    content: "use super::norm::normalize_input;\n\npub(super) fn scale_signal(v: u32, factor: u32) -> u32 {\n    normalize_input(v).saturating_mul(factor)\n}\n".into(),
+                                }],
+                                delete_files: vec![],
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                tokens_used: 130,
+                            })
+                        }
+                    } else if ctx.module_name == "engine::clamp" {
+                        // Runs CONCURRENTLY in Wave 3 alongside broken `engine::scale`!
+                        // Compiles cleanly (`K == 1.00`) despite sibling's broken draft, while carrying
+                        // a runtime `cap == 0` panic inside `src/engine/clamp.rs` so SPS tests child-level quarantine!
+                        Ok(RfImpulseResponse {
+                            summary: "Compacted engine::clamp (with subtle zero-cap panic for SPS)".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/engine/clamp.rs"),
+                                content: "use super::scale::scale_signal;\nuse crate::SignalEngine;\n\npub struct Pipeline;\n\nimpl SignalEngine for Pipeline {\n    fn process(&self, val: u32, factor: u32, cap: u32) -> u32 {\n        assert!(cap > 0, \"zero cap edge bug in clamp.rs\");\n        scale_signal(val, factor).min(cap)\n    }\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 140,
+                        })
+                    } else {
+                        panic!("Unexpected MatterCoder call on module `{}`", ctx.module_name);
+                    }
+                }
+                ModelRole::AntimatterFalsifier => Ok(RfImpulseResponse {
+                    summary: "Adversarial tests including cap == 0 edge case".into(),
+                    bunch_plan: None,
+                    files: vec![FileMutation {
+                        path: PathBuf::from("tests/engine_adversarial.rs"),
+                        content: "use stage2_engine::SignalEngine;\nuse stage2_engine::engine::Pipeline;\n\n#[test]\nfn handles_scaling_saturation_and_zero_cap() {\n    let p = Pipeline;\n    assert_eq!(p.process(6, 7, 100), 42);\n    assert_eq!(p.process(50, 10, 100), 100);\n    assert_eq!(p.process(10, 5, 0), 0);\n}\n".into(),
+                    }],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 210,
+                }),
+                ModelRole::Healer => {
+                    self.sps_healer_calls.fetch_add(1, Ordering::SeqCst);
+                    // Surgical child attribution: ONLY `engine::clamp` owns `src/engine/clamp.rs` where panic fired!
+                    assert_eq!(
+                        ctx.module_name, "engine::clamp",
+                        "SPS Healer must surgically target ONLY `engine::clamp`, got `{}`",
+                        ctx.module_name
+                    );
+                    assert!(
+                        ctx.contract_files.contains_key(std::path::Path::new("src/engine.rs")),
+                        "SPS Healer on Stage-2 child must also receive frozen SubContract"
+                    );
+                    Ok(RfImpulseResponse {
+                        summary: "Remove bogus cap > 0 assert so cap == 0 clamps cleanly to 0".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("src/engine/clamp.rs"),
+                            content: "use super::scale::scale_signal;\nuse crate::SignalEngine;\n\npub struct Pipeline;\n\nimpl SignalEngine for Pipeline {\n    fn process(&self, val: u32, factor: u32, cap: u32) -> u32 {\n        scale_signal(val, factor).min(cap)\n    }\n}\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 150,
+                    })
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &hadron_core::CoherenceRequest,
+        ) -> hadron_core::Result<hadron_core::CoherenceVerdict> {
+            Ok(hadron_core::CoherenceVerdict {
+                coherence_score: 0.98,
+                rationale: "Stage-2 Fission + LKG overlay + child SPS heal verified".into(),
+                tokens_used: 90,
+            })
+        }
+    }
+
+    let mut cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    cfg.morphogens.mass_ceiling_loc = 16;
+
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(Stage2FissionLlm {
+        scale_child_calls: AtomicU32::new(0),
+        sps_healer_calls: AtomicU32::new(0),
+    });
+    let bus = Arc::new(BroadcastEventBus::default());
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Implement SignalEngine 3-stage pipeline".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+        })
+        .await
+        .unwrap();
+
+    assert!(report.extracted);
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(
+        llm.scale_child_calls.load(Ordering::SeqCst),
+        2,
+        "engine::scale should fail Wave 3 (isolated in pending_draft) and heal on Wave 4"
+    );
+    assert_eq!(
+        llm.sps_healer_calls.load(Ordering::SeqCst),
+        1,
+        "SPS must wake ONLY `engine::clamp` once (zero bystander Healer calls)"
+    );
+
+    // Parent `engine` must have `ParticleStatus::Fissioned` with 3 children, and `Bunch.sub_contracts` len == 1
+    let bunch = &report.snapshot.bunches[0];
+    assert_eq!(bunch.sub_contracts.len(), 1);
+    assert_eq!(bunch.sub_contracts[0].stem, "engine");
+    assert_eq!(bunch.sub_contracts[0].child_signatures.len(), 3);
+
+    let parent_p = report
+        .snapshot
+        .particles
+        .iter()
+        .find(|p| p.module_name == "engine" && p.polarity == Polarity::Matter)
+        .unwrap();
+    assert!(
+        matches!(parent_p.status, ParticleStatus::Fissioned { ref children } if children.len() == 3)
+    );
+
+    for child_name in ["engine::clamp", "engine::norm", "engine::scale"] {
+        let cp = report
+            .snapshot
+            .particles
+            .iter()
+            .find(|p| p.module_name == child_name)
+            .unwrap();
+        assert_eq!(cp.status, ParticleStatus::Extracted);
+        assert_eq!(cp.parent_id, Some(parent_p.id));
+    }
+
+    // Verify Flight Recorder folds `FISS` badge on parent and `EXTR` on all 3 children!
+    let flight_path = hadron_core::resolve_flight_jsonl_path(
+        &tmp.path().join("hadron_data"),
+        Some(&repo_dir),
+        None,
+    )
+    .unwrap();
+    let mut reader = hadron_core::FlightTailReader::new(flight_path.clone());
+    let mut hud = hadron_core::HudState::new();
+    for env in reader.poll_next_batch().unwrap() {
+        hud.apply_envelope(&env);
+    }
+    let hud_parent = hud
+        .particles
+        .iter()
+        .find(|p| p.module_name == "engine" && p.polarity == Polarity::Matter)
+        .unwrap();
+    assert_eq!(hud_parent.station_badge, "FISS");
+    let view = hadron_tui::HudViewState::new(
+        hadron_tui::HudModeKind::Replay,
+        flight_path.display().to_string(),
+    );
+    let rendered = hadron_tui::render_hud_snapshot_string(&hud, &view, 140, 38).unwrap();
+    assert!(rendered.contains("FISS") && rendered.contains("engine::clamp"));
+}

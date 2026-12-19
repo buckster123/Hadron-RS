@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
@@ -184,6 +184,11 @@ pub enum ParticleStatus {
     },
     /// Successfully extracted from target ring as verified production artifact.
     Extracted,
+    /// Stage-2 Inter-Particle Fission (`D14`): parent subtree froze its `SubContract` and was
+    /// replaced in active scheduling and ring barriers by concurrent child `Particle`s.
+    Fissioned {
+        children: Vec<Uuid>,
+    },
     /// Aborted via P6 Beam Dump (apoptosis); memory recorded in Cerebro.
     Apoptosed {
         ring: RingKind,
@@ -230,6 +235,16 @@ pub struct Particle {
     pub cytokinesis_orbits_used: u32,
     #[serde(default)]
     pub max_single_file_loc: usize,
+    /// Optional parent `Particle` ID when spawned via Stage-2 Inter-Particle Fission (`D14`).
+    #[serde(default)]
+    pub parent_id: Option<Uuid>,
+    /// Isolated unpromoted candidate files (`kinetic < 1.0`) held out of `last_green_snapshot`
+    /// so concurrent `PS` siblings never suffer collateral `cargo check` failures (`D14`).
+    #[serde(default)]
+    pub pending_draft: BTreeMap<PathBuf, String>,
+    /// Unlocked child paths deleted inside `pending_draft` awaiting `kinetic == 1.0` commit.
+    #[serde(default)]
+    pub pending_deletions: Vec<PathBuf>,
     /// Bounded ring buffer of canonical AST hashes for S2 cycle detection.
     pub recent_ast_hashes: VecDeque<u64>,
     pub last_pub_api_hash: u64,
@@ -272,6 +287,9 @@ impl Particle {
             cytokinesis_unlocked: false,
             cytokinesis_orbits_used: 0,
             max_single_file_loc: 0,
+            parent_id: None,
+            pending_draft: BTreeMap::new(),
+            pending_deletions: Vec::new(),
             recent_ast_hashes: VecDeque::with_capacity(8),
             last_pub_api_hash: 0,
             active_diagnostics: Vec::new(),
@@ -283,6 +301,12 @@ impl Particle {
             created_at: now,
             updated_at: now,
         }
+    }
+
+    /// Returns `true` when this particle has undergone Stage-2 Inter-Particle Fission (`D14`)
+    /// and been replaced in scheduling, morphogens, and ring barriers by its child particles.
+    pub fn is_fissioned(&self) -> bool {
+        matches!(self.status, ParticleStatus::Fissioned { .. })
     }
 
     /// Returns `<stem>` if this `Matter` particle owns an anchor `src/<stem>.rs` eligible for
@@ -448,6 +472,17 @@ pub enum DiagnosticLevel {
     BetrayalViolation,
 }
 
+/// Frozen Stage-2 Inter-Particle Fission interface (`D14`): read-only `src/<stem>.rs` anchor
+/// facade plus `syn`-extracted `pub` / `pub(super)` / `pub(crate)` child item signatures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubContract {
+    pub parent_particle_id: Uuid,
+    pub stem: String,
+    pub anchor_path: PathBuf,
+    pub anchor_source: String,
+    pub child_signatures: BTreeMap<PathBuf, String>,
+}
+
 /// Synchrotron RF Bucket grouping coupled particles sharing a ContractParticle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bunch {
@@ -462,6 +497,16 @@ pub struct Bunch {
     pub antimatter_particles: Vec<Uuid>,
     /// Adjacency edges (`upstream_particle_id -> downstream_particle_id`) for morphogen diffusion.
     pub dependency_edges: Vec<(Uuid, Uuid)>,
+    /// Read-only Stage-2 `SubContract`s frozen when multi-file subtrees fission into child particles.
+    #[serde(default)]
+    pub sub_contracts: Vec<SubContract>,
+    /// Last-Known-Good (`LKG`) compiling `Matter` file snapshot (`path -> raw bytes`), updated
+    /// strictly on `Linac` contract freeze and `kinetic == 1.0` `PS` commits (`D14`).
+    #[serde(skip)]
+    pub last_green_snapshot: BTreeMap<PathBuf, Vec<u8>>,
+    /// Monotonic counter incremented each time a `kinetic == 1.0` `Matter` commit advances `LKG`.
+    #[serde(default)]
+    pub lkg_generation: u32,
     pub worktree_root: PathBuf,
 }
 

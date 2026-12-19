@@ -195,6 +195,38 @@ pub trait SandboxPort: Send + Sync {
         baseline_assertions: usize,
     ) -> Result<AstAuditReport>;
 
+    /// Extracts `pub` / `pub(super)` / `pub(crate)` item signature stubs from Rust source files
+    /// for Stage-2 Inter-Particle Fission `SubContract` freezing (`D14`).
+    fn extract_subcontract_signatures(
+        &self,
+        source_files: &BTreeMap<PathBuf, String>,
+    ) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(source_files
+            .iter()
+            .map(|(p, src)| {
+                let sigs = src
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with("pub"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (p.clone(), sigs)
+            })
+            .collect())
+    }
+
+    /// Materializes an isolated per-orbit scratch worktree at `overlay_dir` hydrated from
+    /// `base_worktree` + `lkg_files` (`rel_path -> bytes`), wiping `managed_roots` before
+    /// writing `lkg_files` so uncommitted sibling drafts never poison `cargo check` (`D14`).
+    async fn prepare_lkg_overlay(
+        &self,
+        base_worktree: &Path,
+        overlay_dir: &Path,
+        managed_roots: &[&str],
+        lkg_files: &BTreeMap<PathBuf, Vec<u8>>,
+    ) -> Result<()> {
+        materialize_lkg_overlay_default(base_worktree, overlay_dir, managed_roots, lkg_files)
+    }
+
     async fn extract_verified_diff(
         &self,
         source_repo: &Path,
@@ -208,6 +240,56 @@ pub trait SandboxPort: Send + Sync {
         source_repo: &Path,
         worktrees: &BunchWorktrees,
     ) -> Result<()>;
+}
+
+fn copy_base_tree_for_overlay(src: &Path, dst: &Path) -> Result<()> {
+    if !src.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == "target" || name == ".git" || name == ".hadron" {
+            continue;
+        }
+        let ty = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        if ty.is_dir() {
+            copy_base_tree_for_overlay(&src_path, &dst_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn materialize_lkg_overlay_default(
+    base_worktree: &Path,
+    overlay_dir: &Path,
+    managed_roots: &[&str],
+    lkg_files: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    if overlay_dir.exists() {
+        let _ = std::fs::remove_dir_all(overlay_dir);
+    }
+    copy_base_tree_for_overlay(base_worktree, overlay_dir)?;
+    for root in managed_roots {
+        let target = overlay_dir.join(root);
+        if target.exists() {
+            let _ = std::fs::remove_dir_all(&target);
+        }
+    }
+    for (rel, bytes) in lkg_files {
+        let dst = overlay_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dst, bytes)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

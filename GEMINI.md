@@ -10,7 +10,7 @@ description: "Project operating charter for Hadron-RS — locked decisions, 8-cr
 
 Bootstrapped `2026-12-19` from `~/Projects/Launchpad-RS/`. Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D13`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D14`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../CerebroCortex-RS` (external cognitive substrate via `hadron-cerebro`, never forked) · `../ApexOS-RS` (downstream `/etc/agentd/plugins.toml` plugin host).
 
@@ -53,6 +53,7 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D10` holds full rationa
 - **Stage-1 Cytokinesis & Wave-EMA `S3Homeostat` (`D11`):** Compiling `Matter` modules hitting `mass >= 0.85` unlock single-depth `src/<stem>/<child>.rs` (`mod.rs` banned to prevent `E0761`) with `max_single_file_loc` mass quenching and a 2-orbit `diff_cap` exemption; `S3` uses bunch-normalized Asymmetric Wave-EMA + AIMD permit rebound.
 - **Sequenced Flight Recorder & UI-Agnostic `HudState` (`D12`):** Every run writes monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `latest.jsonl`) folded by pure `hadron_core::hud::HudState` (shared across `hadron-tui` `ratatui` HUD, `hadron_poll`, and future 3D GPU collider HUDs).
 - **Async MCP Supervisor Lifecycle & `CerebroMode::Auto` (`D13`):** `hadron-mcp` exposes non-blocking `hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` tools for `ApexOS-RS` (`agentd`), and `hadron-cerebro` defaults to `CerebroMode::Auto` (probing authenticated `cerebro-api` `:8765/health` for 0 MB duplicate BGE RSS before `cerebro-mcp` stdio fallback).
+- **Stage-2 Inter-Particle Fission & `LKG` Overlay (`D14`):** Compiling Stage-1 subtrees (`>= 3` children & `>= 2 * mass_ceiling_loc` or re-crossed `mass >= 0.85`) freeze `src/<stem>.rs` + `syn`-extracted `pub`/`pub(super)` signatures into `Bunch.sub_contracts`, transition the parent to `ParticleStatus::Fissioned`, and run concurrent `PS` permits over `last_green_snapshot` (`LKG`) scratch overlays (`pending_draft` isolation until `K == 1.0`).
 
 ---
 

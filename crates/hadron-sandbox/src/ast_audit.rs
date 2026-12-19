@@ -557,3 +557,171 @@ fn collect_pub_items(items: &[Item], out: &mut Vec<String>) {
         }
     }
 }
+
+fn is_subcontract_visible(vis: &Visibility) -> bool {
+    match vis {
+        Visibility::Public(_) => true,
+        Visibility::Restricted(r) => !r.path.is_ident("self"),
+        Visibility::Inherited => false,
+    }
+}
+
+/// Extracts `pub`, `pub(super)`, and `pub(crate)` item signature stubs via `syn` (stripping
+/// private helpers, `pub(self)` items, and function bodies) for Stage-2 `SubContract` freezing (`D14`).
+pub fn extract_subcontract_stub(source: &str, rel_path: &Path) -> Result<String> {
+    let parsed: File = syn::parse_file(source).map_err(|e| {
+        HadronError::Sandbox(format!(
+            "syn failed parsing subcontract '{}': {e}",
+            rel_path.display()
+        ))
+    })?;
+    let mut lines = Vec::new();
+    collect_subcontract_items(&parsed.items, &mut lines);
+    Ok(lines.join("\n"))
+}
+
+fn collect_subcontract_items(items: &[Item], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            Item::Use(u) if is_subcontract_visible(&u.vis) => {
+                let mut cloned = u.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Fn(f) if is_subcontract_visible(&f.vis) => {
+                out.push(format!(
+                    "{} {};",
+                    f.vis.to_token_stream(),
+                    f.sig.to_token_stream()
+                ));
+            }
+            Item::Struct(s) if is_subcontract_visible(&s.vis) => {
+                let mut cloned = s.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                for field in &mut cloned.fields {
+                    retain_non_doc_attrs(&mut field.attrs);
+                }
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Enum(e) if is_subcontract_visible(&e.vis) => {
+                let mut cloned = e.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                for v in &mut cloned.variants {
+                    retain_non_doc_attrs(&mut v.attrs);
+                }
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Trait(t) if is_subcontract_visible(&t.vis) => {
+                let mut sigs = Vec::new();
+                for ti in &t.items {
+                    match ti {
+                        TraitItem::Fn(tf) => {
+                            sigs.push(format!("{};", tf.sig.to_token_stream()));
+                        }
+                        TraitItem::Type(tt) => {
+                            sigs.push(tt.to_token_stream().to_string());
+                        }
+                        TraitItem::Const(tc) => {
+                            sigs.push(format!("const {}: {};", tc.ident, tc.ty.to_token_stream()));
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(format!(
+                    "{} trait {}{} {{ {} }}",
+                    t.vis.to_token_stream(),
+                    t.ident,
+                    t.generics.to_token_stream(),
+                    sigs.join(" ")
+                ));
+            }
+            Item::Impl(imp) => {
+                let self_ty = imp.self_ty.to_token_stream().to_string();
+                let gen_str = imp.generics.to_token_stream().to_string();
+                let where_str = imp
+                    .generics
+                    .where_clause
+                    .as_ref()
+                    .map(|w| format!(" {}", w.to_token_stream()))
+                    .unwrap_or_default();
+                if let Some((_, tr_path, _)) = &imp.trait_ {
+                    let mut sigs = Vec::new();
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(imf) = ii {
+                            sigs.push(format!("{};", imf.sig.to_token_stream()));
+                        }
+                    }
+                    out.push(format!(
+                        "impl{gen_str} {} for {self_ty}{where_str} {{ {} }}",
+                        tr_path.to_token_stream(),
+                        sigs.join(" ")
+                    ));
+                } else {
+                    let mut visible_sigs = Vec::new();
+                    for ii in &imp.items {
+                        match ii {
+                            ImplItem::Fn(imf) if is_subcontract_visible(&imf.vis) => {
+                                visible_sigs.push(format!(
+                                    "{} {};",
+                                    imf.vis.to_token_stream(),
+                                    imf.sig.to_token_stream()
+                                ));
+                            }
+                            ImplItem::Const(imc) if is_subcontract_visible(&imc.vis) => {
+                                visible_sigs.push(format!(
+                                    "{} const {}: {};",
+                                    imc.vis.to_token_stream(),
+                                    imc.ident,
+                                    imc.ty.to_token_stream()
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !visible_sigs.is_empty() {
+                        out.push(format!(
+                            "impl{gen_str} {self_ty}{where_str} {{ {} }}",
+                            visible_sigs.join(" ")
+                        ));
+                    }
+                }
+            }
+            Item::Type(t) if is_subcontract_visible(&t.vis) => {
+                let mut cloned = t.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Const(c) if is_subcontract_visible(&c.vis) => {
+                out.push(format!(
+                    "{} const {}: {};",
+                    c.vis.to_token_stream(),
+                    c.ident,
+                    c.ty.to_token_stream()
+                ));
+            }
+            Item::Static(st) if is_subcontract_visible(&st.vis) => {
+                out.push(format!(
+                    "{} static {}: {};",
+                    st.vis.to_token_stream(),
+                    st.ident,
+                    st.ty.to_token_stream()
+                ));
+            }
+            Item::Mod(m) if is_subcontract_visible(&m.vis) => {
+                if let Some((_, sub_items)) = &m.content {
+                    let mut sub_out = Vec::new();
+                    collect_subcontract_items(sub_items, &mut sub_out);
+                    out.push(format!(
+                        "{} mod {} {{ {} }}",
+                        m.vis.to_token_stream(),
+                        m.ident,
+                        sub_out.join(" ")
+                    ));
+                } else {
+                    out.push(format!("{} mod {};", m.vis.to_token_stream(), m.ident));
+                }
+            }
+            _ => {}
+        }
+    }
+}

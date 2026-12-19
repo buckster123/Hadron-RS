@@ -546,6 +546,7 @@ fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
 
     let stn_color = match p.station_badge.as_str() {
         "EXTR" => Color::Green,
+        "FISS" => Color::LightMagenta,
         "DUMP" => Color::Red,
         "HEAL" | "RETRY" => Color::LightRed,
         "LOCK" => Color::Yellow,

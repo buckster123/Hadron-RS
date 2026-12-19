@@ -48,9 +48,16 @@ pub fn tick_morphogens(
     let mut prev_state: HashMap<Uuid, MorphogenState> = HashMap::with_capacity(particles.len());
 
     for p in particles.iter() {
+        if p.is_fissioned() {
+            continue;
+        }
         let idx = graph.add_node(p.id);
         node_map.insert(p.id, idx);
         prev_state.insert(p.id, p.morphogens);
+    }
+
+    if node_map.is_empty() {
+        return MorphogenTickReport::default();
     }
 
     for &(upstream, downstream) in dependency_edges {
@@ -62,6 +69,9 @@ pub fn tick_morphogens(
     let mut report = MorphogenTickReport::default();
 
     for p in particles.iter_mut() {
+        if p.is_fissioned() {
+            continue;
+        }
         let cur = prev_state[&p.id];
         let node_idx = node_map[&p.id];
         let imp = impulses.get(&p.id);

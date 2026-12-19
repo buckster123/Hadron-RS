@@ -98,6 +98,8 @@ pub struct HudParticleRow {
     pub quarantined: bool,
     pub extracted: bool,
     pub apoptosed: bool,
+    #[serde(default)]
+    pub fissioned: bool,
     pub orbit: u32,
     pub energy: EnergyVector,
     pub composite: f32,
@@ -241,9 +243,12 @@ impl HudState {
             orbits_sum = orbits_sum.saturating_add(p.orbit_count);
             let extracted = matches!(p.status, ParticleStatus::Extracted);
             let apoptosed = matches!(p.status, ParticleStatus::Apoptosed { .. });
+            let fissioned = matches!(p.status, ParticleStatus::Fissioned { .. });
             let quarantined = matches!(p.status, ParticleStatus::Quarantined { .. });
             let phase_locked = matches!(p.status, ParticleStatus::PhaseLocked { .. });
-            let badge = if extracted {
+            let badge = if fissioned {
+                "FISS"
+            } else if extracted {
                 "EXTR"
             } else if apoptosed {
                 "DUMP"
@@ -254,13 +259,16 @@ impl HudState {
             } else {
                 "QUAD"
             };
-            let subtree = p
-                .cytokinesis_unlocked
-                .then(|| {
-                    p.primary_cytokinesis_stem()
-                        .map(|s| format!("src/{s}/*.rs"))
-                })
-                .flatten();
+            let subtree = if let ParticleStatus::Fissioned { children } = &p.status {
+                Some(format!("Stage-2 -> {} children", children.len()))
+            } else {
+                p.cytokinesis_unlocked
+                    .then(|| {
+                        p.primary_cytokinesis_stem()
+                            .map(|s| format!("src/{s}/*.rs"))
+                    })
+                    .flatten()
+            };
             let last_summary = p.history.last().map(|h| h.summary.clone());
             let last_diag = p
                 .active_diagnostics
@@ -278,6 +286,7 @@ impl HudState {
                 quarantined,
                 extracted,
                 apoptosed,
+                fissioned,
                 orbit: p.orbit_count,
                 energy: p.energy,
                 composite: p.energy.composite(st.current_ring),
@@ -450,7 +459,7 @@ impl HudState {
                 self.phase_locked_ids = phase_locked_particles.iter().copied().collect();
                 for p in &mut self.particles {
                     p.phase_locked = self.phase_locked_ids.contains(&p.id);
-                    if p.phase_locked && !p.extracted && !p.apoptosed {
+                    if p.phase_locked && !p.extracted && !p.apoptosed && !p.fissioned {
                         p.station_badge = "LOCK".to_string();
                     }
                 }
@@ -587,7 +596,7 @@ impl HudState {
                 self.active_antimatter = None;
                 self.phase_locked_ids.clear();
                 for p in &mut self.particles {
-                    if p.polarity != Polarity::Neutral {
+                    if p.polarity != Polarity::Neutral && !p.fissioned {
                         p.ring = *to;
                         p.phase_locked = false;
                         if !p.extracted && !p.apoptosed {
@@ -638,19 +647,27 @@ impl HudState {
             }
             HadronEvent::ParticleFission {
                 parent_id,
+                children,
                 mass,
                 unlocked_subtree,
                 max_file_loc,
                 ..
             } => {
                 let mut mod_label = parent_id.to_string();
+                let is_stage2 = !children.is_empty();
                 if let Some(p) = self.particles.iter_mut().find(|p| p.id == *parent_id) {
                     mod_label = p.module_name.clone();
                     p.morphogens.mass = *mass;
                     if *max_file_loc > 0 {
                         p.max_file_loc = *max_file_loc;
                     }
-                    if let Some(sub) = unlocked_subtree {
+                    if is_stage2 {
+                        p.fissioned = true;
+                        p.phase_locked = false;
+                        p.station_badge = "FISS".to_string();
+                        p.cytokinesis_subtree =
+                            Some(format!("Stage-2 -> {} children", children.len()));
+                    } else if let Some(sub) = unlocked_subtree {
                         p.cytokinesis_subtree = Some(sub.clone());
                         if let Some(stem) = sub
                             .strip_prefix("src/")
@@ -663,7 +680,12 @@ impl HudState {
                         }
                     }
                 }
-                let msg = if let Some(sub) = unlocked_subtree {
+                let msg = if is_stage2 {
+                    format!(
+                        "Stage-2 Inter-Particle Fission: `{mod_label}` spawned {} child particles (SubContract frozen)",
+                        children.len()
+                    )
+                } else if let Some(sub) = unlocked_subtree {
                     format!(
                         "Stage-1 Cytokinesis unlocked `{sub}` on `{mod_label}` (mass={mass:.2}, max_loc={max_file_loc})"
                     )
@@ -791,6 +813,9 @@ impl HudState {
 
                 let final_ring = self.current_ring;
                 for p in &mut self.particles {
+                    if p.fissioned {
+                        continue;
+                    }
                     if *extracted && !p.apoptosed {
                         p.extracted = true;
                         p.station_badge = "EXTR".to_string();
@@ -854,6 +879,7 @@ impl HudState {
             quarantined: false,
             extracted: false,
             apoptosed: false,
+            fissioned: false,
             orbit: 0,
             energy: EnergyVector::default(),
             composite: 0.0,

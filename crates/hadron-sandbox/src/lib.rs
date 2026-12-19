@@ -12,6 +12,7 @@ use hadron_core::{
     AstAuditReport, BunchWorktrees, CollimatorReport, DetectorReport, DiagnosticLevel,
     FileMutation, LandlockStatus, Polarity, Result, RingKind, SandboxPort, StructuredDiagnostic,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
@@ -257,6 +258,18 @@ impl SandboxPort for LocalSandboxAdapter {
             baseline_assertions,
             self.forbid_unsafe,
         )
+    }
+
+    fn extract_subcontract_signatures(
+        &self,
+        source_files: &BTreeMap<PathBuf, String>,
+    ) -> Result<BTreeMap<PathBuf, String>> {
+        let mut out = BTreeMap::new();
+        for (path, src) in source_files {
+            let stub = ast_audit::extract_subcontract_stub(src, path)?;
+            out.insert(path.clone(), stub);
+        }
+        Ok(out)
     }
 
     async fn extract_verified_diff(
@@ -618,6 +631,147 @@ fn catches_off_by_one() {
         assert!(
             span.contains("off-by-one counterexample") && span.contains("left"),
             "Detector must capture panic & assertion counterexample for Healer, got: {span:?}"
+        );
+    }
+
+    #[test]
+    fn subcontract_extractor_captures_pub_and_pub_super_signatures_without_bodies_or_private_fns() {
+        let sandbox =
+            LocalSandboxAdapter::new(PathBuf::from("/tmp"), SandboxConfig::default(), true);
+        let mut files = BTreeMap::new();
+        files.insert(
+            PathBuf::from("src/breaker/token_bucket.rs"),
+            r#"
+pub struct TokenBucket {
+    capacity: u64,
+    tokens: u64,
+}
+
+impl TokenBucket {
+    pub fn new(capacity: u64) -> Self {
+        let secret_local = capacity.saturating_mul(1);
+        Self { capacity: secret_local, tokens: secret_local }
+    }
+
+    pub(super) fn try_acquire(&mut self, cost: u64) -> bool {
+        if self.tokens >= cost {
+            self.tokens -= cost;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn internal_refill_math(x: u64) -> u64 {
+        x + 999999
+    }
+}
+
+pub(crate) fn clamp_rate(r: u64) -> u64 {
+    r.min(10_000)
+}
+
+pub(self) fn module_private_helper() -> u32 {
+    42
+}
+"#
+            .to_string(),
+        );
+
+        let extracted = sandbox.extract_subcontract_signatures(&files).unwrap();
+        let stub = &extracted[Path::new("src/breaker/token_bucket.rs")];
+
+        assert!(stub.contains("pub struct TokenBucket"));
+        assert!(stub.contains("pub fn new"));
+        assert!(stub.contains("try_acquire"));
+        assert!(stub.contains("clamp_rate"));
+        assert!(
+            !stub.contains("secret_local") && !stub.contains("999999"),
+            "method bodies must be stripped from SubContract signatures: {stub}"
+        );
+        assert!(
+            !stub.contains("internal_refill_math") && !stub.contains("module_private_helper"),
+            "private and pub(self) helpers must not appear in SubContract: {stub}"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_lkg_overlays_isolate_broken_sibling_draft_during_parallel_cargo_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base_wt = tmp.path().join("base_matter");
+        let shared_target = tmp.path().join("shared_target");
+        make_mini_crate(&base_wt, "pub mod alpha;\npub mod beta;\n");
+        std::fs::write(base_wt.join("src/alpha.rs"), "pub fn a() -> u32 { 1 }\n").unwrap();
+        std::fs::write(base_wt.join("src/beta.rs"), "pub fn b() -> u32 { 2 }\n").unwrap();
+
+        let mut lkg: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+        lkg.insert(
+            PathBuf::from("src/lib.rs"),
+            b"pub mod alpha;\npub mod beta;\n".to_vec(),
+        );
+        lkg.insert(
+            PathBuf::from("src/alpha.rs"),
+            b"pub fn a() -> u32 { 1 }\n".to_vec(),
+        );
+        lkg.insert(
+            PathBuf::from("src/beta.rs"),
+            b"pub fn b() -> u32 { 2 }\n".to_vec(),
+        );
+
+        let sandbox =
+            LocalSandboxAdapter::new(tmp.path().to_path_buf(), SandboxConfig::default(), true);
+        let overlay_a = tmp.path().join("overlay_alpha");
+        let overlay_b = tmp.path().join("overlay_beta");
+
+        sandbox
+            .prepare_lkg_overlay(&base_wt, &overlay_a, &["src"], &lkg)
+            .await
+            .unwrap();
+        sandbox
+            .prepare_lkg_overlay(&base_wt, &overlay_b, &["src"], &lkg)
+            .await
+            .unwrap();
+
+        // Alpha writes a broken type error (K = 0.0), Beta writes clean compiling code (K = 1.0)!
+        let owned_a = vec![PathBuf::from("src/alpha.rs")];
+        let owned_b = vec![PathBuf::from("src/beta.rs")];
+        sandbox
+            .apply_owned_mutations(
+                &overlay_a,
+                &owned_a,
+                &[FileMutation {
+                    path: PathBuf::from("src/alpha.rs"),
+                    content: "pub fn a() -> u32 { \"BROKEN_SIBLING_TYPE_ERROR\" }\n".into(),
+                }],
+                &[],
+            )
+            .await
+            .unwrap();
+        sandbox
+            .apply_owned_mutations(
+                &overlay_b,
+                &owned_b,
+                &[FileMutation {
+                    path: PathBuf::from("src/beta.rs"),
+                    content: "pub fn b() -> u32 { 42 }\n".into(),
+                }],
+                &[],
+            )
+            .await
+            .unwrap();
+
+        // Run both cargo check + clippy collimators CONCURRENTLY sharing `shared_target`!
+        let (col_a, col_b) = tokio::join!(
+            sandbox.run_collimator(&overlay_a, &shared_target, &owned_a, Polarity::Matter, 0),
+            sandbox.run_collimator(&overlay_b, &shared_target, &owned_b, Polarity::Matter, 0),
+        );
+        let col_a = col_a.unwrap();
+        let col_b = col_b.unwrap();
+
+        assert!(!col_a.compiled, "Alpha broken draft must fail collimator");
+        assert!(
+            col_b.compiled && col_b.ast_audit.kinetic_score(col_b.compiled) == 1.0,
+            "Beta must achieve K == 1.00 concurrently without collateral poisoning from Alpha! Got: {col_b:?}"
         );
     }
 }
