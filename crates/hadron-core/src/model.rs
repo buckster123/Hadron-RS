@@ -609,6 +609,17 @@ pub struct DetectorReport {
     pub diagnostics: Vec<StructuredDiagnostic>,
 }
 
+/// Final per-particle energy/LOC summary carried on `HadronEvent::RunCompleted` (`D15`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HudParticleFinal {
+    pub particle_id: Uuid,
+    pub energy: EnergyVector,
+    pub composite: f32,
+    pub morphogens: MorphogenState,
+    pub max_file_loc: usize,
+    pub loc: usize,
+}
+
 /// Streaming telemetry events emitted by `OrganismCoordinator` over `EventSink`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -628,6 +639,12 @@ pub enum HadronEvent {
         polarity: Polarity,
         ring: RingKind,
         owned_paths: Vec<PathBuf>,
+        #[serde(default)]
+        initial_energy: Option<EnergyVector>,
+        #[serde(default)]
+        initial_morphogens: Option<MorphogenState>,
+        #[serde(default)]
+        initial_loc: Option<(usize, usize)>,
     },
     OctantEntered {
         run_id: Uuid,
@@ -741,6 +758,10 @@ pub enum HadronEvent {
         branch_or_patch: Option<String>,
         total_orbits: u32,
         total_tokens: u64,
+        #[serde(default)]
+        final_energy: Option<EnergyVector>,
+        #[serde(default)]
+        final_particles: Vec<HudParticleFinal>,
     },
 }
 

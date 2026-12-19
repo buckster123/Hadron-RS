@@ -389,15 +389,33 @@ impl HudState {
                 polarity,
                 ring,
                 owned_paths,
+                initial_energy,
+                initial_morphogens,
+                initial_loc,
                 ..
             } => {
-                self.ensure_particle(
+                let row = self.ensure_particle(
                     *particle_id,
                     module_name,
                     *polarity,
                     *ring,
                     owned_paths.clone(),
                 );
+                if let Some(e) = initial_energy {
+                    row.energy = *e;
+                    row.composite = e.composite(*ring);
+                    if e.kinetic >= 1.0 && !row.extracted && !row.apoptosed && !row.fissioned {
+                        row.octant = Octant::Quadrupole;
+                        row.station_badge = "QUAD".to_string();
+                    }
+                }
+                if let Some(m) = initial_morphogens {
+                    row.morphogens = *m;
+                }
+                if let Some((max_loc, tot_loc)) = initial_loc {
+                    row.max_file_loc = *max_loc;
+                    row.loc = *tot_loc;
+                }
             }
             HadronEvent::OctantEntered {
                 particle_id,
@@ -493,9 +511,26 @@ impl HudState {
                 top_diagnostic,
                 ..
             } => {
-                if self.particles.iter().any(|p| p.id == *particle_id)
-                    && !module_name.starts_with("collider::")
-                {
+                if module_name.starts_with("collider::") {
+                    // Retroactive `D15` backfill for `ORB == 0` Stage-2 children in pre-`v0.5` flight logs:
+                    // a passing full-bunch `collider::sps` / `collider::lhc` collimation proves `K = 1.00`!
+                    if *compiled && *error_count == 0 && *betrayals == 0 {
+                        let collider_focus = (1.0 - 0.10 * (*warning_count as f32)).clamp(0.2, 1.0);
+                        for p in &mut self.particles {
+                            if p.polarity == Polarity::Matter
+                                && !p.fissioned
+                                && !p.apoptosed
+                                && p.orbit == 0
+                                && p.energy.kinetic == 0.0
+                            {
+                                p.energy.kinetic = 1.0;
+                                p.energy.focus = p.energy.focus.max(collider_focus);
+                                p.energy.coherence = p.energy.coherence.max(0.85);
+                                p.composite = p.energy.composite(p.ring);
+                            }
+                        }
+                    }
+                } else if self.particles.iter().any(|p| p.id == *particle_id) {
                     let row =
                         self.ensure_particle(*particle_id, module_name, *polarity, *ring, vec![]);
                     row.loc = *loc;
@@ -546,6 +581,20 @@ impl HudState {
                 self.last_collision_passed = Some(*passed);
                 self.collision_passed_tests = *passed_tests;
                 self.collision_total_tests = *total_tests;
+
+                if *passed {
+                    let det_lum = if *total_tests == 0 {
+                        1.0
+                    } else {
+                        (*passed_tests as f32 / *total_tests as f32).clamp(0.0, 1.0)
+                    };
+                    for p in &mut self.particles {
+                        if p.polarity != Polarity::Neutral && !p.fissioned && !p.apoptosed {
+                            p.energy.luminosity = p.energy.luminosity.max(det_lum);
+                            p.composite = p.energy.composite(p.ring);
+                        }
+                    }
+                }
 
                 let fail_suffix = top_failure
                     .as_deref()
@@ -797,6 +846,8 @@ impl HudState {
                 branch_or_patch,
                 total_orbits,
                 total_tokens,
+                final_energy,
+                final_particles,
                 ..
             } => {
                 self.phase = if *extracted {
@@ -812,6 +863,23 @@ impl HudState {
                 self.active_antimatter = None;
 
                 let final_ring = self.current_ring;
+                for fp in final_particles {
+                    if let Some(p) = self
+                        .particles
+                        .iter_mut()
+                        .find(|p| p.id == fp.particle_id && !p.fissioned)
+                    {
+                        p.energy = fp.energy;
+                        p.composite = fp.composite;
+                        p.morphogens = fp.morphogens;
+                        if fp.max_file_loc > 0 {
+                            p.max_file_loc = fp.max_file_loc;
+                            p.loc = fp.loc.max(fp.max_file_loc);
+                        }
+                    }
+                }
+
+                let verified_coherence = final_energy.map(|e| e.coherence).unwrap_or(0.80);
                 for p in &mut self.particles {
                     if p.fissioned {
                         continue;
@@ -819,10 +887,17 @@ impl HudState {
                     if *extracted && !p.apoptosed {
                         p.extracted = true;
                         p.station_badge = "EXTR".to_string();
-                        if matches!(final_ring, RingKind::Sps | RingKind::Lhc)
-                            && p.polarity != Polarity::Neutral
-                        {
-                            p.energy.luminosity = p.energy.luminosity.max(1.0);
+                        if final_particles.is_empty() && p.polarity != Polarity::Neutral {
+                            if p.orbit == 0 && p.energy.kinetic == 0.0 {
+                                p.energy.kinetic = 1.0;
+                                p.energy.focus = p.energy.focus.max(1.0);
+                            }
+                            if matches!(final_ring, RingKind::Sps | RingKind::Lhc) {
+                                p.energy.luminosity = p.energy.luminosity.max(1.0);
+                                if p.energy.coherence == 0.0 {
+                                    p.energy.coherence = verified_coherence;
+                                }
+                            }
                             p.composite = p.energy.composite(final_ring);
                         }
                     } else if !*extracted && !p.extracted {
@@ -952,6 +1027,9 @@ mod tests {
                 polarity: Polarity::Matter,
                 ring: RingKind::Ps,
                 owned_paths: vec![PathBuf::from("src/breaker.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
             },
             HadronEvent::ParticleSpawned {
                 run_id,
@@ -961,6 +1039,9 @@ mod tests {
                 polarity: Polarity::Antimatter,
                 ring: RingKind::Ps,
                 owned_paths: vec![PathBuf::from("tests/breaker_adversarial.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
             },
             HadronEvent::RingTransition {
                 run_id,
@@ -1012,6 +1093,8 @@ mod tests {
                 branch_or_patch: Some(format!("hadron/{run_id}")),
                 total_orbits: 8,
                 total_tokens: 315_388,
+                final_energy: None,
+                final_particles: Vec::new(),
             },
         ];
 
@@ -1037,5 +1120,161 @@ mod tests {
         assert_eq!(hud.s3_ema_sparkline.last().copied(), Some(80));
         assert_eq!(hud.collision_passed_tests, 16);
         assert!(!hud.feed.is_empty());
+    }
+
+    #[test]
+    fn d15_seeds_orb_zero_stage2_children_and_retroactively_backfills_legacy_v04_logs() {
+        let run_id = Uuid::new_v4();
+        let bunch_id = Uuid::new_v4();
+        let parent_id = Uuid::new_v4();
+        let child_seeded = Uuid::new_v4();
+        let child_legacy = Uuid::new_v4();
+        let contract_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        // Simulate one v0.5 forward-seeded child AND one legacy v0.4 `ORB == 0` child (parsed from JSON without `initial_*`)!
+        let legacy_spawn_json = serde_json::json!({
+            "type": "particle_spawned",
+            "run_id": run_id,
+            "bunch_id": bunch_id,
+            "particle_id": child_legacy,
+            "module_name": "telemetry::ring",
+            "polarity": "matter",
+            "ring": "ps",
+            "owned_paths": ["src/telemetry/ring.rs"]
+        });
+        let legacy_spawn: HadronEvent = serde_json::from_value(legacy_spawn_json).unwrap();
+
+        let legacy_done_json = serde_json::json!({
+            "type": "run_completed",
+            "run_id": run_id,
+            "extracted": true,
+            "branch_or_patch": "hadron/test",
+            "total_orbits": 5,
+            "total_tokens": 120000
+        });
+        let legacy_done: HadronEvent = serde_json::from_value(legacy_done_json).unwrap();
+
+        let events = vec![
+            HadronEvent::RunStarted {
+                run_id,
+                task: "Test D15 ORB=0 seeding & backfill".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: parent_id,
+                module_name: "telemetry".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/telemetry.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: child_seeded,
+                module_name: "telemetry::auditor".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/telemetry/auditor.rs")],
+                initial_energy: Some(EnergyVector {
+                    kinetic: 1.0,
+                    focus: 1.0,
+                    luminosity: 0.80,
+                    coherence: 0.80,
+                }),
+                initial_morphogens: Some(MorphogenState {
+                    churn: 0.0,
+                    inflammation: 0.0,
+                    mass: 0.54,
+                    atp_pressure: 0.0,
+                }),
+                initial_loc: Some((92, 92)),
+            },
+            legacy_spawn,
+            HadronEvent::ParticleFission {
+                run_id,
+                parent_id,
+                children: vec![child_seeded, child_legacy],
+                mass: 0.50,
+                unlocked_subtree: Some("Stage-2 SubContract src/telemetry.rs".into()),
+                max_file_loc: 92,
+            },
+            HadronEvent::RingTransition {
+                run_id,
+                bunch_id,
+                from: RingKind::Ps,
+                to: RingKind::Sps,
+            },
+            HadronEvent::CollimatorCompleted {
+                run_id,
+                particle_id: contract_id,
+                module_name: "collider::sps".into(),
+                polarity: Polarity::Neutral,
+                ring: RingKind::Sps,
+                compiled: true,
+                error_count: 0,
+                warning_count: 0,
+                total_fn_count: 20,
+                stub_fn_count: 0,
+                assertion_count: 50,
+                loc: 500,
+                max_file_loc: 120,
+                betrayals: 0,
+                top_diagnostic: None,
+            },
+            HadronEvent::DetectorCompleted {
+                run_id,
+                ring: RingKind::Sps,
+                passed: true,
+                passed_tests: 8,
+                total_tests: 8,
+                failed_tests: 0,
+                timed_out: false,
+                top_failure: None,
+            },
+            HadronEvent::RingTransition {
+                run_id,
+                bunch_id,
+                from: RingKind::Sps,
+                to: RingKind::Lhc,
+            },
+            legacy_done,
+        ];
+
+        let mut hud = HudState::new();
+        for (i, ev) in events.into_iter().enumerate() {
+            hud.apply_envelope(&FlightRecordEnvelope {
+                seq: (i + 1) as u64,
+                timestamp: now,
+                run_id,
+                event: ev,
+            });
+        }
+
+        let seeded_row = hud.particles.iter().find(|p| p.id == child_seeded).unwrap();
+        assert_eq!(seeded_row.orbit, 0);
+        assert_eq!(seeded_row.loc, 92);
+        assert_eq!(seeded_row.max_file_loc, 92);
+        assert!((seeded_row.morphogens.mass - 0.54).abs() < 1e-4);
+        assert_eq!(seeded_row.energy.kinetic, 1.0);
+        assert_eq!(seeded_row.energy.luminosity, 1.0);
+        assert!(seeded_row.composite >= 0.95);
+
+        let legacy_row = hud.particles.iter().find(|p| p.id == child_legacy).unwrap();
+        assert_eq!(legacy_row.orbit, 0);
+        assert_eq!(legacy_row.energy.kinetic, 1.0);
+        assert_eq!(legacy_row.energy.focus, 1.0);
+        assert_eq!(legacy_row.energy.luminosity, 1.0);
+        assert!(
+            legacy_row.composite >= 0.95,
+            "legacy v0.4 ORB=0 child must retroactively backfill to >=0.95, got {}",
+            legacy_row.composite
+        );
     }
 }

@@ -30,9 +30,9 @@ pub use hud::{
 pub use model::{
     AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,
     DetectorReport, DiagnosticLevel, DumpReason, EnergyVector, FileMutation, HadronEvent,
-    MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule, Polarity,
-    RingKind, RunStateSnapshot, StructuredDiagnostic, SubContract, sanitize_clean_relative_path,
-    validate_particle_deletion_path, validate_particle_mutation_path,
+    HudParticleFinal, MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus,
+    PlannedModule, Polarity, RingKind, RunStateSnapshot, StructuredDiagnostic, SubContract,
+    sanitize_clean_relative_path, validate_particle_deletion_path, validate_particle_mutation_path,
 };
 pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 pub use ports::{

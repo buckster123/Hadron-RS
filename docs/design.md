@@ -144,6 +144,38 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.6 `v0.5` Wire & Schema Extensions (`D15` HUD Seeding, `D16` `RFQ` Brownfield, `D17` `System 4`)
+
+### 4.6.1 `D15` Zero-Orbit (`ORB = 0`) HUD Seeding & Terminal Parity (`v0.5-alpha`)
+- **`HadronEvent::ParticleSpawned`** adds backward-compatible `#[serde(default)]` fields:
+  - `initial_energy: Option<EnergyVector>`
+  - `initial_morphogens: Option<MorphogenState>`
+  - `initial_loc: Option<(usize, usize)>` (`(max_file_loc, total_loc)`)
+- **`HadronEvent::RunCompleted`** adds backward-compatible `#[serde(default)]` fields:
+  - `final_energy: Option<EnergyVector>`
+  - `final_particles: Vec<HudParticleFinal>` (`{ particle_id, energy, composite, morphogens, max_file_loc, loc }`)
+- **Retroactive `HudState::apply_envelope` Backfill** (keeps `v0.4.0` JSONL logs lossless):
+  - Passing full-bunch `CollimatorCompleted` (`module_name` starting with `"collider::"`, `compiled && error_count == 0 && betrayals == 0`) backfills `kinetic = 1.0` and `focus = focus.max(collider_focus)` onto active (`!fissioned && !apoptosed`) `Polarity::Matter` rows where `orbit == 0 && energy.kinetic == 0.0`.
+  - Passing `DetectorCompleted` updates `luminosity` + `composite` on active non-`Neutral` rows; `RunCompleted` applies `final_particles` when present or backfills verified `coherence`/`luminosity` onto extracted legacy rows.
+
+### 4.6.2 `D16` `RFQ` Pre-Injector & Brownfield Multi-Crate Workspaces (`v0.5-beta`)
+- **`RunRequest` / CLI / MCP Extensions**:
+  - `target_package: Option<String>` (`hadron run --package <name>`, MCP `target_package`)
+  - `focus_paths: Vec<PathBuf>` (`hadron run --focus <path>`, MCP `focus_paths`)
+- **Deterministic `RfqIndexer` (`RepoSkeleton`)**:
+  - Runs `cargo metadata --no-deps --format-version 1` to resolve `workspace_root` vs. `target_package` (`target_crate_rel_dir`), extracts `syn` `pub`/`pub(crate)` signature skeletons + per-file `HEAD` `S3*` baseline (`baseline_fns`, `baseline_stubs`, `baseline_assertions`, `baseline_ignores`), selects top-4 BM25/symbol-ranked `focus_files`, and runs a pre-Linac `cargo check -p <target_package> --tests` sanity gate.
+  - Enforces `BetrayalKind::AmbientSymbolDeletion` whenever a touched existing file deletes/hides pre-existing `HEAD` `pub` items or `mod` declarations, drops assertions below `HEAD`, or adds `#[ignore]`.
+
+### 4.6.3 `D17` `D3`-Firewalled VSM `System 4` Contract Amendment Loop (`v0.5-rc`)
+- **`AmendmentPetition`**: `{ symbol: String, compiler_code: Option<String>, rationale: String }` (sanitized to `<= 500` chars with fenced/inline raw implementation code blocks stripped before crossing into `System4Arbitrator`).
+- **`System4Verdict`**:
+  - `RejectPetition { target_beam: Polarity, binding_ruling: String }`
+  - `ClarifySemantics { updated_contract_files: Vec<FileMutation>, rationale: String }`
+  - `AmendSignatures { updated_contract_files: Vec<FileMutation>, mutated_symbols: Vec<String>, rationale: String }`
+- **`HadronEvent::ContractAmended`**: `{ run_id, bunch_id, epoch: u32, kind: String, mutated_symbols: Vec<String>, summary: String }`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.

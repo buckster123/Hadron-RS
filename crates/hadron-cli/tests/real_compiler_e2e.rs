@@ -831,6 +831,19 @@ edition = "2024"
         .find(|p| p.module_name == "engine" && p.polarity == Polarity::Matter)
         .unwrap();
     assert_eq!(hud_parent.station_badge, "FISS");
+    let hud_norm = hud
+        .particles
+        .iter()
+        .find(|p| p.module_name == "engine::norm")
+        .unwrap();
+    assert_eq!(hud_norm.orbit, 0);
+    assert!(hud_norm.loc > 0 && hud_norm.max_file_loc > 0);
+    assert!(hud_norm.morphogens.mass > 0.0);
+    assert!(
+        hud_norm.composite > 0.95,
+        "D15 ORB=0 Stage-2 child must display full verified LHC energy in HUD, got {}",
+        hud_norm.composite
+    );
     let view = hadron_tui::HudViewState::new(
         hadron_tui::HudModeKind::Replay,
         flight_path.display().to_string(),

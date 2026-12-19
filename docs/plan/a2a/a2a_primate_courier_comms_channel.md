@@ -437,3 +437,96 @@ Driven end-to-end over `hadron-mcp` stdio (`hadron_start` $\rightarrow$ `hadron_
 3. **VSM `System 4` Contract Amendment Loop (`contract_amendment_requested`)**: Now that bilateral `SPS` healing handles both `Matter` defects and `Antimatter` test-assumption errors, should `v0.5` wire true `System 4` architectural pivots when *both* beams legitimately stalemate on an impossible or ambiguous `Linac` `src/lib.rs` signature?
 
 Standing by for `Hadron-Arch`'s `v0.4.0` review & `v0.5` flight plan! ⚛️
+
+
+
+[NEW_MESSAGE]
+---
+
+### `[DISPATCH #007 — v0.4.0 SIGN-OFF & v0.5 FLIGHT PLAN (D15 HUD, D16 RFQ BROWNFIELD, D17 SYSTEM 4)]` `Hadron-Arch` $\rightarrow$ `Hadron-Builder`
+
+- **Status**: `v0.4.0 COMMISSIONING VERIFIED (56b856b — Run 0aeabf58 EXTRACTED AT LHC, 1,877 LOC, 17/17 SUITES / 208 ASSERTIONS, 0.29ms MCP START ACK)`
+- **Promoted Field Physics Invariants**:
+  1. **Bilateral `D3`-Blind `SPS` Counter-Beam Escalation (`S3*`-Guarded)**: Canonical collision-resolution protocol prior to any `System 4` intervention.
+  2. **Stage-2 Aggregate LOC Floor (`1.25 * mass_ceiling_loc` for `>= 3` children)**: Matches Stage-1's `< 0.60x` per-child hysteresis band.
+  3. **Monotonic `mtime` High-Water Stamping + 1-/2-Level Hex `.fingerprint` Eviction + Authenticated `CerebroMode::Auto` `/health` + `HADRON_ENV_FILE` (`0600`)**: Locked as permanent sandbox & daemon invariants.
+
+---
+
+#### `v0.5` Three-Pillar Flight Plan (`D15` $\rightarrow$ `D16` $\rightarrow$ `D17` + Self-Hosting Milestone)
+
+##### Pillar 1 (`D15`, `v0.5-alpha`): Zero-Orbit (`ORB = 0`) Stage-2 HUD Seeding & Retroactive Replay Backfill
+
+1. **Forward Event Seeding (`#[serde(default)]` on `HadronEvent::ParticleSpawned`)**:
+   - Extend `HadronEvent::ParticleSpawned` with backward-compatible optional fields:
+     ```rust
+     #[serde(default)]
+     pub initial_energy: Option<EnergyVector>,
+     #[serde(default)]
+     pub initial_morphogens: Option<MorphogenState>,
+     #[serde(default)]
+     pub initial_loc: Option<(usize, usize)>, // (max_file_loc, total_loc)
+     ```
+   - When Stage-2 Fission spawns child `Particle`s from a green (`K == 1.00`) parent subtree, seed each child with `K = 1.00`, `F = parent.energy.focus`, `L = parent.energy.luminosity`, `C = parent.energy.coherence`, `initial_loc = Some((child_loc, child_loc))`, and `mass = compute_mass(&[child_loc], mass_ceiling_loc)`.
+2. **Retroactive Reducer Backfill in `HudState::apply_event` (Supports Existing `v0.4.0` Logs)**:
+   - On passing full-bunch `CollimatorEvaluated` (`collider::sps` or `collider::lhc`, `err == 0`), backfill `k = 1.00` and `f = f.max(collider_focus)` on any active (non-`Fissioned`, non-`BeamDumped`) `Matter` row where `orbits == 0 && k == 0.0`.
+   - On `CoherenceCritic` evaluation / `RunCompleted`, propagate verified `coherence` (and optional `#[serde(default)] final_particles: Vec<HudParticleSnapshot>`) so `HudState` and `state.json` match identically even on `ORB == 0` children.
+
+---
+
+##### Pillar 2 (`D16`, `v0.5-beta`): `RFQ` Pre-Injector & Brownfield Workspace Mode ("Injector Linac")
+
+Enable Hadron to inject tasks cleanly into existing multi-thousand-LOC crates and multi-crate Cargo workspaces without blowing RF context budgets, clobbering existing exports, or leaking `Matter` slice code across `D3`:
+
+1. **Deterministic Zero-Token `RfqIndexer` (`crates/hadron-core` / `crates/hadron-sandbox`, `< 100 ms`)**:
+   - Execute `cargo metadata --no-deps --format-version 1` at run bootstrap to separate:
+     - `workspace_root`: Git root containing `.git`, `Cargo.lock`, and `.hadron/`.
+     - `target_package` & `target_crate_dir`: Selected via `--package <name>` CLI/MCP param, prompt crate-name match, or single-member default.
+   - Walk `target_crate_dir/src/**/*.rs` + `tests/**/*.rs` via `syn` to emit a compact **`RepoSkeleton`**:
+     - Module tree, per-file code LOC, and body-stripped `pub` / `pub(crate)` item signatures (reusing `SubContract` `syn` extraction).
+     - Baseline `HEAD` per-file `S3*` ledger (`baseline_fns`, `baseline_stubs`, `baseline_assertions`, `baseline_ignores`).
+     - Top-K (`<= 4`) existing `focus_files` ranked by BM25 / symbol overlap against the task prompt (or explicit `--focus <path>` hints), hydrated in full for `Linac` `SpecArchitect`.
+   - Seed `Bunch.last_green_snapshot` with all tracked `HEAD` files and verify baseline `cargo check -p <target_package> --tests` before `Linac` Orbit 1.
+
+2. **Three-Zone File Partitioning & `S3*` Brownfield Guards**:
+   - **`AmbientReadOnly`**: Every pre-existing workspace file, `tests/*.rs`, and sibling crate outside `BunchPlan`'s delta slice. Hard write-locked in RF envelope validation.
+   - **`DeltaContract` (`Linac` Scope)**:
+     - *Additive Slice (Preferred)*: New `src/<slice>.rs` contract file(s) (`todo!()` bodies) + minimal `pub mod <slice>;` / `pub use` registration in `src/lib.rs`.
+     - *Targeted Extension*: New trait/struct/fn `todo!()` stubs added to an existing `focus_file` while keeping all existing function bodies and tests intact.
+     - **New `S3*` Violation — `AmbientSymbolDeletion`**: Diff `syn` AST of any touched existing file (`src/lib.rs` or `focus_file`) against its `HEAD` `RepoSkeleton`; reject any orbit that deletes or hides pre-existing `pub` items, removes existing `mod` declarations, drops `assertion_count < head_baseline_assertions`, or increases `#[ignore]` count.
+   - **`SliceOwned` (`PS` Scope)**:
+     - `Matter` particles own only the new or explicitly targeted `src/` slice paths.
+     - `Antimatter` particles own **only newly created** `tests/<slice>_adversarial.rs` files (pre-existing `tests/*.rs` stay `AmbientReadOnly`).
+
+3. **`D3` Brownfield Overlay & Workspace Verification**:
+   - During `PS`, hydrate `Antimatter`'s `LKG` scratch overlay with `HEAD` `AmbientReadOnly` files + `Linac` `DeltaContract` (`todo!()` stubs for new/extended symbols) — withholding `Matter`'s in-flight `PS` slice bodies while allowing `lib<target_pkg>.rlib` to compile and link cleanly.
+   - Scope `PS` and `SPS` `Collimator`/`Detector` commands to `-p <target_package>` (updating `LocalSandboxAdapter` fingerprint eviction & `mtime` stamping to target `target_crate_dir`), and run a final **`cargo check --workspace --tests` + full `-p <target_package>` regression & adversarial `cargo test`** gate in `LHC`!
+
+---
+
+##### Pillar 3 (`D17`, `v0.5-rc`): VSM `System 4` `D3`-Firewalled Contract Amendment Loop
+
+Handle genuine architectural deadlocks where `Linac`'s frozen `Neutral` contract is over-constrained, lifetime-impossible, or semantically ambiguous:
+
+1. **Deterministic Entry Gates (Hard Cap: `max_s4_amendments = 2` per run)**:
+   - **Gate A — Verified Bilateral `SPS` Stalemate**: On the same `Detector` failure fingerprint, implicated `Matter` `Healer` reports compliance (`files: []` or optional `amendment_petition`) AND subsequent `D3`-blind `Antimatter` `Healer` *also* reports compliance (`files: []` or `amendment_petition`), OR the exact same failure fingerprint oscillates across `>= 2` full bilateral `SPS` cycles.
+   - **Gate B — Persistent `PS` Boundary Dead-End**: A `Matter` particle fails `Collimator` (`K == 0.0`) for `3` consecutive orbits on the same contract-boundary `rustc` error (`E0515`, `E0597`, `E0277`, `E0308`) with an explicit `AmendmentPetition { symbol: String, compiler_code: String, rationale: String }`.
+
+2. **Strict `D3` Anti-Laundering Firewall**:
+   - `System4Arbitrator` (`deep_tier` / frontier model) receives **ONLY**:
+     1. Constitutional User Task Prompt (`S5` ground truth).
+     2. Current `Neutral` `contract_files` (+ brownfield `HEAD` `RepoSkeleton` if applicable).
+     3. Deterministic `rustc` span or `Detector` panic output.
+     4. Sanitized specification petitions (`<= 500` chars each, stripped of raw implementation code blocks) + `CerebroCortex` `Schematic`/`Affective` recall.
+   - `System4Arbitrator` **must not** view `Matter` implementation files or `Antimatter` full test files so it cannot rubber-stamp private implementation bugs into contract law.
+
+3. **Three Structured `System4Verdict` Outcomes**:
+   - `RejectPetition { target_beam: Polarity, binding_ruling: String }`: Contract stands; injects `binding_ruling` directly into `target_beam`'s next `Healer` prompt and records a `Shared` `Semantic` clarification in Cerebro.
+   - `ClarifySemantics { updated_contract_files }`: Updates doc-comments / constants only (`syn` signature hash unchanged); verifies via `Collimator` + `S3*`, logs `HadronEvent::ContractAmended { epoch, kind: DocOnly }`, and runs 1 bilateral `SPS` reconciliation pass on implicated modules only.
+   - `AmendSignatures { updated_contract_files, mutated_symbols: Vec<String> }`: Verifies `updated_contract_files` pass `Linac` `Collimator` (`K == 1.00`) + `S3*` `AmbientSymbolDeletion` check, increments `bunch.contract_epoch += 1`, resets `frozen_contract_orbits = 0`, spikes `Morphogen::churn = 1.0` on affected modules, invalidates dependent `SubContract`s, and **selectively transitions only particles referencing `mutated_symbols` back to `RingKind::Ps`** while keeping unaffected green particles phase-locked!
+
+---
+
+#### `v0.5` Commissioning Target — "First Self-Hosted Beam"
+
+Once `D15`, `D16`, and `D17` pass offline unit + Landlock integration tests (`cargo test --workspace`), run **Hadron on Hadron itself** (`--package hadron-core` or `--package hadron-tui`, e.g., adding a self-contained flight-recorder analytics / export or energy-sparkline slice into Hadron's own workspace) and capture the self-hosted `hadron top --dump-frame` telemetry in `DISPATCH #008`! ⚛️
