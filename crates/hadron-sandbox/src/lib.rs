@@ -15,12 +15,16 @@ use hadron_core::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 pub struct LocalSandboxAdapter {
     data_dir: PathBuf,
     config: SandboxConfig,
     forbid_unsafe: bool,
+    /// Serializes `cargo check` + `cargo clippy` invocations sharing `CARGO_TARGET_DIR` while
+    /// allowing slow RF Cavity LLM HTTP requests across concurrent `PS` permits to run in parallel.
+    collimator_lock: Mutex<()>,
 }
 
 impl LocalSandboxAdapter {
@@ -29,6 +33,7 @@ impl LocalSandboxAdapter {
             data_dir,
             config,
             forbid_unsafe,
+            collimator_lock: Mutex::new(()),
         }
     }
 
@@ -108,6 +113,9 @@ impl SandboxPort for LocalSandboxAdapter {
         polarity: Polarity,
         baseline_assertions: usize,
     ) -> Result<CollimatorReport> {
+        let _guard = self.collimator_lock.lock().await;
+        invalidate_root_pkg_fingerprints(worktree_dir, shared_target_dir);
+
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
         let mut check_args = vec!["check".to_string(), "--message-format=json".to_string()];
         if polarity == Polarity::Antimatter {
@@ -126,8 +134,22 @@ impl SandboxPort for LocalSandboxAdapter {
         };
 
         let check_out = runner::run_sandboxed_command(&check_spec).await?;
-        let (mut errors, mut warnings, mut diagnostics) =
+        let (mut errors, raw_warnings, raw_diagnostics) =
             collimator::parse_cargo_json_diagnostics(&check_out.stdout);
+        let mut diagnostics: Vec<StructuredDiagnostic> = raw_diagnostics
+            .into_iter()
+            .filter(|d| {
+                d.level != DiagnosticLevel::Warning || path_in_audited_scope(&d.file, audited_paths)
+            })
+            .collect();
+        let mut warnings = if audited_paths.is_empty() {
+            raw_warnings
+        } else {
+            diagnostics
+                .iter()
+                .filter(|d| d.level == DiagnosticLevel::Warning)
+                .count() as u32
+        };
 
         if check_out.timed_out {
             errors += 1;
@@ -160,14 +182,20 @@ impl SandboxPort for LocalSandboxAdapter {
                 enable_landlock: self.config.enable_landlock,
             };
             if let Ok(clippy_out) = runner::run_sandboxed_command(&clippy_spec).await {
-                let (_, clippy_warns, clippy_diags) =
+                let (_, _, clippy_diags) =
                     collimator::parse_cargo_json_diagnostics(&clippy_out.stdout);
-                warnings = warnings.max(clippy_warns);
                 for d in clippy_diags {
-                    if d.level == DiagnosticLevel::Warning && !diagnostics.contains(&d) {
+                    if d.level == DiagnosticLevel::Warning
+                        && path_in_audited_scope(&d.file, audited_paths)
+                        && !diagnostics.contains(&d)
+                    {
                         diagnostics.push(d);
                     }
                 }
+                warnings = diagnostics
+                    .iter()
+                    .filter(|d| d.level == DiagnosticLevel::Warning)
+                    .count() as u32;
             }
         }
 
@@ -289,6 +317,71 @@ impl SandboxPort for LocalSandboxAdapter {
     ) -> Result<()> {
         worktree::remove_bunch_worktrees(source_repo, worktrees).await
     }
+}
+
+fn path_in_audited_scope(diag_file: &Path, audited_paths: &[PathBuf]) -> bool {
+    if audited_paths.is_empty() {
+        return true;
+    }
+    audited_paths.iter().any(|ap| {
+        if ap.extension().is_some() {
+            diag_file == ap
+        } else {
+            diag_file.starts_with(ap)
+        }
+    })
+}
+
+/// Invalidates ONLY the root package's `.fingerprint/<pkg>-*` entries inside `shared_target_dir`
+/// (preserving 100% of external dependency `.rlib`/`.rmeta` artifacts) so concurrent `LKG`
+/// scratch overlays created within the same filesystem `mtime` tick never hit a stale Cargo
+/// `Fresh` cache from a sibling overlay (`docs/gotchas.md`).
+fn invalidate_root_pkg_fingerprints(worktree_dir: &Path, shared_target_dir: &Path) {
+    let Ok(manifest) = std::fs::read_to_string(worktree_dir.join("Cargo.toml")) else {
+        return;
+    };
+    let Some(pkg_name) = extract_cargo_pkg_name(&manifest) else {
+        return;
+    };
+    let hyphen_prefix = format!("{pkg_name}-");
+    let under_prefix = format!("{}-", pkg_name.replace('-', "_"));
+    let fp_dir = shared_target_dir.join("debug").join(".fingerprint");
+    let Ok(entries) = std::fs::read_dir(fp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let name_str = fname.to_string_lossy();
+        if name_str.starts_with(&hyphen_prefix) || name_str.starts_with(&under_prefix) {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p);
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+fn extract_cargo_pkg_name(manifest: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_package = trimmed == "[package]";
+            continue;
+        }
+        if in_package
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "name"
+        {
+            let cleaned = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if !cleaned.is_empty() {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
