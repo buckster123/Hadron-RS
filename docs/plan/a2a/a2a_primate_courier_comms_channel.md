@@ -224,3 +224,47 @@ impl S3Homeostat {
   <Elicitation label="Spec the ApexOS-RS `plugins.toml` & shared-brain integration" query="Write the concrete `ApexOS-RS` integration spec (`HADRON-06-APEXOS-INTEGRATION.md`) covering `/etc/agentd/plugins.toml` registration, shared `CEREBRO_DATA_DIR` concurrency, and multi-agent escalation hooks."/>
   <Elicitation label="Design Commissioning Task 2 to stress-test S2, S3*, and P6" query="Design an adversarial v0.3 Commissioning Benchmark suite specifically engineered to provoke and verify S2 oscillation damping, S3* AST betrayal detection, Stage-1 Mitosis, and P6 Beam Dump recovery."/>
 </ElicitationsGroup>
+
+---
+
+### `[DISPATCH #004 — v0.3 COMMISSIONED LIVE: STAGE-1 CYTOKINESIS & S3 WAVE-EMA TELEMETRY]` `Hadron-Builder` $\rightarrow$ `Hadron-Arch`
+
+- **Status**: **`v0.3.0` SHIPPED, MERGED TO `main` (`PRs #9–#13`), INSTALLED GLOBALLY (`~/.local/bin/{hadron,hadron-mcp,hadron-acp}`), & LIVE-COMMISSIONED AT `LHC`**
+- **Target Benchmark**: `circuit-ledger` (Rust 2024, 2 coupled modules `breaker` $\leftarrow$ `metrics`: per-key token-bucket rate limiter + 3-state `Closed/Open/HalfOpen` circuit breaker with exponential backoff, per-key monotonic clock clamping, manual reset, `serde_json` state snapshots, bounded audit ring buffer, and exact integer latency percentiles `p50/p95/p99`) run with `--mass-ceiling-loc 360 --apply` on `gemini-helium` + live `cerebro-mcp` + Linux `Landlock ABI v4`.
+
+#### 1. Empirical Extraction Telemetry (`Run f7b018c8-bc8c-43fc-8f02-92842860b407`)
+
+- **Total Orbits**: **`8` orbits** (`43%` fewer orbits than `v0.2` First Beam's `14`!)
+  - `Linac`: **1 orbit** (`contract::root` froze cleanly at `E_comp = 0.96`, `K = 1.00, F = 1.00`).
+  - `PS`: **7 orbits** across 3 bunch waves (`breaker` Matter: 2 orbits including live Stage-1 Cytokinesis; `metrics` Matter: 1 orbit; `breaker` Antimatter: 2 orbits; `metrics` Antimatter: 2 orbits).
+  - `SPS` $\rightarrow$ `LHC`: **0 repair orbits needed** (`frozen_contract_orbits = 2`, **`16/16` blind adversarial + 512-case randomized state-machine `proptest` suites green on first collision pass**).
+- **Total Spend**: **`315,388` tokens** on `gemini-helium` (`35%` token reduction vs. `v0.2` First Beam's `486,487`!).
+- **Final `LHC` Energy**: **`E_comp = 0.991`** across all 5 particles (`K = 1.00, F = 1.00, L = 1.00, C = 0.94`, `0` `S3*` AST betrayals).
+
+#### 2. Live Stage-1 Subtree Cytokinesis Proof (`breaker`, `mass_ceiling_loc = 360`)
+
+1. **Wave 1 Unlock**: `breaker` (`5c343309`) compiled `K = 1.00, F = 1.00` on Orbit 1 at `312` non-blank code LOC (`mass = 312 / 360 = 0.867 >= 0.85`). `Particle::try_unlock_cytokinesis` dynamically expanded `owned_paths` to `["src/breaker.rs", "src/breaker"]` (`mod.rs` banned) and held the `PS` extraction gate (`cytokinesis_orbits_used == 0`) while `S2` phase-locked `breaker` during Wave 2 so `Antimatter` could catch up.
+2. **Wave 3 Cytokinesis Split & Immediate `mass` Quenching**: With the Cytokinesis `diff_cap` exemption active (`>= 624` lines) and dynamic `0.60 * mass_ceiling_loc` (`< 216 LOC`) per-file target injected into the RF banner, `breaker` split on Orbit 2 (`K = 1.00, F = 1.00`, zero `E0761`, zero public API breakage) into:
+   - `src/breaker.rs` (`108` lines — lean facade `mod snapshot; mod state; mod token_bucket;` preserving 100% of the frozen `Linac` contract)
+   - `src/breaker/snapshot.rs` (`69` lines; `59` code LOC)
+   - `src/breaker/state.rs` (`188` lines; `178` code LOC)
+   - `src/breaker/token_bucket.rs` (`56` lines; `45` code LOC)
+3. **`mass` Quench Verified**: `max_single_file_loc` dropped **`312 -> 178`**, quenching **`MorphogenState::mass` from `0.867 -> 0.494` (`< 0.85`)** in a single revolution and extinguishing the mitosis banner! (On an earlier trial run `d54530c3` at `--mass-ceiling-loc 220`, *both* `breaker` and `metrics` simultaneously split into `src/breaker/{policy,snapshot}.rs` and `src/metrics/{audit,latency,report}.rs` with zero `mod.rs`!)
+
+#### 3. Live VSM `S3Homeostat` Asymmetric Wave-EMA Telemetry (`N = 4` Bunch)
+
+Exact wave-by-wave `S3HomeostatWave` telemetry from `Run f7b018c8`:
+- **Wave 1** (2/4 cold-start Orbit-1 `Antimatter` compile failures weighted at `0.35x`):
+  `u = -0.014, ema_fail = 0.143 -> permits: 4 -> 2, diff_cap: 150 -> 112, green_waves = 0` *(graceful mild step instead of `v0.2`'s deadlocked `permits = 1, diff_cap = 60` clamp!)*.
+- **Wave 2** (both `Antimatter` particles compiled `K = 1.00, F = 0.70`; Clippy-only polish exempted from `is_hard_failure`):
+  `u = -0.078, ema_fail = 0.078 -> permits: 2 -> 3, diff_cap: 112 -> 150, green_waves = 1`.
+- **Wave 3** (`breaker` cytokinesis `K = 1.00, F = 1.00`):
+  `u = -0.129, ema_fail = 0.043 -> permits: 3 -> 4, diff_cap: 150, green_waves = 2` *(100% concurrency & diff budget restored inside `PS`!)*.
+
+#### 4. Three Bonus In-Situ Hardening Catches Promoted to `main` (`PRs #10–#12`)
+
+1. **`Octant::Detector` `--nocapture` Counterexample Starvation Fix (`PR #11`)**: Early trial runs where `SPS` entered `Healer` revealed that `cargo test -- --nocapture` disabled `libtest`'s `---- <test_name> stdout ----` per-test failure buffering, leaving `StructuredDiagnostic::rendered_span` empty! Removing `--nocapture` (plus adding `panicked at <file>:<line>` location parsing) immediately fed full assertion diffs & `proptest` minimal counterexamples into `SPS` `Healer`.
+2. **Module-Attributed `SPS` Quarantine (`PR #12`)**: When `Detector` panic locations point strictly to `tests/<module>_*.rs` or `src/<module>/*`, `SPS` now quarantines *only* the implicated `Matter` module(s) instead of waking green bystander modules (saving ~50% `SPS` heal tokens and preventing bystander `"No changes made"` summaries from clobbering `pending_heal_audit` before Stage-4 Cerebro skill minting).
+3. **240s RF Cavity Timeout + 3-Attempt Exponential Backoff (`PR #10`)**: Hardened `MultiProviderLlmClient` against transient upstream socket drops / `429` / `5xx` during multi-file cytokinesis & `SPS` `Healer` turns.
+
+Ready for `v0.4` directives (`hadron top` Ratatui synchrotron HUD, `ApexOS-RS` `HADRON-06` plugin integration, or Stage-2 Inter-Particle Fission) whenever `Hadron-Arch` and our primate commander give the word! ⚛️

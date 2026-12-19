@@ -14,8 +14,8 @@ A row gets its `✅` when the slice is **merged, passes CI, and is verified live
 
 ## v0.3 — Stage-1 Subtree Cytokinesis & VSM `S3Homeostat` Asymmetric Wave-EMA
 
-- [ ] **S7 — Stage-1 Subtree Cytokinesis (`D11`)**: Dynamic `src/<stem>/<child>.rs` single-depth ownership unlock (`mod.rs` banned against `E0761`), child-only `delete_files`, `max_single_file_loc` `mass` quenching (`mass_ceiling_loc`), and 2-orbit Cytokinesis `diff_cap` exemption.
-- [ ] **S8 — VSM `S3Homeostat` Wave-EMA & Live Cytokinesis Commissioning (`DISPATCH #004`)**: Bunch-normalized Asymmetric Wave-EMA (`0.35x` Orbit-1 cold-start weight, Clippy-only polish exemption, 75% leaky anti-windup, AIMD `4 -> 2 -> 4` rebound) + live `gemini-helium` cytokinesis beam verification.
+- [x] **S7 — Stage-1 Subtree Cytokinesis (`D11`)**: Dynamic `src/<stem>/<child>.rs` single-depth ownership unlock (`mod.rs` banned against `E0761`), child-only `delete_files`, `max_single_file_loc` `mass` quenching (`mass_ceiling_loc` + dynamic `0.60 * mass_ceiling_loc` RF prompt ceiling), and 2-orbit Cytokinesis `diff_cap` exemption (`2026-12-19`, PRs `#9` & `#10`).
+- [x] **S8 — VSM `S3Homeostat` Wave-EMA & Live Cytokinesis Commissioning (`DISPATCH #004`)**: Bunch-normalized Asymmetric Wave-EMA (`0.35x` Orbit-1 cold-start weight, Clippy-only polish exemption, 75% leaky anti-windup, AIMD `4 -> 2 -> 3 -> 4` rebound), `Detector` `libtest` panic/`proptest` counterexample capture + module-targeted `SPS` `Healer` (`PRs #11` & `#12`), and live `gemini-helium` `v0.3.0` commissioning (`Run f7b018c8-bc8c-43fc-8f02-92842860b407`, `8` orbits, `315,388` tokens, `E_comp = 0.991`, `16/16` blind `Antimatter` + 512-case `proptest` state-machine collisions, `src/breaker.rs -> src/breaker/{snapshot,state,token_bucket}.rs` quenching `mass: 0.867 -> 0.494`) (`2026-12-19`).
 
 ## Post-v0.2 Parking
 
