@@ -78,12 +78,19 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         );
     }
     if ctx.request_mitosis || ctx.morphogens.mass >= 0.85 {
+        let ceiling = if ctx.mass_ceiling_loc > 0 {
+            ctx.mass_ceiling_loc
+        } else {
+            600
+        };
+        let target_child_loc = ((ceiling * 3) / 5).max(15);
         if let Some(stem) = &ctx.cytokinesis_stem {
             user.push_str(&format!(
                 "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
                  Split `src/{stem}.rs` NOW into a lean facade `src/{stem}.rs` (declaring `mod <child>;` + `pub use` re-exports \
                  so your public contract API remains 100% unchanged!) plus 2–3 cohesive single-depth child files `src/{stem}/<child>.rs` \
-                 (keep every file well below 350 LOC!). NEVER create `src/{stem}/mod.rs` (causes rustc E0761!). \
+                 (keep EVERY file — including `src/{stem}.rs` and each child file — strictly below {target_child_loc} LOC!). \
+                 NEVER create `src/{stem}/mod.rs` (causes rustc E0761!). \
                  You may reap obsolete child files under `src/{stem}/*.rs` via `\"delete_files\": []`.\n",
                 ctx.diff_line_cap
             ));

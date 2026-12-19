@@ -246,6 +246,8 @@ pub struct RfPromptContext {
     pub cytokinesis_stem: Option<String>,
     #[serde(default)]
     pub allowed_owned_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub mass_ceiling_loc: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
