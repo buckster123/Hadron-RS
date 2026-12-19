@@ -154,6 +154,7 @@ Here is the bounded RF mutation:
             request_mitosis: false,
             cytokinesis_stem: None,
             allowed_owned_paths: vec![],
+            mass_ceiling_loc: 600,
         };
 
         let built = build_rf_cavity_prompt(&ctx);

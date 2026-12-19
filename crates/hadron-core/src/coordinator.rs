@@ -189,6 +189,7 @@ impl OrganismCoordinator {
                 request_mitosis: false,
                 cytokinesis_stem: None,
                 allowed_owned_paths: Vec::new(),
+                mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -801,6 +802,7 @@ impl OrganismCoordinator {
                         .then(|| p.primary_cytokinesis_stem())
                         .flatten(),
                     allowed_owned_paths: p.owned_paths.clone(),
+                    mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                 };
 
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -1112,6 +1114,7 @@ impl OrganismCoordinator {
             request_mitosis: effective_mitosis,
             cytokinesis_stem,
             allowed_owned_paths: particle.owned_paths.clone(),
+            mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
         };
 
         let rf = match self.llm.execute_rf_impulse(&ctx).await {

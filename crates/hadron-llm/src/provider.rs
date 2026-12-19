@@ -29,7 +29,8 @@ pub struct MultiProviderLlmClient {
 impl MultiProviderLlmClient {
     pub fn new(config: LlmConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .timeout(std::time::Duration::from_secs(240))
             .build()
             .map_err(|e| HadronError::Llm(format!("failed initializing reqwest client: {e}")))?;
         Ok(Self {
@@ -73,7 +74,41 @@ impl MultiProviderLlmClient {
         temperature: f32,
         prompt: &BuiltPrompt,
     ) -> Result<(String, u32)> {
-        let key = self.read_api_key()?;
+        let backoffs = [
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(5),
+        ];
+        let mut last_err = None;
+        for attempt in 0..=backoffs.len() {
+            match self
+                .complete_prompt_once(model_id, temperature, prompt)
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err((err, retryable)) if retryable && attempt < backoffs.len() => {
+                    let wait = backoffs[attempt];
+                    tracing::warn!(
+                        attempt = attempt + 1,
+                        wait_secs = wait.as_secs(),
+                        error = %err,
+                        "transient RF Cavity HTTP error; backing off and retrying"
+                    );
+                    tokio::time::sleep(wait).await;
+                    last_err = Some(err);
+                }
+                Err((err, _)) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| HadronError::Llm("RF Cavity retry loop exhausted".into())))
+    }
+
+    async fn complete_prompt_once(
+        &self,
+        model_id: &str,
+        temperature: f32,
+        prompt: &BuiltPrompt,
+    ) -> std::result::Result<(String, u32), (HadronError, bool)> {
+        let key = self.read_api_key().map_err(|e| (e, false))?;
         let base = self.base_url();
 
         match self.config.provider {
@@ -93,23 +128,36 @@ impl MultiProviderLlmClient {
                 if let Some(k) = &key {
                     rb = rb.bearer_auth(k);
                 }
-                let resp = rb
-                    .send()
-                    .await
-                    .map_err(|e| HadronError::Llm(format!("OpenAI-compat request failed: {e}")))?;
+                let resp = rb.send().await.map_err(|e| {
+                    (
+                        HadronError::Llm(format!("OpenAI-compat request failed: {e}")),
+                        true,
+                    )
+                })?;
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
-                    return Err(HadronError::Llm(format!(
-                        "OpenAI-compat HTTP {status}: {body}"
-                    )));
+                    let retryable = is_retryable_http_status(status);
+                    return Err((
+                        HadronError::Llm(format!("OpenAI-compat HTTP {status}: {body}")),
+                        retryable,
+                    ));
                 }
-                let val: Value = serde_json::from_str(&body)
-                    .map_err(|e| HadronError::Llm(format!("invalid completion JSON: {e}")))?;
+                let val: Value = serde_json::from_str(&body).map_err(|e| {
+                    (
+                        HadronError::Llm(format!("invalid completion JSON: {e}")),
+                        false,
+                    )
+                })?;
                 let text = val["choices"][0]["message"]["content"]
                     .as_str()
                     .ok_or_else(|| {
-                        HadronError::Llm(format!("missing choices[0].message.content in {val}"))
+                        (
+                            HadronError::Llm(format!(
+                                "missing choices[0].message.content in {val}"
+                            )),
+                            true,
+                        )
                     })?
                     .to_string();
                 let tokens = val["usage"]["total_tokens"].as_u64().unwrap_or(0) as u32;
@@ -119,10 +167,13 @@ impl MultiProviderLlmClient {
             }
             ProviderKind::Anthropic => {
                 let k = key.ok_or_else(|| {
-                    HadronError::Llm(format!(
-                        "Anthropic requires API key in '{}'",
-                        self.config.api_key_env
-                    ))
+                    (
+                        HadronError::Llm(format!(
+                            "Anthropic requires API key in '{}'",
+                            self.config.api_key_env
+                        )),
+                        false,
+                    )
                 })?;
                 let resp = self
                     .http
@@ -140,18 +191,36 @@ impl MultiProviderLlmClient {
                     }))
                     .send()
                     .await
-                    .map_err(|e| HadronError::Llm(format!("Anthropic request failed: {e}")))?;
+                    .map_err(|e| {
+                        (
+                            HadronError::Llm(format!("Anthropic request failed: {e}")),
+                            true,
+                        )
+                    })?;
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
-                    return Err(HadronError::Llm(format!("Anthropic HTTP {status}: {body}")));
+                    let retryable = is_retryable_http_status(status);
+                    return Err((
+                        HadronError::Llm(format!("Anthropic HTTP {status}: {body}")),
+                        retryable,
+                    ));
                 }
-                let val: Value = serde_json::from_str(&body)
-                    .map_err(|e| HadronError::Llm(format!("invalid Anthropic JSON: {e}")))?;
+                let val: Value = serde_json::from_str(&body).map_err(|e| {
+                    (
+                        HadronError::Llm(format!("invalid Anthropic JSON: {e}")),
+                        false,
+                    )
+                })?;
                 let text = val["content"]
                     .as_array()
                     .and_then(|arr| arr.iter().find_map(|b| b["text"].as_str()))
-                    .ok_or_else(|| HadronError::Llm(format!("missing text block in {val}")))?
+                    .ok_or_else(|| {
+                        (
+                            HadronError::Llm(format!("missing text block in {val}")),
+                            true,
+                        )
+                    })?
                     .to_string();
                 let in_tok = val["usage"]["input_tokens"].as_u64().unwrap_or(0);
                 let out_tok = val["usage"]["output_tokens"].as_u64().unwrap_or(0);
@@ -162,10 +231,13 @@ impl MultiProviderLlmClient {
             }
             ProviderKind::Gemini => {
                 let k = key.ok_or_else(|| {
-                    HadronError::Llm(format!(
-                        "Gemini requires API key in '{}'",
-                        self.config.api_key_env
-                    ))
+                    (
+                        HadronError::Llm(format!(
+                            "Gemini requires API key in '{}'",
+                            self.config.api_key_env
+                        )),
+                        false,
+                    )
                 })?;
                 let clean_model = model_id.strip_prefix("models/").unwrap_or(model_id);
                 let url = format!("{base}/v1beta/models/{clean_model}:generateContent");
@@ -189,17 +261,31 @@ impl MultiProviderLlmClient {
                     }))
                     .send()
                     .await
-                    .map_err(|e| HadronError::Llm(format!("Gemini request failed: {e}")))?;
+                    .map_err(|e| {
+                        (
+                            HadronError::Llm(format!("Gemini request failed: {e}")),
+                            true,
+                        )
+                    })?;
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
-                    return Err(HadronError::Llm(format!("Gemini HTTP {status}: {body}")));
+                    let retryable = is_retryable_http_status(status);
+                    return Err((
+                        HadronError::Llm(format!("Gemini HTTP {status}: {body}")),
+                        retryable,
+                    ));
                 }
                 let val: Value = serde_json::from_str(&body)
-                    .map_err(|e| HadronError::Llm(format!("invalid Gemini JSON: {e}")))?;
+                    .map_err(|e| (HadronError::Llm(format!("invalid Gemini JSON: {e}")), false))?;
                 let text = val["candidates"][0]["content"]["parts"][0]["text"]
                     .as_str()
-                    .ok_or_else(|| HadronError::Llm(format!("missing Gemini text in {val}")))?
+                    .ok_or_else(|| {
+                        (
+                            HadronError::Llm(format!("missing Gemini text in {val}")),
+                            true,
+                        )
+                    })?
                     .to_string();
                 let tokens = val["usageMetadata"]["totalTokenCount"]
                     .as_u64()
@@ -210,6 +296,13 @@ impl MultiProviderLlmClient {
             }
         }
     }
+}
+
+fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status.as_u16(),
+        408 | 429 | 500 | 502 | 503 | 504 | 520..=529
+    )
 }
 
 #[async_trait]
