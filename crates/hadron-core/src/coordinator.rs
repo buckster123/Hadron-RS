@@ -734,10 +734,45 @@ impl OrganismCoordinator {
                 Polarity::Matter
             };
 
-            for p in beam_particles
-                .iter_mut()
-                .filter(|p| p.polarity == target_polarity)
-            {
+            // Attribute SPS collision failures to specific module(s) whenever every diagnostic
+            // points to `src/<module>*` or `tests/<module>*`, avoiding wasted Healer calls on
+            // unrelated green modules and preventing bystander no-ops from clobbering `pending_heal_audit`.
+            let implicated_modules: Vec<String> =
+                if target_polarity == Polarity::Matter && !combined_diags.is_empty() {
+                    let matter_names: Vec<String> = beam_particles
+                        .iter()
+                        .filter(|bp| bp.polarity == Polarity::Matter)
+                        .map(|bp| bp.module_name.clone())
+                        .collect();
+                    let mut matched = Vec::new();
+                    let mut all_attributed = true;
+                    for d in &combined_diags {
+                        let file_str = d.file.to_string_lossy();
+                        let found = matter_names.iter().find(|m| {
+                            file_str.starts_with(&format!("src/{m}.rs"))
+                                || file_str.starts_with(&format!("src/{m}/"))
+                                || file_str.starts_with(&format!("tests/{m}_"))
+                                || file_str == format!("tests/{m}.rs")
+                        });
+                        if let Some(m_name) = found {
+                            if !matched.contains(m_name) {
+                                matched.push(m_name.clone());
+                            }
+                        } else {
+                            all_attributed = false;
+                            break;
+                        }
+                    }
+                    if all_attributed { matched } else { Vec::new() }
+                } else {
+                    Vec::new()
+                };
+
+            for p in beam_particles.iter_mut().filter(|p| {
+                p.polarity == target_polarity
+                    && (implicated_modules.is_empty()
+                        || implicated_modules.contains(&p.module_name))
+            }) {
                 if p.healer_attempts >= self.config.vsm.max_healer_attempts {
                     p.status = ParticleStatus::Apoptosed {
                         ring: RingKind::Sps,
@@ -750,10 +785,17 @@ impl OrganismCoordinator {
                     continue;
                 }
 
+                let energy_before_heal = p.energy;
                 p.healer_attempts += 1;
                 p.orbit_count += 1;
                 total_orbits += 1;
-                p.active_diagnostics = combined_diags.clone();
+                let mut diags_for_healer = combined_diags.clone();
+                for prev in &p.active_diagnostics {
+                    if prev.code.as_deref() == Some("RF_ENVELOPE_ERR") {
+                        diags_for_healer.insert(0, prev.clone());
+                    }
+                }
+                p.active_diagnostics = diags_for_healer;
                 p.status = ParticleStatus::Quarantined {
                     ring: RingKind::Sps,
                     failure_fingerprint: fingerprint.clone(),
@@ -819,11 +861,27 @@ impl OrganismCoordinator {
                     .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files, &rf.delete_files)
                     .await?;
 
-                pending_heal_audit = Some((
-                    fingerprint.clone(),
-                    rf.applied_skill_id.clone(),
-                    rf.summary.clone(),
-                ));
+                p.history.push(OrbitSnapshot {
+                    orbit: p.orbit_count,
+                    ring: RingKind::Sps,
+                    energy_before: energy_before_heal,
+                    energy_after: p.energy,
+                    ast_hash: p.recent_ast_hashes.back().copied().unwrap_or(0),
+                    pub_api_hash: p.last_pub_api_hash,
+                    compiler_errors: col.error_count,
+                    failed_tests: det.failed_tests,
+                    tokens_used: rf.tokens_used,
+                    summary: rf.summary.clone(),
+                    timestamp: Utc::now(),
+                });
+
+                if !rf.files.is_empty() || !rf.delete_files.is_empty() {
+                    pending_heal_audit = Some((
+                        fingerprint.clone(),
+                        rf.applied_skill_id.clone(),
+                        rf.summary.clone(),
+                    ));
+                }
                 p.status = ParticleStatus::Circulating {
                     ring: RingKind::Sps,
                     octant: Octant::Collimator,
