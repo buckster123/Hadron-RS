@@ -9,7 +9,7 @@ pub use hadron_core::LlmPort;
 pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient};
 pub use rf_prompts::{
     BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, extract_json_payload,
-    parse_and_validate_rf_response, parse_coherence_verdict,
+    parse_and_validate_rf_response, parse_coherence_verdict, sanitize_json_control_chars,
 };
 
 #[cfg(test)]
@@ -109,6 +109,11 @@ Here is the bounded RF mutation:
 "#;
         let err_trav = parse_and_validate_rf_response(traversal, Some(&owned), 200).unwrap_err();
         assert!(matches!(err_trav, HadronError::UnsafePath(_)));
+
+        // Raw literal newline & tab inside JSON string literal should be sanitized automatically
+        let raw_ctrl = "{\"summary\":\"ok\",\"files\":[{\"path\":\"src/lru.rs\",\"content\":\"pub fn f() {\n\tlet x = 1;\n}\"}]}";
+        let sanitized = parse_and_validate_rf_response(raw_ctrl, Some(&owned), 120).unwrap();
+        assert!(sanitized.files[0].content.contains("let x = 1;"));
     }
 
     #[test]
