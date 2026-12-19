@@ -49,7 +49,7 @@ Therefore `hadron-cerebro` maps Hadron scopes onto Cerebro as follows:
 - **`ProviderKind::Anthropic`**:
   - `GET {base_url}/v1/models` with `x-api-key` + `anthropic-version: 2023-06-01` → parses `{ "data": [{ "id": "...", "display_name": "..." }] }`.
 - **`ProviderKind::Gemini`**:
-  - `GET {base_url}/v1beta/models?key={key}` → filters models whose `supportedGenerationMethods` includes `"generateContent"`, stripping `"models/"` prefix for clean IDs.
+  - `GET {base_url}/v1beta/models` with `x-goog-api-key: {key}` header → filters models whose `supportedGenerationMethods` includes `"generateContent"`, stripping `"models/"` prefix for clean IDs.
 
 ### 3.2 Role Resolution Rules
 `HadronConfig.llm`:
@@ -103,6 +103,7 @@ Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > 
 |---|---|---|
 | `HADRON_DATA_DIR` | `~/.local/share/hadron` | Ephemeral worktrees, shared `target_cache`, run state snapshots, logs |
 | `HADRON_CONFIG` | `~/.config/hadron/config.toml` | Explicit config TOML path override |
+| `HADRON_ENV_FILE` | `~/.config/hadron/env` (`/etc/hadron/env` fallback) | Self-loaded `0600` secrets file (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) |
 | `HADRON_CEREBRO_BIN` | auto-discovered `cerebro-mcp` | Companion `cerebro-mcp` binary path |
 | `CEREBRO_DATA_DIR` | `$HADRON_DATA_DIR/cerebro` | Shared `CerebroCortex-RS` SQLite + vector data directory |
 | `CEREBRO_API_URL` | `http://127.0.0.1:8765` | Optional `HttpApiAdapter` endpoint when `cerebro.mode = "http"` |

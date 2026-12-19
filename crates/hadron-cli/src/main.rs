@@ -4,7 +4,7 @@ use hadron_cerebro::{
     build_memory_adapter, discover_cerebro_binary, install_cerebro_from_git,
     verify_cerebro_roundtrip,
 };
-use hadron_core::config::default_user_config_path;
+use hadron_core::config::{default_user_config_path, default_user_env_path};
 use hadron_core::{
     BroadcastEventBus, EventSink, HadronConfig, HadronEvent, LandlockStatus, LlmPort, MemoryScope,
     OrganismCoordinator, ProviderKind, RecallQuery, RingKind, RunRequest, SandboxPort,
@@ -315,9 +315,17 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
         ),
     }
 
-    // Secrets hygiene: NEVER print API key values — report presence & byte length only!
+    // Secrets hygiene: NEVER print API key values — report presence, byte length, and env file source!
+    let env_file = default_user_env_path();
+    let env_file_note = if env_file.is_file() {
+        format!(" (env file: {})", env_file.display())
+    } else {
+        String::new()
+    };
     let key_status = match std::env::var(&cfg.llm.api_key_env) {
-        Ok(val) if !val.trim().is_empty() => format!("SET ({} chars)", val.trim().len()),
+        Ok(val) if !val.trim().is_empty() => {
+            format!("SET ({} chars){}", val.trim().len(), env_file_note)
+        }
         _ => "UNSET (loopback/local endpoints still usable)".to_string(),
     };
     println!(

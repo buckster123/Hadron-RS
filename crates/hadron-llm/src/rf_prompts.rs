@@ -16,9 +16,13 @@ pub struct BuiltPrompt {
 pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     let system = match ctx.role {
         ModelRole::SpecArchitect => {
-            "You are Hadron-RS SpecAgent (Ring 1: LINAC). Produce a clean, compiling Rust Neutral ContractParticle \
-             (public traits, structs, error enums, doc invariants, and `todo!()` method stubs) plus a `bunch_plan` \
-             decomposing coupled modules. Respond ONLY with a single JSON object matching the schema."
+            "You are Hadron-RS SpecAgent (Ring 1: LINAC). Produce a clean, warning-free compiling Rust Neutral \
+             ContractParticle plus a `bunch_plan` decomposing coupled modules. Put shared public traits, data types, \
+             error enums, doc invariants, and `pub mod <name>;` declarations in `src/lib.rs` (`contract_paths: [\"src/lib.rs\"]`), \
+             and put each module's compiling struct & trait impl stubs (`todo!()` inside method bodies, suppressing unused \
+             parameter warnings with leading `_param` names!) in `src/<name>.rs` (`matter_paths: [\"src/<name>.rs\"]`, \
+             `antimatter_paths: [\"tests/<name>_adversarial.rs\"]`). Never include `Cargo.toml` in `files`; rely strictly on \
+             `std` and dependencies already declared in the read-only `Cargo.toml`. Respond ONLY with a single JSON object."
                 .to_string()
         }
         ModelRole::MatterCoder => format!(
@@ -33,7 +37,9 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
              implementation code. Write adversarial Rust unit and `proptest` property tests strictly inside your \
              `owned_files` (`tests/*`) targeting edge cases and invariants declared in `contract_files`. \
-             Never add `#[ignore]` and never decrease assertion density. Respond ONLY with a single JSON object."
+             Import the crate using the exact `[package] name` in `Cargo.toml` (replacing `-` with `_`). \
+             Ensure zero unused imports or compiler warnings. Never add `#[ignore]` and never decrease assertion density. \
+             Respond ONLY with a single JSON object."
                 .to_string()
         }
         ModelRole::Healer => {
@@ -137,8 +143,41 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     }
 
     // Required JSON envelope
-    user.push_str(
-        r#"
+    if matches!(
+        ctx.role,
+        ModelRole::SpecArchitect | ModelRole::System4Architect
+    ) {
+        user.push_str(
+            r#"
+## Required JSON Output Schema
+```json
+{
+  "summary": "Brief 1-sentence technical summary of contract architecture",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "bunch_plan": {
+    "goal_summary": "Concise architectural summary",
+    "contract_paths": ["src/lib.rs"],
+    "modules": [
+      {
+        "module_name": "module_a",
+        "matter_paths": ["src/module_a.rs"],
+        "antimatter_paths": ["tests/module_a_adversarial.rs"],
+        "depends_on": []
+      }
+    ]
+  },
+  "files": [
+    { "path": "src/lib.rs", "content": "pub mod module_a;\n// public traits, structs, enums, doc invariants..." },
+    { "path": "src/module_a.rs", "content": "// compiling skeleton using _prefixed args and todo!() in method bodies..." }
+  ]
+}
+```
+"#,
+        );
+    } else {
+        user.push_str(
+            r#"
 ## Required JSON Output Schema
 ```json
 {
@@ -152,7 +191,8 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
 }
 ```
 "#,
-    );
+        );
+    }
 
     BuiltPrompt { system, user }
 }

@@ -168,10 +168,11 @@ impl MultiProviderLlmClient {
                     ))
                 })?;
                 let clean_model = model_id.strip_prefix("models/").unwrap_or(model_id);
-                let url = format!("{base}/v1beta/models/{clean_model}:generateContent?key={k}");
+                let url = format!("{base}/v1beta/models/{clean_model}:generateContent");
                 let resp = self
                     .http
                     .post(url)
+                    .header("x-goog-api-key", k)
                     .json(&json!({
                         "systemInstruction": {
                             "parts": [{ "text": prompt.system }]
@@ -183,6 +184,7 @@ impl MultiProviderLlmClient {
                         "generationConfig": {
                             "temperature": temperature,
                             "maxOutputTokens": self.config.max_output_tokens,
+                            "responseMimeType": "application/json",
                         }
                     }))
                     .send()
@@ -287,7 +289,8 @@ impl LlmPort for MultiProviderLlmClient {
                 })?;
                 let resp = self
                     .http
-                    .get(format!("{base}/v1beta/models?key={k}"))
+                    .get(format!("{base}/v1beta/models"))
+                    .header("x-goog-api-key", k)
                     .send()
                     .await
                     .map_err(|e| HadronError::Llm(format!("Gemini /v1beta/models failed: {e}")))?;
