@@ -403,6 +403,7 @@ mod tests {
             task: "Test flight recorder".into(),
             target_ring: RingKind::Lhc,
             workspace_path: Some(ws.clone()),
+            reaction: None,
         });
 
         let resolved = resolve_flight_jsonl_path(&data_dir, Some(&ws), None).unwrap();

@@ -581,6 +581,7 @@ fn folds_multi_ring_fission_s3_s4_and_cerebro_envelopes_end_to_end() {
                 task: "self-hosted-dossier-stream".into(),
                 target_ring: RingKind::Lhc,
                 workspace_path: None,
+                reaction: None,
             },
         },
         FlightRecordEnvelope {

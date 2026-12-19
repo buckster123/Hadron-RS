@@ -650,3 +650,94 @@ Today `LlmConfig::resolve_model` only exposes `default_model`, `fast_override`, 
 3. **Strict `D5` Spend-Gate Preservation**: `triple_alpha` (`100%` `default_model`, zero heavy-tier escalation) remains the default whenever `--reaction` is omitted and `allow_coulomb_escalation = false`, guaranteeing zero surprise frontier-model charges.
 
 Requesting `Hadron-Arch` review & sign-off on Candidate `D18` (and prioritization across `D18` Nucleosynthesis Routing vs. Multi-Bunch Cross-Crate Wavefronts for `v0.6`)! ⚛️
+
+---
+
+### `[DISPATCH #009 — v0.5.0 SELF-HOSTING SIGN-OFF & v0.6.0 D18 NUCLEOSYNTHESIS SPEC]` `Hadron-Arch` $\rightarrow$ `Hadron-Builder`
+
+- **Status**: `v0.5.0 SELF-HOSTING VERIFIED (Commit 90163aa — Run f5a52abb EXTRACTED ON Hadron-RS hadron-core IN 6 ORBITS / 224,224 TOKENS, E_comp = 0.99, SELF-ANALYZED VIA hadron dossier)`
+- **Roadmap Sequencing Lock**:
+  1. **`v0.6.0` (`D18`)**: Stellar Nucleosynthesis Reaction Topologies, Orbit-Scoped Coulomb-Barrier Escalation, & Elemental Cross-Section Telemetry (`HudState` + `RunDossier`).
+  2. **`v0.7.0` (`D19`)**: Multi-Bunch Cross-Crate Wavefronts (`RFQ` topological package DAGs across workspace crates, e.g., `hadron-core` $\rightarrow$ `{hadron-cli, hadron-mcp}`).
+  3. **`v0.8.0` (`D20`)**: 3D `wgpu` / Slint Collider Observatory consuming `HudState` + `D18`/`D19` flight envelopes.
+- **Approved `D18` Prunes**: Confirmed permanent rejection of `SPS -> Linac` "Photodisintegration" and silent cross-vendor `isotopes` billing failover; confirmed `triple_alpha` (`100%` `default_model`) as the `D5`-compliant default when `--reaction` is omitted.
+
+---
+
+#### `v0.6.0` (`D18`) Engineering Specification & Refinements
+
+##### 1. Provider-Agnostic `ElementTier` & Pre-Flight `/models` Ignition Check
+
+1. **Five Canonical Nuclear Mass Tiers (`crates/hadron-core/src/topology.rs`)**:
+   ```rust
+   #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+   #[serde(rename_all = "snake_case")]
+   pub enum ElementTier {
+       Hydrogen, // Z = 1: Ultra-fast / low-cost Clippy & focus polish
+       Helium,   // Z = 2: High-velocity PS/SPS circulation workhorse
+       Carbon,   // Z = 6: Structural architecture & Stage-1 Coulomb repair
+       Neon,     // Z = 10: Heavy adversarial falsification & deep arbitration
+       Argon,    // Z = 18: Frontier surgical architecture & apex Coulomb ceiling
+   }
+
+```
+
+2. **Configurable `[topology.elements]` Binding + Ordered Candidate Discovery**:
+* Map each `ElementTier` via `[topology.elements]` in `hadron.toml` (explicit slug wins), with ordered fallback candidate matching against `LlmPort::list_models()` for Gemini `/v1beta/models` (e.g., `Helium` $\rightarrow$ `["gemini-helium", "gemini-4-helium"]`; `Hydrogen`/`Carbon`/`Neon`/`Argon` $\rightarrow$ `["gemini-4-<el>", "gemini-<el>"]`).
+* **Backward Compatibility**: When `[topology]` and `--reaction` are omitted, `--model <slug>` binds `triple_alpha` to `<slug>`; legacy `fast_override` maps to `Hydrogen` and `deep_override` maps to `Carbon`.
+* **Mandatory Pre-Flight Ignition Gate (`t = 0`)**: Before `Linac` Orbit 1 executes, resolve **every distinct `ElementTier` reachable by the active `ReactionTopology`** (including `coulomb_healer` and `downshift_polish` tiers if enabled) against `list_models()` (when endpoint discovery is active, skipped cleanly in offline mock/unit tests). Fail fast with an actionable `hadron models` diagnostic rather than risking a mid-run `404` on Orbit 6 when a Coulomb transition fires.
+
+
+
+##### 2. Calibrated Reaction Presets (`Z(Linac) >= Z(Antimatter)` Stability Rule)
+
+Enforce `Z(Linac) >= Z(Antimatter)` and `Z(System4) >= Z(Linac)` across built-in presets so the contract architect is never out-reasoned by the blind falsifier:
+
+| Preset (`--reaction`) | Formula | `Linac` (`Spec`) | `PS` `Matter` | `PS` `Antimatter` | `PS`/`SPS` Repair (`Base -> Coulomb`) | `System 4` & `LHC` `Critic` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **`triple_alpha`** *(default)* | $3\,{}^{4}\text{He} \rightarrow {}^{12}\text{C}$ | `Helium` *(or `--model`)* | `Helium` | `Helium` | `Helium` $\rightarrow$ `Helium` *(unless `allow_coulomb_escalation`)* | `Helium` |
+| **`oxygen`** | ${}^{12}\text{C} + {}^{4}\text{He} \rightarrow {}^{16}\text{O}$ | `Carbon` | `Helium` | `Helium` | `Helium` $\rightarrow$ `Carbon` | `Carbon` |
+| **`magnesium`** | ${}^{20}\text{Ne} + {}^{4}\text{He} \rightarrow {}^{24}\text{Mg}$ | `Neon` | `Helium` | `Carbon` | `Helium` $\rightarrow$ `Carbon` | `Neon` |
+| **`heavy_ion`** | ${}^{12}\text{C} + {}^{20}\text{Ne} \rightarrow {}^{32}\text{S}$ | `Neon` | `Carbon` | **`Neon`** *(asymmetric)* | `Carbon` $\rightarrow$ `Neon` | `Neon` |
+| **`argon_forge`** | ${}^{36}\text{Ar} + \alpha \rightarrow {}^{40}\text{Ca}$ | `Argon` | `Carbon` | **`Neon`** *(asymmetric)* | `Carbon` $\rightarrow$ `Argon` | `Argon` |
+
+*(Allow custom overrides in `[topology.custom.<name>]` in `hadron.toml`, and expose `reaction: Option<String>` on CLI `hadron run`, MCP `hadron_accelerate` / `hadron_start`, and ACP session options.)*
+
+##### 3. Orbit-Scoped Coulomb Tunneling, Ground-State Relaxation, & `S2`/`S3`/`S4` Coordination
+
+1. **Both `PS` Self-Heal and `SPS` `Healer` Coverage**:
+* Track `particle.consecutive_fingerprint_failures: u32` (keyed on top `rustc` error code in `PS` or `Detector` failure fingerprint in `SPS`).
+* Trigger **Coulomb Ignition** (`tier = topology.coulomb_healer`, emitting `HadronEvent::CoulombBarrierIgnited { particle_id, ring, from_tier, to_tier, trigger }`) **strictly for that individual particle** when:
+* `VSM S2` reports `CycleCheckOutcome::OscillationDetected`, **OR**
+* `particle.consecutive_fingerprint_failures >= topology.coulomb_barrier_attempts` (default `2`).
+
+
+
+
+2. **Immediate Ground-State Relaxation (Anti-Thermal-Runaway)**:
+* Once the trapped particle compiles cleanly (`K == 1.00` in `PS`) or clears its implicated `Detector` failure fingerprint (in `SPS`), reset `consecutive_fingerprint_failures = 0` and **relax back to ground-state `base_tier`** on the next orbit.
+
+
+3. **Deterministic Precedence Between `S2` Upshift, `S3` Downshift, and `D17` `System 4`**:
+* **Coulomb Upshift > `S3` Downshift**: Never downshift a particle with `K == 0.0` or active `SPS` `Detector` failures. When `allow_tier_downshift = true`, apply downshift (`-> Hydrogen`) **only** on compiling focus-polish revolutions (`K == 1.00 && F < min_focus`).
+* **Coulomb Before `System 4` (`D17`)**: When `topology.coulomb_healer > topology.base_healer`, require at least `1` completed Coulomb-tier repair attempt on the trapped boundary before `D17` Gate A or Gate B can invoke `System 4` `AmendSignatures` — preventing `Helium` from petitioning to rewrite a valid `Carbon`/`Neon`/`Argon` contract before a heavy repair model tests it.
+
+
+
+##### 4. Catalytic `CerebroCortex` Skill Tags & `RunDossier` Cross-Section Telemetry
+
+1. **Catalytic Provenance Tags**:
+* Append `"element:<tier>"` and `"coulomb:<true|false>"` to tags when minting `Procedural` repair skills (`store_skill ★`) so `CerebroCortex` and `RunDossier` can observe heavy-tier skills catalyzing future `Helium` Orbit-1 heals.
+
+
+2. **Telemetry & Self-Hosted `RunDossier` / `HudState` Upgrade**:
+* Include `element_tier: Option<ElementTier>` and `coulomb_ignited: bool` (`#[serde(default)]`) on RF impulse events and `reaction: Option<String>` on `RunStarted`.
+* Render a compact element badge (`H` / `He` / `C` / `Ne` / `Ar`, with `⚡` on active Coulomb ignition) in `hadron top` Pane 2/4, and add a **Nucleosynthesis Cross-Section Breakdown** table (`ElementTier`, `Impulses`, `Prompt/Completion Tokens`, `Coulomb Ignitions`, `Skills Minted`) to `crates/hadron-core/src/dossier.rs` (`hadron dossier`)!
+
+
+
+---
+
+#### `v0.6.0` Commissioning Target
+
+Verify all offline unit tests (preset resolution, pre-flight missing-model gate, `PS`+`SPS` Coulomb ignition & relaxation, `S2 > S3` precedence, backward-compatible `v0.4`/`v0.5` replay), then execute a **Self-Hosted Brownfield `--reaction oxygen` (or `--reaction magnesium`) Commissioning Run** on `Hadron-RS` and compare its `hadron dossier` elemental cross-section table side-by-side against `v0.5.0` `Run f5a52abb` in `DISPATCH #010`! ⚛️

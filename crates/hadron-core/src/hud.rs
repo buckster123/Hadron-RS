@@ -860,6 +860,31 @@ impl HudState {
                     ),
                 );
             }
+            HadronEvent::CoulombBarrierIgnited {
+                module_name,
+                ring,
+                from_tier,
+                to_tier,
+                model_id,
+                trigger,
+                ..
+            } => {
+                self.push_feed(
+                    env,
+                    HudFeedKind::Quarantine,
+                    true,
+                    format!(
+                        "[COULOMB ⚡ · {}] `{module_name}` {} -> {} ({model_id}): {}",
+                        ring.as_str().to_uppercase(),
+                        from_tier.symbol(),
+                        to_tier.symbol(),
+                        truncate_one_line(trigger, 56)
+                    ),
+                );
+            }
+            HadronEvent::RfImpulseCompleted { tokens_used, .. } => {
+                self.total_tokens = self.total_tokens.saturating_add(u64::from(*tokens_used));
+            }
             HadronEvent::RunCompleted {
                 extracted,
                 branch_or_patch,
@@ -1037,6 +1062,7 @@ mod tests {
                 task: "Build circuit_ledger".into(),
                 target_ring: RingKind::Lhc,
                 workspace_path: Some(PathBuf::from("/tmp/bench")),
+                reaction: None,
             },
             HadronEvent::ParticleSpawned {
                 run_id,
@@ -1180,6 +1206,7 @@ mod tests {
                 task: "Test D15 ORB=0 seeding & backfill".into(),
                 target_ring: RingKind::Lhc,
                 workspace_path: None,
+                reaction: None,
             },
             HadronEvent::ParticleSpawned {
                 run_id,

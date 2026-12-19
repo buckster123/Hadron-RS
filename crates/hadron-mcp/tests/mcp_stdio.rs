@@ -32,8 +32,20 @@ async fn spawn_hanging_llm_server() -> String {
         while let Ok((mut sock, _)) = listener.accept().await {
             tokio::spawn(async move {
                 let mut tmp = [0u8; 1024];
-                let _ = sock.read(&mut tmp).await;
-                // Hold socket open for 60s until `hadron_abort` drops the reqwest future!
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                let req_head = String::from_utf8_lossy(&tmp[..n]);
+                if req_head.starts_with("GET /v1/models") {
+                    let body =
+                        r#"{"object":"list","data":[{"id":"mock-rf-worker","owned_by":"test"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                // Hold POST completion socket open for 60s until `hadron_abort` drops the reqwest future!
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             });
         }

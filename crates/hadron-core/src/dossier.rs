@@ -190,7 +190,9 @@ impl RunDossier {
                 | HadronEvent::DetectorCompleted { ring, .. }
                 | HadronEvent::OrbitCompleted { ring, .. }
                 | HadronEvent::S3HomeostatWave { ring, .. }
-                | HadronEvent::ParticleApoptosed { ring, .. } => *ring,
+                | HadronEvent::ParticleApoptosed { ring, .. }
+                | HadronEvent::CoulombBarrierIgnited { ring, .. }
+                | HadronEvent::RfImpulseCompleted { ring, .. } => *ring,
                 HadronEvent::RingTransition { to, .. } => *to,
                 HadronEvent::CerebroActivity { .. }
                 | HadronEvent::ParticleFission { .. }

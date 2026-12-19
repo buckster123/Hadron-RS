@@ -176,6 +176,18 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.7 `v0.6` Nucleosynthesis Topologies & Elemental Cross-Section Contract (`D18`)
+
+- **`ElementTier`**: `"hydrogen"` ($Z=1$), `"helium"` ($Z=2$), `"carbon"` ($Z=6$), `"neon"` ($Z=10$), `"argon"` ($Z=18$).
+- **Built-In `ReactionTopology` Presets** (`--reaction <preset>`, MCP/ACP `reaction`, `[topology].default_reaction`):
+  - `triple_alpha` *(default)*, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` (plus `[topology.custom.<name>]`), all enforcing `Z(Linac) >= Z(Antimatter)` and `Z(System4) >= Z(Linac)` and validated against `LlmPort::list_models()` at `t = 0`.
+- **Wire Event Extensions (`HadronEvent`)**:
+  - `RunStarted` adds `#[serde(default)] reaction: Option<String>`.
+  - `CoulombBarrierIgnited { run_id, bunch_id, particle_id, module_name, polarity, ring, orbit, from_tier, to_tier, model_id, trigger }`.
+  - `RfImpulseCompleted { run_id, ring, role, particle_id, module_name, polarity, model_id, element_tier, coulomb_ignited, tokens_used }` (enabling lossless per-element cross-section accounting across `Linac`, `PS`, `SPS`, `System 4`, and `LHC` in `HudState` and `RunDossier`).
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
@@ -192,6 +204,8 @@ Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > 
 | `HADRON_LLM_PROVIDER` | `openai_compat` | Provider override (`openai_compat`, `anthropic`, `gemini`) |
 | `HADRON_LLM_BASE_URL` | `http://127.0.0.1:8888` | Base URL override for `/models` and completions |
 | `HADRON_MODEL` | *(from config)* | Overrides `llm.default_model` |
+| `HADRON_REACTION` | `triple_alpha` | Overrides `topology.default_reaction` (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge`) |
+| `HADRON_ALLOW_COULOMB_ESCALATION` | `false` | Enables `Helium -> Carbon` Coulomb tunneling on `triple_alpha` (`true`/`false`) |
 
 ---
 

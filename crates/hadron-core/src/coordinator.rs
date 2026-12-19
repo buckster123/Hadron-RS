@@ -16,6 +16,7 @@ use crate::ports::{
     MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
     SandboxPackageScope, SandboxPort, System4Request,
 };
+use crate::topology::resolve_and_validate_reaction_plan;
 use crate::vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,
     ContractAmendmentKind, CycleCheckOutcome, System3PidController, System4GateTracker,
@@ -174,6 +175,7 @@ impl OrganismCoordinator {
             task: req.task.clone(),
             target_ring: req.target_ring,
             workspace_path: Some(req.workspace_path.clone()),
+            reaction: Some(self.config.topology.default_reaction.clone()),
         });
 
         let boot_res = tokio::select! {
@@ -182,6 +184,29 @@ impl OrganismCoordinator {
                 "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
             )),
             res = async {
+                let discovered_models = if self.config.topology.verify_ignition_models {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        self.llm.list_models(),
+                    )
+                    .await
+                    {
+                        Ok(res) => res?,
+                        Err(_) => {
+                            return Err(HadronError::Llm(
+                                "pre-flight /models ignition probe timed out after 5s".to_string(),
+                            ));
+                        }
+                    }
+                } else {
+                    Vec::new()
+                };
+                let _reaction_plan = resolve_and_validate_reaction_plan(
+                    &self.config.llm,
+                    &self.config.topology,
+                    None,
+                    &discovered_models,
+                )?;
                 if self
                     .memory
                     .bootstrap_session(&req.task, "hadron:coordinator")
