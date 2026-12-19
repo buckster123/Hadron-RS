@@ -208,11 +208,7 @@ impl SandboxPort for LocalSandboxAdapter {
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
         let test_spec = runner::SandboxCommandSpec {
             program: "cargo".to_string(),
-            args: vec![
-                "test".to_string(),
-                "--".to_string(),
-                "--nocapture".to_string(),
-            ],
+            args: vec!["test".to_string()],
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
@@ -586,5 +582,42 @@ fn env_and_landlock_containment_hold() {{
 
         assert!(det.passed, "containment test failed: {:?}", det.diagnostics);
         assert_eq!(det.passed_tests, 1);
+    }
+
+    #[tokio::test]
+    async fn detector_captures_panic_assertion_counterexamples_in_rendered_span() {
+        let tmp = tempfile::tempdir().unwrap();
+        let crate_dir = tmp.path().join("fail_sample");
+        let target_dir = tmp.path().join("shared_target");
+        make_mini_crate(
+            &crate_dir,
+            "pub fn buggy_add(a: u32, b: u32) -> u32 { a + b + 1 }",
+        );
+        std::fs::create_dir_all(crate_dir.join("tests")).unwrap();
+        std::fs::write(
+            crate_dir.join("tests/check.rs"),
+            r#"
+#[test]
+fn catches_off_by_one() {
+    assert_eq!(mini_sample::buggy_add(2, 3), 5, "off-by-one counterexample");
+}
+"#,
+        )
+        .unwrap();
+
+        let sandbox =
+            LocalSandboxAdapter::new(tmp.path().to_path_buf(), SandboxConfig::default(), true);
+        let det = sandbox
+            .run_detector(&crate_dir, &target_dir, RingKind::Sps)
+            .await
+            .unwrap();
+        assert!(!det.passed);
+        assert_eq!(det.failed_tests, 1);
+        assert_eq!(det.diagnostics.len(), 1);
+        let span = &det.diagnostics[0].rendered_span;
+        assert!(
+            span.contains("off-by-one counterexample") && span.contains("left"),
+            "Detector must capture panic & assertion counterexample for Healer, got: {span:?}"
+        );
     }
 }

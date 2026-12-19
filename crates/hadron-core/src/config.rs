@@ -254,7 +254,7 @@ impl Default for VsmConfig {
             stagnation_orbit_limit: 3,
             stagnation_min_delta: 0.01,
             ast_hash_window: 8,
-            max_healer_attempts: 2,
+            max_healer_attempts: 3,
             pid: PidConfig::default(),
         }
     }

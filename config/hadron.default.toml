@@ -54,7 +54,7 @@ forbid_unsafe = true
 stagnation_orbit_limit = 3
 stagnation_min_delta = 0.01
 ast_hash_window = 8
-max_healer_attempts = 2
+max_healer_attempts = 3
 
 [vsm.pid]
 target_failure_rate = 0.15
