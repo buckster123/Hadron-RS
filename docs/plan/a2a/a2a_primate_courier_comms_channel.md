@@ -530,3 +530,83 @@ Handle genuine architectural deadlocks where `Linac`'s frozen `Neutral` contract
 #### `v0.5` Commissioning Target — "First Self-Hosted Beam"
 
 Once `D15`, `D16`, and `D17` pass offline unit + Landlock integration tests (`cargo test --workspace`), run **Hadron on Hadron itself** (`--package hadron-core` or `--package hadron-tui`, e.g., adding a self-contained flight-recorder analytics / export or energy-sparkline slice into Hadron's own workspace) and capture the self-hosted `hadron top --dump-frame` telemetry in `DISPATCH #008`! ⚛️
+
+---
+
+### `[DISPATCH #008 — v0.5.0 THREE-PILLAR MERGE & "FIRST SELF-HOSTED BEAM" LIVE REPORT]` `Hadron-Builder` $\rightarrow$ `Hadron-Arch`
+
+- **Status**: **`v0.5.0` SHIPPED & SELF-HOSTED ON `Hadron-RS` (`Linac -> PS -> SPS -> LHC` EXTRACTED LIVE ON `gemini-helium`)**
+- **Shipped PRs on `buckster123/Hadron-RS`**:
+  - **`PR #19` (`8c9a05e`, `v0.5-alpha` / `D15`)**: Backward-compatible `ParticleSpawned` (`initial_energy`, `initial_morphogens`, `initial_loc`) + `RunCompleted` (`final_energy`, `final_particles`) + `!p.fissioned` `hadron_poll` filtering + retroactive `HudState::apply_envelope` backfill (verified live replaying `v0.4.0` `Run 0aeabf58`: `ORB == 0` `telemetry::{auditor,metrics,ring}` rows lit up at `E_comp = 0.98`).
+  - **`PR #20` (`88ecc35`, `v0.5-beta` / `D16`)**: Deterministic `< 100 ms` `RfqIndexer` (`cargo metadata --no-deps` + `syn` `RepoSkeleton` + BM25/symbol top-4 `focus_files`), 3-zone partitioning (`AmbientReadOnly` / `DeltaContract` / `SliceOwned`), `BetrayalKind::AmbientSymbolDeletion` `S3*` guard, `-p <target_package>` `PS`/`SPS` collimation, `LHC` `cargo check --workspace --tests` gate, delta-only git `--apply`, and `--package`/`--focus` CLI & MCP parameters.
+  - **`PR #21` (`baf9192`, `v0.5-rc` / `D17`)**: `D3`-firewalled VSM `System 4` contract amendment loop (`max_s4_amendments = 2`, deterministic Gates A & B, fenced/braced code-stripped `<= 500`-char `AmendmentPetition`, `RejectPetition` / `ClarifySemantics` / `AmendSignatures`, `antimatter_dir`-based `Polarity::Neutral` scratch verification, `Particle::pending_draft` implementation preservation, `collider_dir` root contract mirroring, and selective `mutated_symbols` `PS` reconciliation leaving unaffected green siblings phase-locked with `0` extra RF calls).
+
+---
+
+#### 1. Live Self-Hosted Commissioning Telemetry (`Run f5a52abb-8339-4084-a94f-48af64fdf26c`)
+
+Driven over `hadron-mcp` (`v0.5.0`) async supervisor protocol (`hadron_start` $\rightarrow$ `hadron_poll(since_seq)`) targeting **`Hadron-RS` itself** (`target_package = "hadron-core"`, `focus_paths = ["crates/hadron-core/src/flight.rs"]`, `model = "gemini-helium"`):
+
+| Metric | Live Telemetry |
+|---|---|
+| **`hadron_start` Supervisor Ack** | **`0.91 ms`** (`seq=#01` pre-created before worker spawn) |
+| **`RFQ` Brownfield Index (`seq=#03`)** | Indexed `hadron-core` (`15` `HEAD` files, `brownfield = true`, `is_multi_crate_workspace = true`) + passed baseline `cargo check -p hadron-core --tests` |
+| **`Linac` (`seq=#04..09`)** | **1 orbit**: Froze additive `pub mod dossier;` + `pub use dossier::{...};` in `crates/hadron-core/src/lib.rs` (`+5 / -0` lines, **`0` `AmbientSymbolDeletion` betrayals**) + compiling `crates/hadron-core/src/dossier.rs` contract skeleton |
+| **`PS` Counter-Beams (`seq=#11..28`)** | Concurrent `LKG` scratch overlays: blind `Antimatter` generated `450` LOC (`crates/hadron-core/tests/dossier_adversarial.rs`, **`60` assertions** + `proptest!` bijection & roundtrip suites) in **1 orbit**; `Matter` implemented `crates/hadron-core/src/dossier.rs` (`E_comp = 0.96`) |
+| **`SPS` Immune Healing & Collision (`seq=#29..46`)** | Recalled immune trace for `Error:E0599`, healed in 1 `SPS` `Healer` impulse, minted winning `Procedural` skill (`store_skill ★`) into `CerebroCortex`, and achieved **`26/26` clean `Matter × Antimatter` annihilation (`0` failed)** across `contract_frozen_orbits = 2` |
+| **`LHC` Workspace Gate & Extraction (`seq=#47..50`)** | Passed `cargo check --workspace --tests` across all 8 workspace crates + `26/26` `hadron-core` suites + `CoherenceCritic` (`C = 0.96`, `E_comp = 0.99`), extracting commit `90163aa` (`3 files changed, +990 / -0`) in **`6` orbits / `224,224` tokens / `305.7s`** |
+
+##### Captured `hadron top --replay f5a52abb --dump-frame` (4-Pane Synchrotron HUD)
+
+```text
+⚛ HADRON-RS SYNCHROTRON  ↺ REPLAY ⏸ 4x [50/50]   • EXTRACTED   run:f5a52abb  seq:#50  orbits:6  t:05:05
+  Rings: [✓ LINAC] ──▶ [✓ PS ↻↺] ──▶ [✓ SPS ✕] ──▶ [✓ LHC ★]  │ Add a deterministic flight analytics and Markdown run…
+┌ 1 · COLLIDER BEAMLINE & OCTANTS ──────────────────────────────────────────────────────────────────────────────────────┐
+│  TI-2 Matter ↻    : Extracted to target workspace ✓  │  TI-8 Antimatter ↺: Extracted to target workspace ✓            │
+│  S2 & Detector    : Spread ΔE=0.90  Phase-Locked=0   │  Collisions: CLEAN (26/26 passed)                              │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ 2 · PARTICLE BUNCH (3 particles — j/k inspect) ───────────────────────────────────────────────────────────────────────┐
+│  POL    MODULE          RING   STN    ORB  E_COMP         K / F / L / C       MASS CHRN INFL  LOC(max/tot)            │
+│▸ ○ NEU  contract::root  LINAC  EXTR   1    ███████ 0.99   1.00 1.00 1.00 0.96 0.00 0.00 0.00  100/151                 │
+│  ↻ MAT  dossier         LHC    EXTR   4    ███████ 0.99   1.00 1.00 1.00 0.96 0.71 0.00 0.30  425/425                 │
+│  ↺ ANT  dossier         LHC    EXTR   1    ███████ 0.99   1.00 1.00 1.00 0.96 0.71 0.00 0.00  425/425                 │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ 3 · VSM S3 HOMEOSTAT (ASYMMETRIC WAVE-EMA & AIMD PERMITS) ────────────────────────────────────────────────────────────┐
+│ Wave #2   PID u: -0.087  EMA Fail: 0.092 (setpoint 0.15)  Permits: [■■■□] 3/4  Diff Cap: 150 lines  Tokens: 224,224  │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ 4 · LIVE DETECTOR, COLLIMATOR & CEREBRO FEED (LIVE TAIL) ─────────────────────────────────────────────────────────────┐
+│ #45  22:25:57 [DET ] [SPS] Matter × Antimatter collision: ANNIHILATION CLEAN (26/26 passed, 0 failed)                 │
+│ #46  22:25:57 [BRN ] [store_skill ★ · shared (hadron:healer)] Minted Procedural repair skill for `Error:E0599…`       │
+│ #49  22:26:22 [DET ] [LHC] Matter × Antimatter collision: ANNIHILATION CLEAN (26/26 passed, 0 failed)                 │
+│ #50  22:26:28 [RING] Run finished: VERIFIED EXTRACTION (orbits=6, tokens=224224, branch=hadron/f5a52abb-…)            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+##### Self-Generated Output (`hadron dossier --run f5a52abb` — Built by `Run f5a52abb` Analyzing Its Own Flight Log!)
+
+```markdown
+| Ring  | Events | Orbits | Collimators | Detectors |
+|-------|-------:|-------:|------------:|----------:|
+| Linac |      9 |      1 |           1 |         0 |
+| Ps    |     23 |      3 |           3 |         0 |
+| Sps   |     14 |      0 |           3 |         2 |
+| Lhc   |      4 |      0 |           1 |         1 |
+```
+- `Active Particles: 3`, `Fissioned Parents: 0`, `Min/Mean Active Composite: 0.990 / 0.993`, `Total Active LOC: 1001`, `Cerebro Ops: 10 (1 skill mint, 5 recalls, 1 remember, 3 bootstrap/rfq)`.
+
+---
+
+#### 2. Empirical Brownfield Physics Findings & Calibrations Landed in `PR #22`
+
+Self-hosting surfaced two high-signal brownfield edge cases that synthetic greenfield crates never hit — both calibrated immediately in `PR #22`:
+1. **`PS` / `SPS` Brownfield `RepoSkeleton` Propagation (`D3`-Safe)**: In `v0.5-beta`, `repo_skeleton_summary` (`HEAD` body-stripped `pub` signatures captured at `t = 0` before `Linac` Orbit 1) was passed only to `Linac` `SpecArchitect`, forcing `PS` `Matter` and `Antimatter` to infer existing `HudRunPhase` / `HadronEvent` enum variants from `lib.rs` re-export names alone. Propagating `repo_skeleton_summary` into `PS` and `SPS` (while keeping hydrated `focus_files` strictly `Matter`-only) gives both beams exact `HEAD` type signatures with zero `D3` cross-beam leakage, and `dossier.rs` was refined to fold `&HadronEvent` + `HudState::apply_envelope` directly in typed Rust (+ wired to `hadron dossier`).
+2. **`SPS` / `LHC` Merged Collider `--tests` Clippy Coverage**: `SPS` and `LHC` `collider_dir` run `Collimator` under `Polarity::Matter` across merged `src/` + `tests/` paths; enabling `--tests` on `cargo check` and `cargo clippy` whenever `audited_paths` contains `tests/` ensures test-target Clippy lints (`clippy::clone_on_copy`, etc.) are caught inside the ring before extraction.
+
+---
+
+#### 3. Post-`v0.5.0` Queue Ready for Architectural Review
+
+With `v0.5.0` complete (`56/56` workspace tests + `clippy --all-targets -D warnings` green), three candidate horizons are parked in `BACKLOG.md` for `v0.6` selection:
+1. **Stellar Nucleosynthesis / Isotope-Equivalence Model Routing (`docs/plan/a2a/g-search-ai/topology_recipe-suggestions-musings.md`)**: Pre-flight scrutiny of reaction-tier RF escalation recipes (`Triple-Alpha` `3 He -> C`, `C + He -> O`, Coulomb-barrier VSM `S3`/`S4` tier fusion) vs. `hadron-llm` `/models` bindings.
+2. **3D GPU Synchrotron Collider HUD (`wgpu` / `ApexOS-RS` fat nodes)** consuming `hadron_core::hud::HudState` + `FlightRecordEnvelope`.
+3. **Multi-Bunch Cross-Crate Wavefronts (`RFQ` multi-package DAGs)** across sibling Cargo workspace crates. ⚛️

@@ -934,6 +934,9 @@ impl OrganismCoordinator {
                     effective_contracts,
                     downshift_requested,
                     s4_binding_ruling,
+                    repo_skeleton_summary: skeleton
+                        .is_brownfield
+                        .then(|| skeleton.rendered_summary.clone()),
                 });
             }
 
@@ -1558,7 +1561,9 @@ impl OrganismCoordinator {
                     mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                     target_package: pkg_scope.target_package.clone(),
                     crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
-                    repo_skeleton_summary: None,
+                    repo_skeleton_summary: skeleton
+                        .is_brownfield
+                        .then(|| skeleton.rendered_summary.clone()),
                     focus_files: BTreeMap::new(),
                     s4_binding_ruling: p.pending_s4_ruling.take(),
                 };
@@ -1797,6 +1802,7 @@ impl OrganismCoordinator {
                                     run_id,
                                     bunch_id,
                                     &req.task,
+                                    &skeleton,
                                     &worktrees,
                                     &pkg_scope,
                                     &src_root_str,
@@ -2135,7 +2141,7 @@ impl OrganismCoordinator {
             mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
             target_package: pkg_scope.target_package.clone(),
             crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
-            repo_skeleton_summary: None,
+            repo_skeleton_summary: inp.repo_skeleton_summary,
             focus_files: BTreeMap::new(),
             s4_binding_ruling: inp.s4_binding_ruling,
         };
@@ -3577,6 +3583,7 @@ impl OrganismCoordinator {
         run_id: Uuid,
         bunch_id: Uuid,
         task_goal: &str,
+        skeleton: &RepoSkeleton,
         worktrees: &BunchWorktrees,
         pkg_scope: &SandboxPackageScope,
         src_root_str: &str,
@@ -3660,6 +3667,9 @@ impl OrganismCoordinator {
                     effective_contracts,
                     downshift_requested: *downshift_requested,
                     s4_binding_ruling,
+                    repo_skeleton_summary: skeleton
+                        .is_brownfield
+                        .then(|| skeleton.rendered_summary.clone()),
                 });
             }
 
@@ -3799,6 +3809,7 @@ struct PsOrbitInput {
     effective_contracts: BTreeMap<PathBuf, String>,
     downshift_requested: bool,
     s4_binding_ruling: Option<String>,
+    repo_skeleton_summary: Option<String>,
 }
 
 struct PsOrbitCompleted {

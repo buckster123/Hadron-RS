@@ -240,13 +240,17 @@ impl SandboxPort for LocalSandboxAdapter {
             scope.target_package.as_deref(),
         );
 
+        let include_tests = polarity == Polarity::Antimatter
+            || audited_paths
+                .iter()
+                .any(|p| p.components().any(|c| c.as_os_str() == "tests"));
         let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
         let mut check_args = vec!["check".to_string(), "--message-format=json".to_string()];
         if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
             check_args.push("-p".to_string());
             check_args.push(pkg.to_string());
         }
-        if polarity == Polarity::Antimatter {
+        if include_tests {
             check_args.push("--tests".to_string());
         }
 
@@ -300,7 +304,7 @@ impl SandboxPort for LocalSandboxAdapter {
                 clippy_args.push("-p".to_string());
                 clippy_args.push(pkg.to_string());
             }
-            if polarity == Polarity::Antimatter {
+            if include_tests {
                 clippy_args.push("--tests".to_string());
             }
             let clippy_spec = runner::SandboxCommandSpec {

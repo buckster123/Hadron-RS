@@ -379,7 +379,10 @@ async fn launch_async_job(
         .as_str()
         .ok_or_else(|| "missing required string parameter 'workspace_path'".to_string())?;
     let target_ring = parse_target_ring(args);
-    let apply_on_extract = args["apply_on_extract"].as_bool().unwrap_or(false);
+    let apply_on_extract = args["apply_on_extract"]
+        .as_bool()
+        .or_else(|| args["apply"].as_bool())
+        .unwrap_or(false);
 
     let mut cfg = state.config.clone();
     if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
@@ -462,7 +465,10 @@ async fn handle_accelerate(
         return tool_err(id, "missing required string parameter 'workspace_path'");
     };
     let target_ring = parse_target_ring(args);
-    let apply_on_extract = args["apply_on_extract"].as_bool().unwrap_or(false);
+    let apply_on_extract = args["apply_on_extract"]
+        .as_bool()
+        .or_else(|| args["apply"].as_bool())
+        .unwrap_or(false);
     let mut cfg = state.config.clone();
     if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
         cfg.morphogens.mass_ceiling_loc = (ceiling as usize).max(20);
