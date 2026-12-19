@@ -4,11 +4,19 @@
 //! Stdio invariant: this crate never writes to `stdout`. All diagnostic events use `tracing`.
 
 pub mod config;
+pub mod coordinator;
 pub mod error;
+pub mod immune;
 pub mod model;
+pub mod morphogen;
 pub mod ports;
+pub mod vsm;
 
 pub use config::{CerebroMode, HadronConfig, ModelRole, ProviderKind};
+pub use coordinator::{
+    InterventionAction, OrganismCoordinator, RunReport, RunRequest, list_run_snapshots,
+    load_run_snapshot, save_run_snapshot,
+};
 pub use error::{HadronError, Result};
 pub use model::{
     AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,
@@ -16,9 +24,15 @@ pub use model::{
     MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule, Polarity,
     RingKind, RunStateSnapshot, StructuredDiagnostic,
 };
+pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, tick_morphogens};
 pub use ports::{
     BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
     DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort, MemoryScope, ModelDescriptor,
     RecallQuery, RecalledMemory, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPort,
     StoreSkillRequest,
+};
+pub use vsm::{
+    AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, BunchSchedule,
+    CycleCheckOutcome, HomeostaticDirective, System3PidController, record_ast_hash_and_check_cycle,
+    schedule_bunch_particles,
 };
