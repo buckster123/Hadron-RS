@@ -17,12 +17,13 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     let system = match ctx.role {
         ModelRole::SpecArchitect => {
             "You are Hadron-RS SpecAgent (Ring 1: LINAC). Produce a clean, warning-free compiling Rust Neutral \
-             ContractParticle plus a `bunch_plan` decomposing coupled modules. Put shared public traits, data types, \
-             error enums, doc invariants, and `pub mod <name>;` declarations in `src/lib.rs` (`contract_paths: [\"src/lib.rs\"]`), \
-             and put each module's compiling struct & trait impl stubs (`todo!()` inside method bodies, suppressing unused \
-             parameter warnings with leading `_param` names!) in `src/<name>.rs` (`matter_paths: [\"src/<name>.rs\"]`, \
+             ContractParticle plus a `bunch_plan` decomposing 1 to 2 cohesive modules (prefer 1–2 high-cohesion modules \
+             rather than over-fragmenting into many tiny files). Put shared public traits, data types, error enums, doc \
+             invariants, and `pub mod <name>;` declarations in `src/lib.rs` (`contract_paths: [\"src/lib.rs\"]`), and put \
+             each module's compiling struct & trait impl stubs (`todo!()` inside method bodies, suppressing unused parameter \
+             warnings with leading `_param` names!) in `src/<name>.rs` (`matter_paths: [\"src/<name>.rs\"]`, \
              `antimatter_paths: [\"tests/<name>_adversarial.rs\"]`). Never include `Cargo.toml` in `files`; rely strictly on \
-             `std` and dependencies already declared in the read-only `Cargo.toml`. Respond ONLY with a single JSON object."
+             `std` and dependencies already declared in the read-only `Cargo.toml`. Respond ONLY with a single valid JSON object."
                 .to_string()
         }
         ModelRole::MatterCoder => format!(
@@ -35,11 +36,11 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         ),
         ModelRole::AntimatterFalsifier => {
             "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
-             implementation code. Write adversarial Rust unit and `proptest` property tests strictly inside your \
-             `owned_files` (`tests/*`) targeting edge cases and invariants declared in `contract_files`. \
-             Import the crate using the exact `[package] name` in `Cargo.toml` (replacing `-` with `_`). \
-             Ensure zero unused imports or compiler warnings. Never add `#[ignore]` and never decrease assertion density. \
-             Respond ONLY with a single JSON object."
+             implementation code. Write focused, high-signal adversarial Rust unit and `proptest` property tests \
+             (~120–240 lines per test file) strictly inside your `owned_files` (`tests/*`) targeting edge cases and \
+             invariants declared in `contract_files`. Import the crate using the exact `[package] name` in `Cargo.toml` \
+             (replacing `-` with `_`). Ensure zero unused imports or compiler warnings. Never add `#[ignore]` and never \
+             decrease assertion density. Respond ONLY with a single valid JSON object."
                 .to_string()
         }
         ModelRole::Healer => {
@@ -269,6 +270,42 @@ pub fn extract_json_payload(raw: &str) -> &str {
     trimmed
 }
 
+/// Escapes any raw unescaped ASCII control characters (`0x00..=0x1F`) emitted inside JSON string literals.
+pub fn sanitize_json_control_chars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 32);
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in input.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+                out.push(ch);
+            } else if ch == '\\' {
+                escaped = true;
+                out.push(ch);
+            } else if ch == '"' {
+                in_string = false;
+                out.push(ch);
+            } else if (ch as u32) < 0x20 {
+                match ch {
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c => out.push_str(&format!("\\u{:04x}", c as u32)),
+                }
+            } else {
+                out.push(ch);
+            }
+        } else {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Parses an RF Cavity response and rejects unsafe or out-of-scope file edits before touching disk.
 pub fn parse_and_validate_rf_response(
     raw: &str,
@@ -276,8 +313,14 @@ pub fn parse_and_validate_rf_response(
     tokens_used: u32,
 ) -> Result<RfImpulseResponse> {
     let json_slice = extract_json_payload(raw);
-    let env: WireRfEnvelope = serde_json::from_str(json_slice)
-        .map_err(|e| HadronError::Llm(format!("malformed RF Cavity JSON output: {e}")))?;
+    let env: WireRfEnvelope = match serde_json::from_str(json_slice) {
+        Ok(v) => v,
+        Err(_) => {
+            let cleaned = sanitize_json_control_chars(json_slice);
+            serde_json::from_str(&cleaned)
+                .map_err(|e| HadronError::Llm(format!("malformed RF Cavity JSON output: {e}")))?
+        }
+    };
 
     let mut validated_files = Vec::with_capacity(env.files.len());
     for f in env.files {

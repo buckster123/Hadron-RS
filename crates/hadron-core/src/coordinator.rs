@@ -189,7 +189,15 @@ impl OrganismCoordinator {
                 request_mitosis: false,
             };
 
-            let rf = self.llm.execute_rf_impulse(&ctx).await?;
+            let rf = match self.llm.execute_rf_impulse(&ctx).await {
+                Ok(v) => v,
+                Err(e) if is_recoverable_rf_error(&e) => {
+                    contract_particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
+                    let _ = pid.observe_orbit(true, 0.0);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             total_tokens += u64::from(rf.tokens_used);
 
             if let Some(plan) = rf.bunch_plan {
@@ -747,7 +755,15 @@ impl OrganismCoordinator {
                     request_mitosis: false,
                 };
 
-                let rf = self.llm.execute_rf_impulse(&ctx).await?;
+                let rf = match self.llm.execute_rf_impulse(&ctx).await {
+                    Ok(v) => v,
+                    Err(e) if is_recoverable_rf_error(&e) => {
+                        p.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
+                        let _ = pid.observe_orbit(true, 0.2);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 total_tokens += u64::from(rf.tokens_used);
                 self.sandbox
                     .apply_owned_mutations(target_wt, &p.owned_paths, &rf.files)
@@ -1026,7 +1042,32 @@ impl OrganismCoordinator {
             request_mitosis,
         };
 
-        let rf = self.llm.execute_rf_impulse(&ctx).await?;
+        let rf = match self.llm.execute_rf_impulse(&ctx).await {
+            Ok(v) => v,
+            Err(e) if is_recoverable_rf_error(&e) => {
+                particle.energy.kinetic = 0.0;
+                particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
+                let dir = pid.observe_orbit(true, particle.morphogens.atp_pressure);
+                *downshift_requested = dir.request_tier_downshift;
+                self.events.emit(HadronEvent::OrbitCompleted {
+                    run_id: particle.run_id,
+                    bunch_id: particle.bunch_id,
+                    particle_id: particle.id,
+                    module_name: particle.module_name.clone(),
+                    polarity: particle.polarity,
+                    ring: RingKind::Ps,
+                    orbit: particle.orbit_count,
+                    energy: particle.energy,
+                    composite: 0.0,
+                    morphogens: particle.morphogens,
+                });
+                return Ok(OrbitMorphogenImpulse {
+                    had_trauma: true,
+                    ..Default::default()
+                });
+            }
+            Err(e) => return Err(e),
+        };
         *total_tokens += u64::from(rf.tokens_used);
 
         self.sandbox
@@ -1369,6 +1410,27 @@ impl OrganismCoordinator {
 
 fn is_particle_ps_ready(p: &Particle, min_focus: f32) -> bool {
     p.energy.kinetic >= 1.0 && p.energy.focus >= min_focus
+}
+
+fn is_recoverable_rf_error(err: &HadronError) -> bool {
+    match err {
+        HadronError::OwnershipViolation { .. } | HadronError::UnsafePath(_) => true,
+        HadronError::Llm(msg) => msg.starts_with("malformed RF Cavity JSON"),
+        _ => false,
+    }
+}
+
+fn rf_envelope_diagnostic(err: &HadronError) -> crate::model::StructuredDiagnostic {
+    crate::model::StructuredDiagnostic {
+        code: Some("RF_ENVELOPE_ERR".to_string()),
+        level: crate::model::DiagnosticLevel::Error,
+        file: PathBuf::from("<rf_cavity>"),
+        line: 0,
+        message: format!(
+            "{err}. Emit compact valid JSON (<250 lines per file) touching ONLY your listed owned_files."
+        ),
+        rendered_span: String::new(),
+    }
 }
 
 fn collect_polarity_paths(particles: &[Particle], polarity: Polarity) -> Vec<PathBuf> {

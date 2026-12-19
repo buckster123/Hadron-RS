@@ -24,7 +24,7 @@ default_model = "default"
 # deep_override = ""
 allow_tier_downshift = false
 default_temperature = 0.2
-max_output_tokens = 32768
+max_output_tokens = 65536
 
 [rings.linac]
 max_orbits = 4
@@ -76,8 +76,8 @@ atp_diffusion = 0.15
 mitosis_mass_threshold = 0.85
 
 [sandbox]
-collimator_timeout_secs = 30
-detector_timeout_secs = 45
+collimator_timeout_secs = 60
+detector_timeout_secs = 90
 enable_landlock = true
 proptest_cases_ps = 32
 proptest_cases_sps = 128

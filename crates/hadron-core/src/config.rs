@@ -116,7 +116,7 @@ impl Default for LlmConfig {
             deep_override: None,
             allow_tier_downshift: false,
             default_temperature: 0.2,
-            max_output_tokens: 32768,
+            max_output_tokens: 65536,
         }
     }
 }
@@ -328,8 +328,8 @@ pub struct SandboxConfig {
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
-            collimator_timeout_secs: 30,
-            detector_timeout_secs: 45,
+            collimator_timeout_secs: 60,
+            detector_timeout_secs: 90,
             enable_landlock: true,
             proptest_cases_ps: 32,
             proptest_cases_sps: 128,
