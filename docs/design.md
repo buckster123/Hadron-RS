@@ -38,6 +38,12 @@ Therefore `hadron-cerebro` maps Hadron scopes onto Cerebro as follows:
 | `ingest_reference_file(path, tags)` | `ingest_file` | `{ "file_path": abs_path_str, "agent_id": "hadron:s4", "tags": tags }` |
 | `trigger_dream(agent_id)` | `dream_run` | `{ "agent_id": agent_id, "max_llm_calls": 20 }` |
 
+### 2.3 `CerebroMode::Auto` & `HttpApiAdapter` Shared-Brain Contract (`v0.4-beta`)
+- **`CerebroMode::Auto` (Default)**: Lazily probes `GET {api_url}/health` (`1500 ms` timeout, attaching `Authorization: Bearer <token>` from `cfg.cerebro.api_token_env` when set) on first `MemoryPort` invocation:
+  - Binds `HttpApiAdapter` **strictly when `HTTP 200 OK` and `{"status":"ok"}`** (saving ~275 MB duplicate BGE ONNX RSS when `cerebro-api` `:8765` is running and authorized).
+  - Falls back automatically to `McpStdioAdapter` (`cerebro-mcp` with `CEREBRO_DATA_DIR` + `FASTEMBED_CACHE_DIR`) on connection refusal, timeout, or `401 Unauthorized`.
+- **`HttpApiAdapter::record_skill_outcome` Tag Preservation**: Because `cerebro-api` `PUT /memory/{id}` replaces `node.tags` wholesale, `HttpApiAdapter` performs `GET /memory/{id}?agent_id=hadron:healer`, merges existing `"procedure"` and failure-fingerprint tags with `outcome:win` + `skill_champion` (or `outcome:loss`) and updated `salience`, and writes back via `PUT /memory/{id}?agent_id=hadron:healer`. `store_repair_skill` also links `derived_from` IDs via `POST /associate`.
+
 ---
 
 ## 3. `LlmPort` & Dynamic `/models` Contract (`hadron-llm`)
@@ -91,7 +97,10 @@ Protocol: newline-delimited JSON-RPC 2.0 over `stdin`/`stdout` (`"2024-11-05"` &
 
 | Tool Name | Input Schema | Output / Behavior |
 |---|---|---|
-| `hadron_accelerate` | `{ "task": string, "workspace_path": string, "target_ring"?: "linac"\|"ps"\|"sps"\|"lhc", "apply_on_extract"?: bool, "mass_ceiling_loc"?: int, "wait"?: bool }` | Injects task into `Linac`. `wait: false` returns `{ "run_id", "status": "circulating" }`; `wait: true` streams `notifications/progress` per orbit and returns final report + branch/diff. |
+| `hadron_accelerate` | `{ "task": string, "workspace_path": string, "target_ring"?: "linac"\|"ps"\|"sps"\|"lhc", "apply_on_extract"?: bool, "mass_ceiling_loc"?: int, "wait"?: bool }` | Injects task into `Linac`. `wait: false` delegates to `hadron_start`; `wait: true` streams `notifications/progress` per orbit and returns final report + branch/diff. |
+| `hadron_start` | `{ "task": string, "workspace_path": string, "target_ring"?: "linac"\|"ps"\|"sps"\|"lhc", "apply_on_extract"?: bool, "mass_ceiling_loc"?: int }` | Non-blocking supervisor launch (`< 50 ms`). Pre-allocates `run_id`, initializes `.hadron/runs/<run_id>/events.jsonl` + `"circulating"` snapshot, spawns `OrganismCoordinator` on a background `tokio` task, and returns `{ "run_id", "bunch_id", "status": "circulating", "events_path", "workspace_events_path", "data_events_path" }`. |
+| `hadron_poll` | `{ "run_id"?: string, "bunch_id"?: string, "since_seq"?: int, "max_events"?: int }` | Cursor-based incremental poll (`< 10 ms`). Folds `events.jsonl` into `HudState` (`phase`, `current_ring`, `particles`, `EnergyVector` summary, `S3Homeostat`), returns new `FlightRecordEnvelope` records with `seq > since_seq` + `next_seq`, and includes final `RunReport` / `extracted_diff` once `Extracted` or `BeamDumped`. |
+| `hadron_abort` | `{ "run_id"?: string, "bunch_id"?: string, "note"?: string }` | Preemptively triggers VSM System 5 `CancellationToken` (`P6` manual beam dump), cleans up worktrees, updates `state.json` to `"aborted"`, emits `RunCompleted(extracted: false)`, and records a shared `Episodic` abort trace in `CerebroCortex-RS`. |
 | `hadron_status` | `{ "run_id"?: string }` | Active bunches, rings, per-particle `EnergyVector`, `MorphogenState`, `S3` PID state, and Algedonic alerts. |
 | `hadron_inspect_particle` | `{ "particle_id": string }` | Orbit history, `StructuredDiagnostic`s, `S3*` AST audit metrics, and current owned file paths. |
 | `hadron_intervene` | `{ "run_id": string, "action": "abort"\|"amend_contract"\|"force_extract"\|"trigger_s4_pivot", "note"?: string }` | VSM System 5 supervisory hook. |
@@ -139,9 +148,10 @@ Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > 
 | `HADRON_DATA_DIR` | `~/.local/share/hadron` | Ephemeral worktrees, shared `target_cache`, run state snapshots, logs |
 | `HADRON_CONFIG` | `~/.config/hadron/config.toml` | Explicit config TOML path override |
 | `HADRON_ENV_FILE` | `~/.config/hadron/env` (`/etc/hadron/env` fallback) | Self-loaded `0600` secrets file (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) |
+| `HADRON_CEREBRO_MODE` | `auto` | Cerebro transport override (`auto`, `mcp_stdio`, `http`, `mock`) |
 | `HADRON_CEREBRO_BIN` | auto-discovered `cerebro-mcp` | Companion `cerebro-mcp` binary path |
 | `CEREBRO_DATA_DIR` | `$HADRON_DATA_DIR/cerebro` | Shared `CerebroCortex-RS` SQLite + vector data directory |
-| `CEREBRO_API_URL` | `http://127.0.0.1:8765` | Optional `HttpApiAdapter` endpoint when `cerebro.mode = "http"` |
+| `HADRON_CEREBRO_API_URL` (`CEREBRO_API_URL`) | `http://127.0.0.1:8765` | Shared `cerebro-api` HTTP endpoint probed by `auto` / `http` modes |
 | `HADRON_LLM_PROVIDER` | `openai_compat` | Provider override (`openai_compat`, `anthropic`, `gemini`) |
 | `HADRON_LLM_BASE_URL` | `http://127.0.0.1:8888` | Base URL override for `/models` and completions |
 | `HADRON_MODEL` | *(from config)* | Overrides `llm.default_model` |

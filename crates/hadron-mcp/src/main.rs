@@ -1,14 +1,19 @@
 use anyhow::Result;
+use chrono::Utc;
 use hadron_cerebro::build_memory_adapter;
 use hadron_core::{
-    BroadcastEventBus, EventSink, HadronConfig, HadronEvent, OrganismCoordinator, Polarity,
-    RingKind, RunRequest, SandboxPort, list_run_snapshots, load_run_snapshot, save_run_snapshot,
+    BroadcastEventBus, CerebroMemoryType, EnergyVector, EventSink, FlightRecordEnvelope,
+    FlightTailReader, HadronConfig, HadronEvent, HudRunPhase, HudState, InterventionAction,
+    MemoryScope, OrganismCoordinator, Polarity, RememberRequest, RingKind, RunReport, RunRequest,
+    RunStateSnapshot, SandboxPort, list_run_snapshots, load_run_snapshot,
+    resolve_flight_jsonl_path, save_run_snapshot,
 };
 use hadron_llm::MultiProviderLlmClient;
 use hadron_sandbox::LocalSandboxAdapter;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
@@ -16,9 +21,17 @@ use uuid::Uuid;
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
+struct JobRecord {
+    workspace_path: PathBuf,
+    workspace_events_path: Option<PathBuf>,
+    data_events_path: PathBuf,
+    coordinator: Option<Arc<OrganismCoordinator>>,
+    terminal_result: Option<std::result::Result<RunReport, String>>,
+}
+
 struct ServerState {
     config: HadronConfig,
-    active_coordinators: Mutex<HashMap<Uuid, Arc<OrganismCoordinator>>>,
+    jobs: Mutex<HashMap<Uuid, JobRecord>>,
     stdout_tx: Arc<Mutex<tokio::io::Stdout>>,
 }
 
@@ -36,7 +49,7 @@ async fn main() -> Result<()> {
     let config = HadronConfig::load(None)?;
     let state = Arc::new(ServerState {
         config,
-        active_coordinators: Mutex::new(HashMap::new()),
+        jobs: Mutex::new(HashMap::new()),
         stdout_tx: Arc::new(Mutex::new(tokio::io::stdout())),
     });
 
@@ -212,6 +225,9 @@ async fn dispatch_tool_call(state: &Arc<ServerState>, id: &Value, params: &Value
 
     match name {
         "hadron_accelerate" => handle_accelerate(state, id, args, progress_token).await,
+        "hadron_start" => handle_start(state, id, args).await,
+        "hadron_poll" => handle_poll(state, id, args).await,
+        "hadron_abort" => handle_abort(state, id, args).await,
         "hadron_status" => handle_status(state, id, args),
         "hadron_inspect_particle" => handle_inspect_particle(state, id, args),
         "hadron_intervene" => handle_intervene(state, id, args).await,
@@ -221,81 +237,235 @@ async fn dispatch_tool_call(state: &Arc<ServerState>, id: &Value, params: &Value
     }
 }
 
+fn parse_target_ring(args: &Value) -> RingKind {
+    match args["target_ring"].as_str().unwrap_or("lhc") {
+        "linac" => RingKind::Linac,
+        "ps" => RingKind::Ps,
+        "sps" => RingKind::Sps,
+        _ => RingKind::Lhc,
+    }
+}
+
+fn parse_run_or_bunch_id(args: &Value) -> std::result::Result<Uuid, String> {
+    let raw = args["run_id"]
+        .as_str()
+        .or_else(|| args["bunch_id"].as_str())
+        .ok_or_else(|| "missing required string parameter 'run_id' (or 'bunch_id')".to_string())?;
+    Uuid::parse_str(raw).map_err(|_| format!("invalid run_id UUID: '{raw}'"))
+}
+
+fn build_coordinator_for_job(
+    cfg: &HadronConfig,
+) -> std::result::Result<(Arc<OrganismCoordinator>, Arc<BroadcastEventBus>), String> {
+    let memory = build_memory_adapter(cfg).map_err(|e| e.to_string())?;
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = MultiProviderLlmClient::new(cfg.llm.clone())
+        .map(Arc::new)
+        .map_err(|e| e.to_string())?;
+    let bus = Arc::new(BroadcastEventBus::default());
+    let coord = Arc::new(OrganismCoordinator::new(
+        cfg.clone(),
+        memory,
+        sandbox,
+        llm,
+        bus.clone(),
+    ));
+    Ok((coord, bus))
+}
+
+/// Pre-initializes `.hadron/runs/<run_id>/events.jsonl` (with `.hadron/.gitignore = "*\n"`)
+/// and `$HADRON_DATA_DIR/runs/<run_id>/{events.jsonl,state.json}` synchronously before
+/// `tokio::spawn` returns so an immediate `< 1 ms` `hadron_poll(run_id)` never hits ENOENT.
+fn precreate_flight_and_snapshot(
+    cfg: &HadronConfig,
+    run_id: Uuid,
+    task: &str,
+    workspace_path: &Path,
+    target_ring: RingKind,
+) -> std::result::Result<(Option<PathBuf>, PathBuf), String> {
+    let data_run_dir = cfg.data_dir.join("runs").join(run_id.to_string());
+    std::fs::create_dir_all(&data_run_dir).map_err(|e| {
+        format!(
+            "failed creating run data dir '{}': {e}",
+            data_run_dir.display()
+        )
+    })?;
+    let data_events_path = data_run_dir.join("events.jsonl");
+    let _ = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&data_events_path)
+        .map_err(|e| format!("failed opening '{}': {e}", data_events_path.display()))?;
+
+    let mut ws_events_path = None;
+    if workspace_path.is_dir() {
+        let ws_hadron = workspace_path.join(".hadron");
+        if std::fs::create_dir_all(&ws_hadron).is_ok() {
+            let gi = ws_hadron.join(".gitignore");
+            if !gi.exists() {
+                let _ = std::fs::write(&gi, "*\n");
+            }
+            let ws_run_dir = ws_hadron.join("runs").join(run_id.to_string());
+            if std::fs::create_dir_all(&ws_run_dir).is_ok() {
+                let cand = ws_run_dir.join("events.jsonl");
+                if OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&cand)
+                    .is_ok()
+                {
+                    ws_events_path = Some(cand);
+                }
+            }
+        }
+    }
+
+    let snap = RunStateSnapshot {
+        run_id,
+        task: task.to_string(),
+        workspace_path: workspace_path.to_path_buf(),
+        target_ring,
+        status: "circulating".to_string(),
+        bunches: Vec::new(),
+        particles: Vec::new(),
+        pid_output: 0.0,
+        active_permits: cfg.vsm.max_concurrent_permits,
+        current_diff_cap: cfg.vsm.initial_diff_line_cap,
+        total_tokens_used: 0,
+        extracted_branch: None,
+        algedonic_alerts: Vec::new(),
+        updated_at: Utc::now(),
+    };
+    save_run_snapshot(&cfg.data_dir, &snap).map_err(|e| e.to_string())?;
+
+    Ok((ws_events_path, data_events_path))
+}
+
+async fn launch_async_job(
+    state: &Arc<ServerState>,
+    args: &Value,
+) -> std::result::Result<Value, String> {
+    let task = args["task"]
+        .as_str()
+        .ok_or_else(|| "missing required string parameter 'task'".to_string())?;
+    let ws = args["workspace_path"]
+        .as_str()
+        .ok_or_else(|| "missing required string parameter 'workspace_path'".to_string())?;
+    let target_ring = parse_target_ring(args);
+    let apply_on_extract = args["apply_on_extract"].as_bool().unwrap_or(false);
+
+    let mut cfg = state.config.clone();
+    if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
+        cfg.morphogens.mass_ceiling_loc = (ceiling as usize).max(20);
+    }
+
+    let run_id = Uuid::new_v4();
+    let workspace_path = PathBuf::from(ws);
+    let (coord, _bus) = build_coordinator_for_job(&cfg)?;
+    let (workspace_events_path, data_events_path) =
+        precreate_flight_and_snapshot(&cfg, run_id, task, &workspace_path, target_ring)?;
+
+    let primary_events = workspace_events_path
+        .clone()
+        .unwrap_or_else(|| data_events_path.clone());
+
+    state.jobs.lock().await.insert(
+        run_id,
+        JobRecord {
+            workspace_path: workspace_path.clone(),
+            workspace_events_path: workspace_events_path.clone(),
+            data_events_path: data_events_path.clone(),
+            coordinator: Some(coord.clone()),
+            terminal_result: None,
+        },
+    );
+
+    let req = RunRequest {
+        run_id: Some(run_id),
+        task: task.to_string(),
+        workspace_path,
+        target_ring,
+        apply_on_extract,
+    };
+    let st_clone = state.clone();
+    tokio::spawn(async move {
+        let res = coord.inject_and_run(req).await.map_err(|e| e.to_string());
+        let mut jobs = st_clone.jobs.lock().await;
+        if let Some(rec) = jobs.get_mut(&run_id) {
+            rec.coordinator = None;
+            rec.terminal_result = Some(res);
+        }
+    });
+
+    Ok(json!({
+        "run_id": run_id,
+        "bunch_id": run_id,
+        "handle_id": run_id,
+        "status": "circulating",
+        "events_path": primary_events,
+        "workspace_events_path": workspace_events_path,
+        "data_events_path": data_events_path,
+    }))
+}
+
+async fn handle_start(state: &Arc<ServerState>, id: &Value, args: &Value) -> Value {
+    match launch_async_job(state, args).await {
+        Ok(payload) => tool_ok(id, payload),
+        Err(msg) => tool_err(id, msg),
+    }
+}
+
 async fn handle_accelerate(
     state: &Arc<ServerState>,
     id: &Value,
     args: &Value,
     progress_token: Value,
 ) -> Value {
+    let wait = args["wait"].as_bool().unwrap_or(true);
+    if !wait {
+        return handle_start(state, id, args).await;
+    }
+
     let Some(task) = args["task"].as_str() else {
         return tool_err(id, "missing required string parameter 'task'");
     };
     let Some(ws) = args["workspace_path"].as_str() else {
         return tool_err(id, "missing required string parameter 'workspace_path'");
     };
-    let target_ring = match args["target_ring"].as_str().unwrap_or("lhc") {
-        "linac" => RingKind::Linac,
-        "ps" => RingKind::Ps,
-        "sps" => RingKind::Sps,
-        _ => RingKind::Lhc,
-    };
+    let target_ring = parse_target_ring(args);
     let apply_on_extract = args["apply_on_extract"].as_bool().unwrap_or(false);
-    let wait = args["wait"].as_bool().unwrap_or(true);
     let mut cfg = state.config.clone();
     if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
         cfg.morphogens.mass_ceiling_loc = (ceiling as usize).max(20);
     }
 
-    let memory = match build_memory_adapter(&cfg) {
-        Ok(m) => m,
-        Err(e) => return tool_err(id, e.to_string()),
-    };
-    let sandbox = Arc::new(LocalSandboxAdapter::new(
-        cfg.data_dir.clone(),
-        cfg.sandbox.clone(),
-        cfg.vsm.forbid_unsafe,
-    ));
-    let llm = match MultiProviderLlmClient::new(cfg.llm.clone()) {
-        Ok(c) => Arc::new(c),
-        Err(e) => return tool_err(id, e.to_string()),
-    };
-    let bus = Arc::new(BroadcastEventBus::default());
-    let coord = Arc::new(OrganismCoordinator::new(
-        cfg,
-        memory,
-        sandbox,
-        llm,
-        bus.clone(),
-    ));
-
-    let req = RunRequest {
-        task: task.to_string(),
-        workspace_path: PathBuf::from(ws),
-        target_ring,
-        apply_on_extract,
+    let (coord, bus) = match build_coordinator_for_job(&cfg) {
+        Ok(pair) => pair,
+        Err(e) => return tool_err(id, e),
     };
 
-    if !wait {
-        let handle_id = Uuid::new_v4();
-        state
-            .active_coordinators
-            .lock()
-            .await
-            .insert(handle_id, coord.clone());
-        let st_clone = state.clone();
-        tokio::spawn(async move {
-            let _ = coord.inject_and_run(req).await;
-            st_clone.active_coordinators.lock().await.remove(&handle_id);
-        });
-        return tool_ok(
-            id,
-            json!({
-                "handle_id": handle_id,
-                "status": "circulating",
-                "note": "Poll `hadron_status` to inspect live ring progress"
-            }),
-        );
-    }
+    let run_id = Uuid::new_v4();
+    let workspace_path = PathBuf::from(ws);
+    let (ws_ev, data_ev) =
+        match precreate_flight_and_snapshot(&cfg, run_id, task, &workspace_path, target_ring) {
+            Ok(paths) => paths,
+            Err(e) => return tool_err(id, e),
+        };
+
+    state.jobs.lock().await.insert(
+        run_id,
+        JobRecord {
+            workspace_path: workspace_path.clone(),
+            workspace_events_path: ws_ev,
+            data_events_path: data_ev,
+            coordinator: Some(coord.clone()),
+            terminal_result: None,
+        },
+    );
 
     // Stream MCP `notifications/progress` frames as orbits complete!
     let mut rx = bus.subscribe();
@@ -335,8 +505,23 @@ async fn handle_accelerate(
         }
     });
 
+    let req = RunRequest {
+        run_id: Some(run_id),
+        task: task.to_string(),
+        workspace_path,
+        target_ring,
+        apply_on_extract,
+    };
     let res = coord.inject_and_run(req).await;
     let _ = progress_task.await;
+
+    {
+        let mut jobs = state.jobs.lock().await;
+        if let Some(rec) = jobs.get_mut(&run_id) {
+            rec.coordinator = None;
+            rec.terminal_result = Some(res.as_ref().cloned().map_err(|e| e.to_string()));
+        }
+    }
 
     match res {
         Ok(rep) => tool_ok(id, serde_json::to_value(rep).unwrap_or(Value::Null)),
@@ -344,8 +529,313 @@ async fn handle_accelerate(
     }
 }
 
+async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
+    let run_id = match parse_run_or_bunch_id(args) {
+        Ok(uid) => uid,
+        Err(msg) => return tool_err(id, msg),
+    };
+    let since_seq = args["since_seq"].as_u64().unwrap_or(0);
+    let max_events = (args["max_events"].as_u64().unwrap_or(100) as usize).clamp(1, 1000);
+
+    let (is_active, job_ws_opt, events_path_opt, terminal_result) = {
+        let jobs = state.jobs.lock().await;
+        if let Some(rec) = jobs.get(&run_id) {
+            let ev_path = rec
+                .workspace_events_path
+                .clone()
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| rec.data_events_path.clone());
+            (
+                rec.coordinator.is_some(),
+                Some(rec.workspace_path.clone()),
+                Some(ev_path),
+                rec.terminal_result.clone(),
+            )
+        } else {
+            let resolved =
+                resolve_flight_jsonl_path(&state.config.data_dir, None, Some(&run_id.to_string()))
+                    .ok();
+            (false, None, resolved, None)
+        }
+    };
+
+    let snapshot_opt = load_run_snapshot(&state.config.data_dir, run_id).ok();
+    if events_path_opt.is_none() && snapshot_opt.is_none() {
+        return tool_err(id, format!("run '{run_id}' not found"));
+    }
+
+    let all_envelopes: Vec<FlightRecordEnvelope> = if let Some(ref ev_path) = events_path_opt {
+        let mut reader = FlightTailReader::new(ev_path.clone());
+        reader.poll_next_batch().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut hud = if !all_envelopes.is_empty() {
+        let mut h = HudState::new();
+        for env in &all_envelopes {
+            h.apply_envelope(env);
+        }
+        h
+    } else if let Some(ref snap) = snapshot_opt {
+        HudState::from_snapshot(snap)
+    } else {
+        HudState::new()
+    };
+
+    // If the background task exited without an envelope flush, synchronize terminal phase from snapshot.
+    if !is_active
+        && hud.phase == HudRunPhase::Circulating
+        && let Some(ref snap) = snapshot_opt
+    {
+        hud.phase = match snap.status.as_str() {
+            "extracted" => HudRunPhase::Extracted,
+            "circulating" => HudRunPhase::Circulating,
+            _ => HudRunPhase::BeamDumped,
+        };
+    }
+
+    let new_events: Vec<&FlightRecordEnvelope> = all_envelopes
+        .iter()
+        .filter(|e| e.seq > since_seq)
+        .take(max_events)
+        .collect();
+    let next_seq = new_events
+        .last()
+        .map(|e| e.seq)
+        .unwrap_or_else(|| since_seq.max(hud.last_seq));
+    let has_more_events = hud.last_seq > next_seq;
+
+    let status = if is_active {
+        "circulating".to_string()
+    } else if let Some(ref snap) = snapshot_opt {
+        snap.status.clone()
+    } else {
+        match hud.phase {
+            HudRunPhase::Extracted => "extracted".to_string(),
+            HudRunPhase::BeamDumped => "beam_dumped".to_string(),
+            _ => "circulating".to_string(),
+        }
+    };
+
+    let active_particles: Vec<&hadron_core::HudParticleRow> = hud
+        .particles
+        .iter()
+        .filter(|p| p.polarity != Polarity::Neutral)
+        .collect();
+    let sample_rows: Vec<&hadron_core::HudParticleRow> = if active_particles.is_empty() {
+        hud.particles.iter().collect()
+    } else {
+        active_particles
+    };
+    let mean_energy = if sample_rows.is_empty() {
+        EnergyVector::default()
+    } else {
+        let n = sample_rows.len() as f32;
+        EnergyVector {
+            kinetic: sample_rows.iter().map(|p| p.energy.kinetic).sum::<f32>() / n,
+            focus: sample_rows.iter().map(|p| p.energy.focus).sum::<f32>() / n,
+            luminosity: sample_rows.iter().map(|p| p.energy.luminosity).sum::<f32>() / n,
+            coherence: sample_rows.iter().map(|p| p.energy.coherence).sum::<f32>() / n,
+        }
+    };
+    let min_composite = sample_rows
+        .iter()
+        .map(|p| p.composite)
+        .reduce(f32::min)
+        .unwrap_or(0.0);
+
+    let particles_summary: Vec<Value> = hud
+        .particles
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "module_name": p.module_name,
+                "polarity": p.polarity,
+                "ring": p.ring,
+                "station_badge": p.station_badge,
+                "orbit": p.orbit,
+                "energy": p.energy,
+                "composite": p.composite,
+                "morphogens": p.morphogens,
+                "loc": p.loc,
+                "max_file_loc": p.max_file_loc,
+                "cytokinesis_subtree": p.cytokinesis_subtree,
+                "last_diagnostic": p.last_diagnostic,
+            })
+        })
+        .collect();
+
+    let (report_val, terminal_error, extracted_diff) = match terminal_result {
+        Some(Ok(rep)) => {
+            let diff = rep.extracted_diff.clone();
+            (
+                serde_json::to_value(rep).unwrap_or(Value::Null),
+                Value::Null,
+                diff.map(Value::String).unwrap_or(Value::Null),
+            )
+        }
+        Some(Err(err_msg)) => (
+            snapshot_opt
+                .as_ref()
+                .and_then(|s| serde_json::to_value(s).ok())
+                .unwrap_or(Value::Null),
+            Value::String(err_msg),
+            Value::Null,
+        ),
+        None => {
+            let rep_fallback = if !is_active {
+                snapshot_opt
+                    .as_ref()
+                    .and_then(|s| serde_json::to_value(s).ok())
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            (rep_fallback, Value::Null, Value::Null)
+        }
+    };
+
+    tool_ok(
+        id,
+        json!({
+            "run_id": run_id,
+            "bunch_id": run_id,
+            "workspace_path": hud.workspace_path.or(job_ws_opt),
+            "status": status,
+            "phase": hud.phase,
+            "current_ring": hud.current_ring,
+            "target_ring": hud.target_ring,
+            "since_seq": since_seq,
+            "next_seq": next_seq,
+            "latest_seq": hud.last_seq,
+            "has_more_events": has_more_events,
+            "total_orbits": hud.total_orbits,
+            "total_tokens": hud.total_tokens,
+            "extracted_branch": hud.extracted_branch,
+            "energy_summary": {
+                "mean_energy": mean_energy,
+                "min_composite": min_composite,
+                "bunch_spread": hud.bunch_spread,
+                "last_collision_passed": hud.last_collision_passed,
+                "collision_passed_tests": hud.collision_passed_tests,
+                "collision_total_tests": hud.collision_total_tests,
+            },
+            "s3_homeostat": {
+                "wave": hud.s3_wave,
+                "u": hud.s3_u,
+                "ema_failure": hud.s3_ema_failure,
+                "setpoint": hud.s3_setpoint,
+                "permits": hud.s3_permits,
+                "max_permits": hud.s3_max_permits,
+                "diff_cap": hud.s3_diff_cap,
+            },
+            "particles": particles_summary,
+            "events": new_events,
+            "extracted_diff": extracted_diff,
+            "error": terminal_error,
+            "report": report_val,
+        }),
+    )
+}
+
+async fn handle_abort(state: &ServerState, id: &Value, args: &Value) -> Value {
+    let run_id = match parse_run_or_bunch_id(args) {
+        Ok(uid) => uid,
+        Err(msg) => return tool_err(id, msg),
+    };
+    let note = args["note"]
+        .as_str()
+        .unwrap_or("System 5 manual abort via hadron_abort")
+        .to_string();
+
+    let active_coord = {
+        let jobs = state.jobs.lock().await;
+        jobs.get(&run_id).and_then(|rec| rec.coordinator.clone())
+    };
+
+    if let Some(coord) = active_coord {
+        let mut rx = coord.events().subscribe();
+        coord.intervene(run_id, InterventionAction::Abort, Some(note.clone()));
+
+        // Wait up to 3s (typically < 10ms via tokio::select! preemption) for clean worktree
+        // teardown, Episodic abort trace persistence, and `RunCompleted` flight emission.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while let Ok(ev) = rx.recv().await {
+                if matches!(ev, HadronEvent::RunCompleted { .. }) {
+                    break;
+                }
+            }
+        })
+        .await;
+
+        return tool_ok(
+            id,
+            json!({
+                "run_id": run_id,
+                "bunch_id": run_id,
+                "status": "aborted",
+                "note": note,
+                "episodic_trace_recorded": true,
+            }),
+        );
+    }
+
+    // Fallback for already-stopped or out-of-process runs persisted on disk:
+    let mut found_on_disk = false;
+    let mut task_desc = String::new();
+    if let Ok(mut snap) = load_run_snapshot(&state.config.data_dir, run_id) {
+        found_on_disk = true;
+        task_desc = snap.task.clone();
+        snap.status = "aborted".to_string();
+        if !snap.algedonic_alerts.iter().any(|a| a == &note) {
+            snap.algedonic_alerts.push(note.clone());
+        }
+        snap.updated_at = Utc::now();
+        let _ = save_run_snapshot(&state.config.data_dir, &snap);
+    }
+
+    if !found_on_disk && !state.jobs.lock().await.contains_key(&run_id) {
+        return tool_err(id, format!("run '{run_id}' not found"));
+    }
+
+    let mut episodic_recorded = false;
+    if let Ok(adapter) = build_memory_adapter(&state.config) {
+        episodic_recorded = adapter
+            .remember(RememberRequest {
+                content: format!(
+                    "Run {run_id} aborted via hadron_abort: {note} (task: '{task_desc}')"
+                ),
+                memory_type: CerebroMemoryType::Episodic,
+                salience: Some(0.85),
+                tags: vec!["hadron:abort".to_string(), "hadron:p6_dump".to_string()],
+                scope: MemoryScope::Shared {
+                    role_agent_id: "hadron:s5".to_string(),
+                },
+                link_to_ids: Vec::new(),
+            })
+            .await
+            .is_ok();
+    }
+
+    tool_ok(
+        id,
+        json!({
+            "run_id": run_id,
+            "bunch_id": run_id,
+            "status": "aborted",
+            "note": note,
+            "episodic_trace_recorded": episodic_recorded,
+        }),
+    )
+}
+
 fn handle_status(state: &ServerState, id: &Value, args: &Value) -> Value {
-    if let Some(run_str) = args["run_id"].as_str() {
+    if let Some(run_str) = args["run_id"]
+        .as_str()
+        .or_else(|| args["bunch_id"].as_str())
+    {
         let Ok(run_uuid) = Uuid::parse_str(run_str) else {
             return tool_err(id, format!("invalid run_id UUID: '{run_str}'"));
         };
@@ -390,17 +880,31 @@ fn handle_inspect_particle(state: &ServerState, id: &Value, args: &Value) -> Val
 }
 
 async fn handle_intervene(state: &ServerState, id: &Value, args: &Value) -> Value {
-    let Some(run_str) = args["run_id"].as_str() else {
-        return tool_err(id, "missing required string parameter 'run_id'");
-    };
-    let Ok(run_id) = Uuid::parse_str(run_str) else {
-        return tool_err(id, format!("invalid run_id UUID: '{run_str}'"));
-    };
     let action_str = args["action"].as_str().unwrap_or("abort");
+    if action_str == "abort" {
+        return handle_abort(state, id, args).await;
+    }
+
+    let run_id = match parse_run_or_bunch_id(args) {
+        Ok(uid) => uid,
+        Err(msg) => return tool_err(id, msg),
+    };
     let note = args["note"].as_str().map(str::to_string);
 
-    if let Some(coord) = state.active_coordinators.lock().await.get(&run_id).cloned() {
-        coord.intervene(run_id, hadron_core::InterventionAction::Abort, note.clone());
+    if let Some(coord) = state
+        .jobs
+        .lock()
+        .await
+        .get(&run_id)
+        .and_then(|r| r.coordinator.clone())
+    {
+        let action = match action_str {
+            "amend_contract" => InterventionAction::AmendContract,
+            "force_extract" => InterventionAction::ForceExtract,
+            "trigger_s4_pivot" => InterventionAction::TriggerS4Pivot,
+            _ => InterventionAction::Abort,
+        };
+        coord.intervene(run_id, action, note.clone());
     }
 
     if let Ok(mut snap) = load_run_snapshot(&state.config.data_dir, run_id) {
@@ -496,7 +1000,7 @@ fn advertised_tools() -> Value {
     json!([
         {
             "name": "hadron_accelerate",
-            "description": "Inject a coding task into Hadron's 4-ring cybernetic particle accelerator (Linac -> PS -> SPS -> LHC).",
+            "description": "Inject a coding task into Hadron's 4-ring cybernetic particle accelerator (Linac -> PS -> SPS -> LHC). Use `hadron_start` + `hadron_poll` for non-blocking daemon supervision.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -508,6 +1012,46 @@ fn advertised_tools() -> Value {
                     "wait": { "type": "boolean", "description": "Stream progress and wait for completion (default true)" }
                 },
                 "required": ["task", "workspace_path"]
+            }
+        },
+        {
+            "name": "hadron_start",
+            "description": "Non-blocking supervisor launch (< 50 ms): starts OrganismCoordinator on a background tokio task, creates `.hadron/runs/<run_id>/events.jsonl`, and returns `{ run_id, status: \"circulating\", events_path }`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "Engineering task specification" },
+                    "workspace_path": { "type": "string", "description": "Target Rust repository path" },
+                    "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
+                    "apply_on_extract": { "type": "boolean" },
+                    "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" }
+                },
+                "required": ["task", "workspace_path"]
+            }
+        },
+        {
+            "name": "hadron_poll",
+            "description": "Cursor-based incremental poll for a background Hadron run: returns current ring, particle & EnergyVector summary, VSM S3 Homeostat telemetry, new FlightRecordEnvelope events after `since_seq`, and final artifact report once Extracted or BeamDumped.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": { "type": "string", "description": "Run UUID returned by hadron_start" },
+                    "bunch_id": { "type": "string", "description": "Alias for run_id" },
+                    "since_seq": { "type": "integer", "description": "Return only events with seq > since_seq (default 0)" },
+                    "max_events": { "type": "integer", "description": "Max events per poll page (default 100, max 1000)" }
+                }
+            }
+        },
+        {
+            "name": "hadron_abort",
+            "description": "Preemptively trigger VSM System 5 P6 manual beam dump via CancellationToken, clean up worktrees, and record a shared Episodic abort trace in CerebroCortex-RS.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": { "type": "string", "description": "Run UUID returned by hadron_start" },
+                    "bunch_id": { "type": "string", "description": "Alias for run_id" },
+                    "note": { "type": "string", "description": "Optional supervisor reason recorded in state.json and CerebroCortex" }
+                }
             }
         },
         {

@@ -7,13 +7,58 @@ use hadron_core::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-/// Factory creating the configured `MemoryPort` (`McpStdioAdapter`, `HttpApiAdapter`, or `InMemoryMockAdapter`).
+/// Outcome of probing `CerebroMode::Auto` against a running `cerebro-api` daemon and local `cerebro-mcp`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CerebroProbeResult {
+    SharedHttp {
+        api_url: String,
+    },
+    FallbackMcpStdio {
+        reason: String,
+        binary_path: PathBuf,
+    },
+    MissingFallbackBinary {
+        http_reason: String,
+    },
+}
+
+/// Probes `cfg.cerebro.api_url/health` (`1500 ms` timeout, authenticated when token env is set)
+/// and reports whether `CerebroMode::Auto` binds `HttpApiAdapter` or falls back to `McpStdioAdapter`.
+pub async fn probe_auto_transport(cfg: &HadronConfig) -> CerebroProbeResult {
+    let token = std::env::var(&cfg.cerebro.api_token_env)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let http_reason = match HttpApiAdapter::new(cfg.cerebro.api_url.clone(), token) {
+        Ok(http) => match http.probe_health().await {
+            Ok(()) => {
+                return CerebroProbeResult::SharedHttp {
+                    api_url: cfg.cerebro.api_url.clone(),
+                };
+            }
+            Err(reason) => reason,
+        },
+        Err(e) => e.to_string(),
+    };
+
+    match discover_cerebro_binary(cfg.cerebro.binary_path.as_deref()) {
+        Some(binary_path) => CerebroProbeResult::FallbackMcpStdio {
+            reason: http_reason,
+            binary_path,
+        },
+        None => CerebroProbeResult::MissingFallbackBinary { http_reason },
+    }
+}
+
+/// Factory creating the configured `MemoryPort` (`AutoMemoryAdapter`, `McpStdioAdapter`,
+/// `HttpApiAdapter`, or `InMemoryMockAdapter`).
 pub fn build_memory_adapter(cfg: &HadronConfig) -> Result<Arc<dyn MemoryPort>> {
     match cfg.cerebro.mode {
+        CerebroMode::Auto => Ok(Arc::new(AutoMemoryAdapter::new(cfg.clone()))),
         CerebroMode::Mock => Ok(Arc::new(InMemoryMockAdapter::new())),
         CerebroMode::Http => {
             let token = std::env::var(&cfg.cerebro.api_token_env)
@@ -33,6 +78,96 @@ pub fn build_memory_adapter(cfg: &HadronConfig) -> Result<Arc<dyn MemoryPort>> {
             let data_dir = cfg.effective_cerebro_data_dir();
             Ok(Arc::new(McpStdioAdapter::new(bin, data_dir)))
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 0. AutoMemoryAdapter (Zero-Duplicate-RAM HTTP Probe -> MCP Stdio Fallback)
+// ---------------------------------------------------------------------------
+
+pub struct AutoMemoryAdapter {
+    cfg: HadronConfig,
+    resolved: OnceCell<Arc<dyn MemoryPort>>,
+}
+
+impl AutoMemoryAdapter {
+    pub fn new(cfg: HadronConfig) -> Self {
+        Self {
+            cfg,
+            resolved: OnceCell::new(),
+        }
+    }
+
+    async fn inner(&self) -> Result<&Arc<dyn MemoryPort>> {
+        self.resolved
+            .get_or_try_init(|| async {
+                let token = std::env::var(&self.cfg.cerebro.api_token_env)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty());
+                let http = HttpApiAdapter::new(self.cfg.cerebro.api_url.clone(), token)?;
+                match http.probe_health().await {
+                    Ok(()) => {
+                        tracing::info!(
+                            api_url = %self.cfg.cerebro.api_url,
+                            "CerebroMode::Auto bound shared HttpApiAdapter (0 MB extra BGE RSS)"
+                        );
+                        Ok(Arc::new(http) as Arc<dyn MemoryPort>)
+                    }
+                    Err(reason) => {
+                        tracing::info!(
+                            api_url = %self.cfg.cerebro.api_url,
+                            %reason,
+                            "CerebroMode::Auto falling back to McpStdioAdapter"
+                        );
+                        let bin = discover_cerebro_binary(self.cfg.cerebro.binary_path.as_deref())
+                            .ok_or_else(|| {
+                                HadronError::Memory(format!(
+                                    "CerebroMode::Auto unavailable: cerebro-api {} failed health check ({reason}) and cerebro-mcp binary not found (run `hadron setup --install-cerebro` or set HADRON_CEREBRO_BIN)",
+                                    self.cfg.cerebro.api_url
+                                ))
+                            })?;
+                        Ok(Arc::new(McpStdioAdapter::new(
+                            bin,
+                            self.cfg.effective_cerebro_data_dir(),
+                        )) as Arc<dyn MemoryPort>)
+                    }
+                }
+            })
+            .await
+    }
+}
+
+#[async_trait]
+impl MemoryPort for AutoMemoryAdapter {
+    async fn bootstrap_session(&self, query: &str, agent_id: &str) -> Result<String> {
+        self.inner().await?.bootstrap_session(query, agent_id).await
+    }
+
+    async fn remember(&self, req: RememberRequest) -> Result<String> {
+        self.inner().await?.remember(req).await
+    }
+
+    async fn recall(&self, query: RecallQuery) -> Result<Vec<RecalledMemory>> {
+        self.inner().await?.recall(query).await
+    }
+
+    async fn store_repair_skill(&self, req: StoreSkillRequest) -> Result<String> {
+        self.inner().await?.store_repair_skill(req).await
+    }
+
+    async fn record_skill_outcome(&self, procedure_id: &str, won: bool) -> Result<()> {
+        self.inner()
+            .await?
+            .record_skill_outcome(procedure_id, won)
+            .await
+    }
+
+    async fn ingest_reference_file(&self, path: &Path, tags: Vec<String>) -> Result<usize> {
+        self.inner().await?.ingest_reference_file(path, tags).await
+    }
+
+    async fn trigger_dream(&self, agent_id: Option<&str>) -> Result<DreamReport> {
+        self.inner().await?.trigger_dream(agent_id).await
     }
 }
 
@@ -239,6 +374,33 @@ impl HttpApiAdapter {
         serde_json::from_str(&body)
             .map_err(|e| HadronError::Memory(format!("{ctx}: invalid JSON response: {e}")))
     }
+
+    /// Fast authenticated `GET /health` probe (`1500 ms` timeout).
+    /// Succeeds strictly on `HTTP 200 OK` + JSON `{"status": "ok"}` so `401 Unauthorized`
+    /// on token-protected `cerebro-api` daemons triggers clean fallback instead of broken binding.
+    pub async fn probe_health(&self) -> std::result::Result<(), String> {
+        let req = self.auth(
+            self.http
+                .get(format!("{}/health", self.base_url))
+                .timeout(std::time::Duration::from_millis(1500)),
+        );
+        let resp = req.send().await.map_err(|e| format!("unreachable ({e})"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {status}"));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("failed reading /health body ({e})"))?;
+        let val: Value =
+            serde_json::from_str(&body).map_err(|e| format!("invalid /health JSON ({e})"))?;
+        if val["status"].as_str() == Some("ok") {
+            Ok(())
+        } else {
+            Err(format!("unexpected /health status: {val}"))
+        }
+    }
 }
 
 #[async_trait]
@@ -329,22 +491,78 @@ impl MemoryPort for HttpApiAdapter {
             .await
             .map_err(|e| HadronError::Memory(format!("cerebro-api /procedures failed: {e}")))?;
         let val = self.check_json(resp, "POST /procedures").await?;
-        val["id"]
+        let id = val["id"]
             .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| HadronError::Memory(format!("POST /procedures missing id: {val}")))
+            .ok_or_else(|| HadronError::Memory(format!("POST /procedures missing id: {val}")))?
+            .to_string();
+
+        for target in &req.derived_from {
+            let assoc_req = self.auth(self.http.post(format!("{}/associate", self.base_url)).json(
+                &json!({
+                    "source_id": id,
+                    "target_id": target,
+                    "link_type": "derived_from",
+                    "weight": 0.7,
+                }),
+            ));
+            let _ = assoc_req.send().await;
+        }
+        Ok(id)
     }
 
     async fn record_skill_outcome(&self, procedure_id: &str, won: bool) -> Result<()> {
-        let outcome_tag = if won { "outcome:win" } else { "outcome:loss" };
-        let http_req = self.auth(
-            self.http
-                .put(format!("{}/memory/{procedure_id}", self.base_url))
-                .json(&json!({
-                    "tags": ["hadron:skill", outcome_tag],
-                })),
+        // `PUT /memory/{id}` in cerebro-api replaces `node.tags` wholesale; read existing tags
+        // first so `"procedure"` and failure-fingerprint tags are preserved!
+        let get_url = format!(
+            "{}/memory/{procedure_id}?agent_id=hadron:healer",
+            self.base_url
         );
-        let _ = http_req.send().await;
+        let get_resp = self
+            .auth(self.http.get(&get_url))
+            .send()
+            .await
+            .map_err(|e| HadronError::Memory(format!("GET /memory/{procedure_id} failed: {e}")))?;
+        let existing = self.check_json(get_resp, "GET /memory/{id}").await?;
+
+        let mut tags: Vec<String> = existing["tags"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .filter(|t| t != "outcome:win" && t != "outcome:loss" && t != "skill_champion")
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !tags.iter().any(|t| t == "procedure") {
+            tags.push("procedure".to_string());
+        }
+        if won {
+            tags.push("outcome:win".to_string());
+            tags.push("skill_champion".to_string());
+        } else {
+            tags.push("outcome:loss".to_string());
+        }
+
+        let old_salience = existing["salience"].as_f64().unwrap_or(0.8);
+        let new_salience = if won {
+            (old_salience + 0.05).min(1.0)
+        } else {
+            (old_salience - 0.10).max(0.1)
+        };
+
+        let put_url = format!(
+            "{}/memory/{procedure_id}?agent_id=hadron:healer",
+            self.base_url
+        );
+        let put_resp = self
+            .auth(self.http.put(&put_url).json(&json!({
+                "tags": tags,
+                "salience": new_salience,
+            })))
+            .send()
+            .await
+            .map_err(|e| HadronError::Memory(format!("PUT /memory/{procedure_id} failed: {e}")))?;
+        let _ = self.check_json(put_resp, "PUT /memory/{id}").await?;
         Ok(())
     }
 

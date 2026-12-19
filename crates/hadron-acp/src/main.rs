@@ -228,6 +228,7 @@ async fn main() -> Result<()> {
                 // Run all speculative orbits inside isolated `$HADRON_DATA_DIR` worktrees first!
                 let run_res = coord
                     .inject_and_run(RunRequest {
+                        run_id: None,
                         task: task_text,
                         workspace_path: cwd.clone(),
                         target_ring: RingKind::Lhc,

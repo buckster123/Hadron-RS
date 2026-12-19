@@ -1,10 +1,48 @@
 use serde_json::{Value, json};
+use std::path::Path;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 
+async fn init_git_repo(dir: &Path) {
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "hadron@test.local"][..],
+        &["config", "user.name", "Hadron Test"][..],
+        &["add", "."][..],
+        &["commit", "-q", "-m", "init"][..],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+}
+
+/// Spawns a local hanging HTTP endpoint simulating a slow RF Cavity provider so we can test
+/// `hadron_start` -> `hadron_poll` -> preemptive `hadron_abort` (`CancellationToken`) offline.
+async fn spawn_hanging_llm_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut tmp = [0u8; 1024];
+                let _ = sock.read(&mut tmp).await;
+                // Hold socket open for 60s until `hadron_abort` drops the reqwest future!
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
 #[tokio::test]
-async fn mcp_stdio_handles_discover_probe_lists_six_tools_and_verifies_module_cleanly() {
+async fn mcp_stdio_handles_discover_lists_nine_tools_verifies_and_drives_async_start_poll_abort() {
     let tmp = tempfile::tempdir().unwrap();
     let sample_crate = tmp.path().join("sample");
     std::fs::create_dir_all(sample_crate.join("src")).unwrap();
@@ -18,10 +56,17 @@ async fn mcp_stdio_handles_discover_probe_lists_six_tools_and_verifies_module_cl
         "pub fn square(x: u32) -> u32 { x * x }\n#[cfg(test)]\nmod tests { #[test] fn t() { assert_eq!(super::square(4), 16); } }\n",
     )
     .unwrap();
+    init_git_repo(&sample_crate).await;
+
+    let fake_llm_url = spawn_hanging_llm_server().await;
 
     let bin = env!("CARGO_BIN_EXE_hadron-mcp");
     let mut child = Command::new(bin)
         .env("HADRON_DATA_DIR", tmp.path().join("hadron_data"))
+        .env("HADRON_CEREBRO_MODE", "mock")
+        .env("HADRON_LLM_PROVIDER", "openai_compat")
+        .env("HADRON_LLM_BASE_URL", &fake_llm_url)
+        .env("HADRON_MODEL", "mock-rf-worker")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,7 +109,7 @@ async fn mcp_stdio_handles_discover_probe_lists_six_tools_and_verifies_module_cl
     .await;
     assert_eq!(init["result"]["serverInfo"]["name"], "hadron-mcp");
 
-    // 3. tools/list -> all 6 tools present
+    // 3. tools/list -> all 9 tools present (including hadron_start, hadron_poll, hadron_abort)
     let list = rpc(
         &mut stdin,
         &mut stdout,
@@ -72,7 +117,21 @@ async fn mcp_stdio_handles_discover_probe_lists_six_tools_and_verifies_module_cl
     )
     .await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 9);
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for expected in [
+        "hadron_accelerate",
+        "hadron_start",
+        "hadron_poll",
+        "hadron_abort",
+        "hadron_status",
+        "hadron_inspect_particle",
+        "hadron_intervene",
+        "hadron_collide_verify",
+        "hadron_dream",
+    ] {
+        assert!(names.contains(&expected), "missing tool {expected}");
+    }
 
     // 4. hadron_status with zero stdout noise
     let st = rpc(
@@ -111,4 +170,167 @@ async fn mcp_stdio_handles_discover_probe_lists_six_tools_and_verifies_module_cl
         serde_json::from_str(verify["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["kinetic"], 1.0);
     assert_eq!(body["detector"]["passed"], true);
+
+    // 6. ApexOS-RS async supervisor lifecycle: `hadron_start` -> `hadron_poll(since_seq)` -> `hadron_abort`!
+    let t_start = std::time::Instant::now();
+    let started = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc":"2.0",
+            "id":6,
+            "method":"tools/call",
+            "params":{
+                "name":"hadron_start",
+                "arguments":{
+                    "task":"Implement saturating cube helper",
+                    "workspace_path": sample_crate,
+                    "target_ring": "ps"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        t_start.elapsed() < std::time::Duration::from_millis(250),
+        "hadron_start must return non-blocking handle quickly, took {:?}",
+        t_start.elapsed()
+    );
+    assert_eq!(started["result"]["isError"], false);
+    let start_body: Value =
+        serde_json::from_str(started["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(start_body["status"], "circulating");
+    let run_id = start_body["run_id"].as_str().unwrap().to_string();
+    assert_eq!(start_body["bunch_id"].as_str().unwrap(), run_id);
+    let events_path = std::path::PathBuf::from(start_body["events_path"].as_str().unwrap());
+    assert!(events_path.is_file(), "events.jsonl must exist immediately");
+    assert_eq!(
+        std::fs::read_to_string(sample_crate.join(".hadron/.gitignore")).unwrap(),
+        "*\n"
+    );
+
+    // Poll until background task reaches Linac RF Cavity (`next_seq >= 3`)
+    let mut seq_cursor = 0u64;
+    for _ in 0..40 {
+        let polled = rpc(
+            &mut stdin,
+            &mut stdout,
+            json!({
+                "jsonrpc":"2.0",
+                "id":7,
+                "method":"tools/call",
+                "params":{
+                    "name":"hadron_poll",
+                    "arguments":{
+                        "run_id": run_id,
+                        "since_seq": 0
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(polled["result"]["isError"], false);
+        let poll_body: Value =
+            serde_json::from_str(polled["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(poll_body["status"], "circulating");
+        seq_cursor = poll_body["next_seq"].as_u64().unwrap();
+        if seq_cursor >= 3 {
+            assert_eq!(poll_body["current_ring"], "linac");
+            assert_eq!(poll_body["phase"], "circulating");
+            assert!(!poll_body["events"].as_array().unwrap().is_empty());
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        seq_cursor >= 3,
+        "expected RunStarted + bootstrap + ParticleSpawned/OctantEntered events, got seq={seq_cursor}"
+    );
+
+    // Incremental cursor poll with `since_seq = seq_cursor` must return 0 duplicate events!
+    let empty_delta = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc":"2.0",
+            "id":8,
+            "method":"tools/call",
+            "params":{
+                "name":"hadron_poll",
+                "arguments":{
+                    "bunch_id": run_id,
+                    "since_seq": seq_cursor
+                }
+            }
+        }),
+    )
+    .await;
+    let delta_body: Value = serde_json::from_str(
+        empty_delta["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(delta_body["events"].as_array().unwrap().is_empty());
+
+    // Preemptive `hadron_abort` MUST cancel the 60s hanging RF HTTP request in < 1s!
+    let t_abort = std::time::Instant::now();
+    let aborted = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc":"2.0",
+            "id":9,
+            "method":"tools/call",
+            "params":{
+                "name":"hadron_abort",
+                "arguments":{
+                    "run_id": run_id,
+                    "note": "ApexOS supervisor cancellation test"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        t_abort.elapsed() < std::time::Duration::from_secs(2),
+        "hadron_abort must preempt hanging HTTP RF socket immediately, took {:?}",
+        t_abort.elapsed()
+    );
+    assert_eq!(aborted["result"]["isError"], false);
+    let abort_body: Value =
+        serde_json::from_str(aborted["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(abort_body["status"], "aborted");
+
+    // Final `hadron_poll` from `seq_cursor` must observe `status == "aborted"`, `phase == "beam_dumped"`,
+    // and the terminal `algedonic_alert` + `run_completed` events!
+    let final_poll = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc":"2.0",
+            "id":10,
+            "method":"tools/call",
+            "params":{
+                "name":"hadron_poll",
+                "arguments":{
+                    "run_id": run_id,
+                    "since_seq": seq_cursor
+                }
+            }
+        }),
+    )
+    .await;
+    let final_body: Value =
+        serde_json::from_str(final_poll["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(final_body["status"], "aborted");
+    assert_eq!(final_body["phase"], "beam_dumped");
+    assert!(final_body["next_seq"].as_u64().unwrap() > seq_cursor);
+    let tail_events = final_body["events"].as_array().unwrap();
+    assert!(
+        tail_events
+            .iter()
+            .any(|e| e["event"]["type"] == "run_completed" && e["event"]["extracted"] == false),
+        "expected terminal run_completed(extracted=false) event in tail: {tail_events:?}"
+    );
 }

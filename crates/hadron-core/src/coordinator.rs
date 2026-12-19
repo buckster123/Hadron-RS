@@ -27,6 +27,8 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRequest {
+    #[serde(default)]
+    pub run_id: Option<Uuid>,
     pub task: String,
     pub workspace_path: PathBuf,
     pub target_ring: RingKind,
@@ -126,7 +128,7 @@ impl OrganismCoordinator {
 
     /// Executes the full four-ring cybernetic acceleration loop (`Linac -> Ps -> Sps -> Lhc`).
     pub async fn inject_and_run(&self, req: RunRequest) -> Result<RunReport> {
-        let run_id = Uuid::new_v4();
+        let run_id = req.run_id.unwrap_or_else(Uuid::new_v4);
         let bunch_id = Uuid::new_v4();
 
         if let Ok(rec) = FlightRecorderSink::open(
@@ -139,6 +141,26 @@ impl OrganismCoordinator {
             *guard = Some(Arc::new(rec));
         }
 
+        // Persist an initial `"circulating"` snapshot immediately so `hadron_poll` / `hadron_status`
+        // observe the run before the first Linac RF impulse finishes.
+        let initial_snap = RunStateSnapshot {
+            run_id,
+            task: req.task.clone(),
+            workspace_path: req.workspace_path.clone(),
+            target_ring: req.target_ring,
+            status: "circulating".to_string(),
+            bunches: Vec::new(),
+            particles: Vec::new(),
+            pid_output: 0.0,
+            active_permits: self.config.vsm.max_concurrent_permits,
+            current_diff_cap: self.config.vsm.initial_diff_line_cap,
+            total_tokens_used: 0,
+            extracted_branch: None,
+            algedonic_alerts: Vec::new(),
+            updated_at: Utc::now(),
+        };
+        let _ = save_run_snapshot(&self.config.data_dir, &initial_snap);
+
         self.emit(HadronEvent::RunStarted {
             run_id,
             task: req.task.clone(),
@@ -146,27 +168,150 @@ impl OrganismCoordinator {
             workspace_path: Some(req.workspace_path.clone()),
         });
 
-        if self
-            .memory
-            .bootstrap_session(&req.task, "hadron:coordinator")
-            .await
-            .is_ok()
-        {
-            self.emit(HadronEvent::CerebroActivity {
+        let boot_res = tokio::select! {
+            biased;
+            _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
+                "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
+            )),
+            res = async {
+                if self
+                    .memory
+                    .bootstrap_session(&req.task, "hadron:coordinator")
+                    .await
+                    .is_ok()
+                {
+                    self.emit(HadronEvent::CerebroActivity {
+                        run_id,
+                        op: "bootstrap".to_string(),
+                        scope_label: "hadron:coordinator".to_string(),
+                        count: 1,
+                        has_champion: false,
+                        detail: "Cognitive bootstrap primed".to_string(),
+                    });
+                }
+                self.sandbox
+                    .prepare_bunch_worktrees(&req.workspace_path, run_id, bunch_id)
+                    .await
+            } => res,
+        };
+
+        let worktrees = match boot_res {
+            Ok(wt) => wt,
+            Err(err) => {
+                self.finalize_aborted_or_failed_run(&req, run_id, &err)
+                    .await;
+                return Err(err);
+            }
+        };
+
+        let run_res = tokio::select! {
+            biased;
+            _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
+                "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
+            )),
+            res = self.run_rings_inner(req.clone(), run_id, bunch_id, worktrees.clone()) => res,
+        };
+
+        match run_res {
+            Ok(rep) => Ok(rep),
+            Err(err) => {
+                let _ = self
+                    .sandbox
+                    .cleanup_bunch_worktrees(&req.workspace_path, &worktrees)
+                    .await;
+                self.finalize_aborted_or_failed_run(&req, run_id, &err)
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn finalize_aborted_or_failed_run(
+        &self,
+        req: &RunRequest,
+        run_id: Uuid,
+        err: &HadronError,
+    ) {
+        let is_abort = matches!(err, HadronError::AlgedonicHalt(_));
+        let status_label = if is_abort { "aborted" } else { "failed" };
+
+        let mut snap =
+            load_run_snapshot(&self.config.data_dir, run_id).unwrap_or_else(|_| RunStateSnapshot {
                 run_id,
-                op: "bootstrap".to_string(),
-                scope_label: "hadron:coordinator".to_string(),
-                count: 1,
-                has_champion: false,
-                detail: "Cognitive bootstrap primed".to_string(),
+                task: req.task.clone(),
+                workspace_path: req.workspace_path.clone(),
+                target_ring: req.target_ring,
+                status: status_label.to_string(),
+                bunches: Vec::new(),
+                particles: Vec::new(),
+                pid_output: 0.0,
+                active_permits: self.config.vsm.max_concurrent_permits,
+                current_diff_cap: self.config.vsm.initial_diff_line_cap,
+                total_tokens_used: 0,
+                extracted_branch: None,
+                algedonic_alerts: Vec::new(),
+                updated_at: Utc::now(),
             });
+
+        let total_orbits: u32 = snap.particles.iter().map(|p| p.orbit_count).sum();
+        let total_tokens = snap.total_tokens_used;
+        snap.status = status_label.to_string();
+        let err_msg = err.to_string();
+        if !snap.algedonic_alerts.iter().any(|a| a == &err_msg) {
+            snap.algedonic_alerts.push(err_msg.clone());
+        }
+        snap.updated_at = Utc::now();
+        let _ = save_run_snapshot(&self.config.data_dir, &snap);
+
+        if is_abort {
+            let trace_ok = self
+                .memory
+                .remember(RememberRequest {
+                    content: format!(
+                        "Run {run_id} halted via VSM System 5 P6 manual beam dump: {err_msg} (task: '{}')",
+                        req.task
+                    ),
+                    memory_type: CerebroMemoryType::Episodic,
+                    salience: Some(0.85),
+                    tags: vec!["hadron:abort".to_string(), "hadron:p6_dump".to_string()],
+                    scope: MemoryScope::Shared {
+                        role_agent_id: "hadron:s5".to_string(),
+                    },
+                    link_to_ids: Vec::new(),
+                })
+                .await
+                .is_ok();
+            if trace_ok {
+                self.emit(HadronEvent::CerebroActivity {
+                    run_id,
+                    op: "remember_abort".to_string(),
+                    scope_label: "shared (hadron:s5)".to_string(),
+                    count: 1,
+                    has_champion: false,
+                    detail: "Recorded Episodic P6 manual beam dump trace".to_string(),
+                });
+            }
         }
 
-        let worktrees = self
-            .sandbox
-            .prepare_bunch_worktrees(&req.workspace_path, run_id, bunch_id)
-            .await?;
+        self.emit(HadronEvent::RunCompleted {
+            run_id,
+            extracted: false,
+            branch_or_patch: None,
+            total_orbits,
+            total_tokens,
+        });
+        if let Ok(mut guard) = self.active_flight.lock() {
+            *guard = None;
+        }
+    }
 
+    async fn run_rings_inner(
+        &self,
+        req: RunRequest,
+        run_id: Uuid,
+        bunch_id: Uuid,
+        worktrees: BunchWorktrees,
+    ) -> Result<RunReport> {
         let mut pid = System3PidController::new(self.config.vsm.clone());
         let mut total_orbits = 0u32;
         let mut total_tokens = 0u64;
@@ -2343,6 +2488,7 @@ mod tests {
 
         let report = coord
             .inject_and_run(RunRequest {
+                run_id: None,
                 task: "Build saturating adder".into(),
                 workspace_path: tmp.path().join("workspace"),
                 target_ring: RingKind::Lhc,
@@ -2394,5 +2540,111 @@ mod tests {
         let loaded = load_run_snapshot(&cfg.data_dir, report.run_id).unwrap();
         assert_eq!(loaded.status, "extracted");
         assert_eq!(list_run_snapshots(&cfg.data_dir).unwrap().len(), 1);
+    }
+
+    struct HangingLlm {
+        entered_rf: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl LlmPort for HangingLlm {
+        async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+            Ok(Vec::new())
+        }
+        async fn execute_rf_impulse(&self, _ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+            self.entered_rf.notify_waiters();
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            unreachable!("HangingLlm should be preempted by CancellationToken!")
+        }
+        async fn evaluate_coherence(&self, _req: &CoherenceRequest) -> Result<CoherenceVerdict> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn preemptive_abort_cancels_inflight_rf_records_episodic_trace_and_flushes_flight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let cfg = HadronConfig {
+            data_dir: tmp.path().join("hadron_data"),
+            ..Default::default()
+        };
+
+        let memory = Arc::new(SimMemory::default());
+        let sandbox = Arc::new(SimSandbox);
+        let llm = Arc::new(HangingLlm {
+            entered_rf: tokio::sync::Notify::new(),
+        });
+        let bus = Arc::new(BroadcastEventBus::default());
+        let coord = Arc::new(OrganismCoordinator::new(
+            cfg.clone(),
+            memory.clone(),
+            sandbox,
+            llm.clone(),
+            bus,
+        ));
+
+        let preallocated_id = Uuid::new_v4();
+        let entered = llm.entered_rf.notified();
+        let coord_bg = coord.clone();
+        let ws_bg = ws.clone();
+        let join = tokio::spawn(async move {
+            coord_bg
+                .inject_and_run(RunRequest {
+                    run_id: Some(preallocated_id),
+                    task: "Hang inside Linac RF cavity".into(),
+                    workspace_path: ws_bg,
+                    target_ring: RingKind::Lhc,
+                    apply_on_extract: false,
+                })
+                .await
+        });
+
+        // Wait until the coordinator is actively blocked inside `execute_rf_impulse`
+        entered.await;
+
+        let t0 = std::time::Instant::now();
+        coord.intervene(
+            preallocated_id,
+            InterventionAction::Abort,
+            Some("ApexOS supervisor deadline".into()),
+        );
+        let res = join.await.unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "abort must preempt 60s RF call immediately, took {:?}",
+            t0.elapsed()
+        );
+        assert!(matches!(res, Err(HadronError::AlgedonicHalt(_))));
+
+        // Persisted snapshot reflects "aborted"
+        let snap = load_run_snapshot(&cfg.data_dir, preallocated_id).unwrap();
+        assert_eq!(snap.status, "aborted");
+
+        // Cerebro recorded the Episodic abort trace under `hadron:s5:shared`
+        let mems = memory.memories.lock().unwrap();
+        assert!(
+            mems.iter().any(|(scope, kind, body)| {
+                scope == "hadron:s5:shared"
+                    && *kind == CerebroMemoryType::Episodic
+                    && body.contains("P6 manual beam dump")
+            }),
+            "expected shared Episodic abort memory, got: {mems:?}"
+        );
+
+        // Flight recorder flushed `RunCompleted { extracted: false }`
+        let ev_path = ws
+            .join(".hadron/runs")
+            .join(preallocated_id.to_string())
+            .join("events.jsonl");
+        let mut reader = crate::flight::FlightTailReader::new(ev_path);
+        let envs = reader.poll_next_batch().unwrap();
+        let mut hud = crate::hud::HudState::new();
+        for e in &envs {
+            hud.apply_envelope(e);
+        }
+        assert_eq!(hud.run_id, Some(preallocated_id));
+        assert_eq!(hud.phase, crate::hud::HudRunPhase::BeamDumped);
     }
 }

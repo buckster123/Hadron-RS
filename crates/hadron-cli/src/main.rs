@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use hadron_cerebro::{
-    build_memory_adapter, discover_cerebro_binary, install_cerebro_from_git,
-    verify_cerebro_roundtrip,
+    CerebroProbeResult, build_memory_adapter, discover_cerebro_binary, install_cerebro_from_git,
+    probe_auto_transport, verify_cerebro_roundtrip,
 };
 use hadron_core::config::{default_user_config_path, default_user_env_path};
 use hadron_core::{
@@ -353,6 +353,42 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
         ),
     }
 
+    match cfg.cerebro.mode {
+        hadron_core::CerebroMode::Auto => match probe_auto_transport(cfg).await {
+            CerebroProbeResult::SharedHttp { api_url } => println!(
+                "  {} {:<14} mode=auto -> shared HttpApiAdapter @ {} (0 MB extra BGE RSS)",
+                "✓".green(),
+                "cerebro-mode",
+                api_url
+            ),
+            CerebroProbeResult::FallbackMcpStdio {
+                reason,
+                binary_path,
+            } => println!(
+                "  {} {:<14} mode=auto -> fallback McpStdioAdapter ({}) [{} {}]",
+                "✓".green(),
+                "cerebro-mode",
+                binary_path.display(),
+                cfg.cerebro.api_url,
+                reason
+            ),
+            CerebroProbeResult::MissingFallbackBinary { http_reason } => println!(
+                "  {} {:<14} mode=auto -> UNAVAILABLE ({} {}, cerebro-mcp missing)",
+                "✗".red(),
+                "cerebro-mode",
+                cfg.cerebro.api_url,
+                http_reason
+            ),
+        },
+        other => println!(
+            "  {} {:<14} mode={} (api_url={})",
+            "•".cyan(),
+            "cerebro-mode",
+            other.as_str(),
+            cfg.cerebro.api_url
+        ),
+    }
+
     match discover_cerebro_binary(cfg.cerebro.binary_path.as_deref()) {
         Some(bin) => {
             let cerebro_dir = cfg.effective_cerebro_data_dir();
@@ -466,6 +502,7 @@ async fn cmd_run(
         let report = run_inline_tui(
             coord,
             RunRequest {
+                run_id: None,
                 task,
                 workspace_path,
                 target_ring,
@@ -629,6 +666,7 @@ async fn cmd_run(
     let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm, bus);
     let report = coord
         .inject_and_run(RunRequest {
+            run_id: None,
             task,
             workspace_path,
             target_ring,

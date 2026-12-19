@@ -1,8 +1,14 @@
-# /etc/agentd/plugins.toml — Zero-Code Drop-In Snippet for ApexOS-RS
+# /etc/agentd/plugins.toml — Zero-Code Drop-In Snippet for ApexOS-RS (`v0.4-beta`, HADRON-06)
 #
-# Hadron-RS runs as an out-of-process stdio MCP server (`hadron-mcp`) sharing
-# ApexOS-RS's live `CEREBRO_DATA_DIR` SQLite brain via PRAGMA data_version cache sync.
-# Keep LLM API keys OUT of this file (load via `/etc/hadron/env` 0640 or agentd secret store).
+# Hadron-RS runs as an out-of-process stdio MCP server (`hadron-mcp`).
+# With `HADRON_CEREBRO_MODE = "auto"`, `hadron-mcp` probes `cerebro-api` (`127.0.0.1:8765/health`)
+# first to share ApexOS-RS's live embedding model with 0 MB duplicate BGE ONNX RSS, falling back
+# automatically to `cerebro-mcp` stdio (coherent via SQLite WAL + PRAGMA data_version) if :8765
+# is unreachable or unauthenticated.
+#
+# Secret boundary (`agentd/crates/plugins/src/plugin_env.rs`):
+# `agentd` strips `AGENTD_TOKEN` and `*_API_KEY` from `[plugin.env]`. Place `GEMINI_API_KEY`
+# (or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) and `CEREBRO_API_TOKEN` in `/etc/hadron/env` (`0600`).
 
 [[plugin]]
 id      = "hadron"
@@ -11,8 +17,11 @@ args    = []
 restart = "always"
 
 [plugin.env]
-CEREBRO_DATA_DIR    = "/var/lib/agentd/cerebro"
-FASTEMBED_CACHE_DIR = "/var/lib/agentd/cerebro/models"
-HADRON_CEREBRO_BIN  = "/usr/local/bin/cerebro-mcp"
-HADRON_DATA_DIR     = "/var/lib/agentd/hadron"
-RUST_LOG            = "warn"
+HADRON_CEREBRO_MODE    = "auto"
+HADRON_CEREBRO_API_URL = "http://127.0.0.1:8765"
+HADRON_ENV_FILE        = "/etc/hadron/env"
+CEREBRO_DATA_DIR       = "/var/lib/agentd/cerebro"
+FASTEMBED_CACHE_DIR    = "/var/lib/agentd/cerebro/models"
+HADRON_CEREBRO_BIN     = "/usr/local/bin/cerebro-mcp"
+HADRON_DATA_DIR        = "/var/lib/agentd/hadron"
+RUST_LOG               = "warn"
