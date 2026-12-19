@@ -17,8 +17,13 @@ A row gets its `✅` when the slice is **merged, passes CI, and is verified live
 - [x] **S7 — Stage-1 Subtree Cytokinesis (`D11`)**: Dynamic `src/<stem>/<child>.rs` single-depth ownership unlock (`mod.rs` banned against `E0761`), child-only `delete_files`, `max_single_file_loc` `mass` quenching (`mass_ceiling_loc` + dynamic `0.60 * mass_ceiling_loc` RF prompt ceiling), and 2-orbit Cytokinesis `diff_cap` exemption (`2026-12-19`, PRs `#9` & `#10`).
 - [x] **S8 — VSM `S3Homeostat` Wave-EMA & Live Cytokinesis Commissioning (`DISPATCH #004`)**: Bunch-normalized Asymmetric Wave-EMA (`0.35x` Orbit-1 cold-start weight, Clippy-only polish exemption, 75% leaky anti-windup, AIMD `4 -> 2 -> 3 -> 4` rebound), `Detector` `libtest` panic/`proptest` counterexample capture + module-targeted `SPS` `Healer` (`PRs #11` & `#12`), and live `gemini-helium` `v0.3.0` commissioning (`Run f7b018c8-bc8c-43fc-8f02-92842860b407`, `8` orbits, `315,388` tokens, `E_comp = 0.991`, `16/16` blind `Antimatter` + 512-case `proptest` state-machine collisions, `src/breaker.rs -> src/breaker/{snapshot,state,token_bucket}.rs` quenching `mass: 0.867 -> 0.494`) (`2026-12-19`).
 
-## Post-v0.2 Parking
+## v0.4 — Observability HUD, `ApexOS-RS` Integration & Stage-2 Fission (`DISPATCH #005`)
 
-- **`ApexSupervisorMemoryAdapter`**: Direct `ApexOS-RS` internal bus adapter avoiding a second `cerebro-mcp` reader process on memory-constrained Raspberry Pi 5 nodes.
+- [x] **S9 — `v0.4-alpha` JSONL Flight Recorder + `hadron top` (`ratatui` Synchrotron HUD) (`D12`)**: Monotonic `FlightRecordEnvelope` (`events.jsonl` + `latest.jsonl`/`latest.json` across `<workspace>/.hadron/` & `$HADRON_DATA_DIR`), live octant/collimator/detector/cerebro events, pure UI-agnostic `HudState` reducer, and 4-pane `crates/hadron-tui` (`hadron top` live attach, time-travel `--replay`, `--dump-frame`, plus `hadron run --tui`) (`2026-12-19`).
+- [ ] **S10 — `v0.4-beta` `ApexOS-RS` Plugin Readiness & Zero-Duplicate-RAM Brain (`HADRON-06`)**: Non-blocking `hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` MCP lifecycle tools + `CerebroMode::Auto` (`cerebro-api` `:8765` probe before `cerebro-mcp` stdio fallback).
+- [ ] **S11 — `v0.4-rc` Stage-2 Inter-Particle Fission & `LKG` Worktree Overlay**: Freeze `src/<stem>.rs` + child signatures as read-only `SubContract`, spawn concurrent child `Particle`s in `PS`, and evaluate `Collimator` over a `last_green_snapshot` overlay.
+
+## Post-v0.4 Parking
+
+- **3D GPU Synchrotron Collider GUI HUD**: `wgpu` / Slint live 3D counter-rotating collider visualization on GPU-equipped `ApexOS-RS` nodes consuming `hadron_core::hud::HudState` and `FlightRecordEnvelope`.
 - **Polyglot Collimators & `S3*` Auditors**: Tree-sitter / TypeScript / Python / Go AST betrayal visitors extending Hadron beyond Rust workspaces.
-- **TUI Accelerator HUD (`hadron top`)**: Full-screen `ratatui` synchrotron ring visualizer streaming live `HadronEvent` telemetry.

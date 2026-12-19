@@ -6,6 +6,8 @@
 pub mod config;
 pub mod coordinator;
 pub mod error;
+pub mod flight;
+pub mod hud;
 pub mod immune;
 pub mod model;
 pub mod morphogen;
@@ -18,6 +20,13 @@ pub use coordinator::{
     load_run_snapshot, save_run_snapshot,
 };
 pub use error::{HadronError, Result};
+pub use flight::{
+    FlightRecordEnvelope, FlightRecorderSink, FlightTailReader, LatestFlightPointer,
+    read_flight_events_since, resolve_flight_jsonl_path,
+};
+pub use hud::{
+    ActiveBeamStation, HudFeedEntry, HudFeedKind, HudParticleRow, HudRunPhase, HudState,
+};
 pub use model::{
     AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,
     DetectorReport, DiagnosticLevel, DumpReason, EnergyVector, FileMutation, HadronEvent,

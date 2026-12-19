@@ -1,0 +1,1015 @@
+//! Pure deterministic Synchrotron HUD state reducer (`HudState`).
+//!
+//! Zero UI or terminal dependencies (`D1` / `D12`): folds [`FlightRecordEnvelope`] JSONL streams
+//! identically for `crates/hadron-tui` (`ratatui`), `hadron_poll`, and future 3D GPU collider HUDs.
+
+use crate::flight::FlightRecordEnvelope;
+use crate::model::{
+    EnergyVector, HadronEvent, MorphogenState, Octant, ParticleStatus, Polarity, RingKind,
+    RunStateSnapshot,
+};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+const MAX_FEED_ENTRIES: usize = 300;
+const MAX_S3_SPARK_SAMPLES: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudRunPhase {
+    Waiting,
+    Circulating,
+    Extracted,
+    BeamDumped,
+}
+
+impl HudRunPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "WAITING",
+            Self::Circulating => "CIRCULATING",
+            Self::Extracted => "EXTRACTED",
+            Self::BeamDumped => "BEAM DUMPED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudFeedKind {
+    Ring,
+    RfCavity,
+    Collimator,
+    Detector,
+    S3Homeostat,
+    Cytokinesis,
+    Cerebro,
+    Quarantine,
+    Alert,
+}
+
+impl HudFeedKind {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Ring => "RING",
+            Self::RfCavity => "RF  ",
+            Self::Collimator => "COLL",
+            Self::Detector => "DET ",
+            Self::S3Homeostat => "S3  ",
+            Self::Cytokinesis => "CYTO",
+            Self::Cerebro => "BRN ",
+            Self::Quarantine => "HEAL",
+            Self::Alert => "ALRT",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HudFeedEntry {
+    pub seq: u64,
+    pub timestamp: DateTime<Utc>,
+    pub kind: HudFeedKind,
+    pub ok: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveBeamStation {
+    pub particle_id: Uuid,
+    pub module_name: String,
+    pub polarity: Polarity,
+    pub octant: Octant,
+    pub orbit: u32,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HudParticleRow {
+    pub id: Uuid,
+    pub module_name: String,
+    pub polarity: Polarity,
+    pub ring: RingKind,
+    pub octant: Octant,
+    pub station_badge: String,
+    pub phase_locked: bool,
+    pub quarantined: bool,
+    pub extracted: bool,
+    pub apoptosed: bool,
+    pub orbit: u32,
+    pub energy: EnergyVector,
+    pub composite: f32,
+    pub morphogens: MorphogenState,
+    pub loc: usize,
+    pub max_file_loc: usize,
+    pub owned_paths: Vec<PathBuf>,
+    pub cytokinesis_subtree: Option<String>,
+    pub last_diagnostic: Option<String>,
+    pub last_detail: Option<String>,
+}
+
+/// Complete live synchrotron dashboard state folded deterministically from [`FlightRecordEnvelope`]s.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HudState {
+    pub run_id: Option<Uuid>,
+    pub task: String,
+    pub workspace_path: Option<PathBuf>,
+    pub current_ring: RingKind,
+    pub target_ring: RingKind,
+    pub phase: HudRunPhase,
+    pub last_seq: u64,
+    pub started_at: Option<DateTime<Utc>>,
+    pub last_event_at: Option<DateTime<Utc>>,
+    pub total_orbits: u32,
+    pub total_tokens: u64,
+    pub extracted_branch: Option<String>,
+
+    // Dual-beam live station indicators (ready for 2D TUI & 3D GPU ring angle mapping!)
+    pub active_neutral: Option<ActiveBeamStation>,
+    pub active_matter: Option<ActiveBeamStation>,
+    pub active_antimatter: Option<ActiveBeamStation>,
+    pub phase_locked_ids: HashSet<Uuid>,
+    pub bunch_spread: f32,
+
+    // Latest collision detector telemetry
+    pub last_collision_passed: Option<bool>,
+    pub collision_passed_tests: u32,
+    pub collision_total_tests: u32,
+
+    // Particle bunch table
+    pub particles: Vec<HudParticleRow>,
+
+    // VSM S3 Homeostat waveform & controls
+    pub s3_wave: u32,
+    pub s3_u: f32,
+    pub s3_ema_failure: f32,
+    pub s3_setpoint: f32,
+    pub s3_permits: usize,
+    pub s3_max_permits: usize,
+    pub s3_diff_cap: usize,
+    pub s3_green_waves: u32,
+    /// EMA failure rate scaled to `0..=1000` for integer sparkline rendering.
+    pub s3_ema_sparkline: Vec<u64>,
+
+    // Detector, Collimator & CerebroCortex live feed
+    pub feed: VecDeque<HudFeedEntry>,
+}
+
+impl Default for HudState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HudState {
+    pub fn new() -> Self {
+        Self {
+            run_id: None,
+            task: String::from("Waiting for beam injection..."),
+            workspace_path: None,
+            current_ring: RingKind::Linac,
+            target_ring: RingKind::Lhc,
+            phase: HudRunPhase::Waiting,
+            last_seq: 0,
+            started_at: None,
+            last_event_at: None,
+            total_orbits: 0,
+            total_tokens: 0,
+            extracted_branch: None,
+            active_neutral: None,
+            active_matter: None,
+            active_antimatter: None,
+            phase_locked_ids: HashSet::new(),
+            bunch_spread: 0.0,
+            last_collision_passed: None,
+            collision_passed_tests: 0,
+            collision_total_tests: 0,
+            particles: Vec::new(),
+            s3_wave: 0,
+            s3_u: 0.0,
+            s3_ema_failure: 0.15,
+            s3_setpoint: 0.15,
+            s3_permits: 4,
+            s3_max_permits: 4,
+            s3_diff_cap: 150,
+            s3_green_waves: 0,
+            s3_ema_sparkline: vec![150],
+            feed: VecDeque::with_capacity(MAX_FEED_ENTRIES),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Reconstructs a [`HudState`] from a legacy or completed [`RunStateSnapshot`] (`state.json`)
+    /// when an `events.jsonl` flight recording was not captured (e.g. pre-`v0.4` runs).
+    pub fn from_snapshot(snap: &RunStateSnapshot) -> Self {
+        let mut st = Self::new();
+        st.run_id = Some(snap.run_id);
+        st.task = snap.task.clone();
+        st.workspace_path = Some(snap.workspace_path.clone());
+        st.target_ring = snap.target_ring;
+        st.current_ring = snap
+            .bunches
+            .first()
+            .map(|b| b.current_ring)
+            .unwrap_or(snap.target_ring);
+        st.phase = match snap.status.as_str() {
+            "extracted" => HudRunPhase::Extracted,
+            "apoptosed" | "aborted" => HudRunPhase::BeamDumped,
+            _ => HudRunPhase::Circulating,
+        };
+        st.started_at = snap.particles.first().map(|p| p.created_at);
+        st.last_event_at = Some(snap.updated_at);
+        st.total_tokens = snap.total_tokens_used;
+        st.extracted_branch = snap.extracted_branch.clone();
+        st.s3_u = snap.pid_output;
+        st.s3_permits = snap.active_permits;
+        st.s3_diff_cap = snap.current_diff_cap;
+        if st.phase == HudRunPhase::Extracted
+            && matches!(st.current_ring, RingKind::Sps | RingKind::Lhc)
+        {
+            st.last_collision_passed = Some(true);
+        }
+
+        let mut orbits_sum = 0u32;
+        let mut chronological: Vec<(DateTime<Utc>, bool, String)> = Vec::new();
+        for p in &snap.particles {
+            orbits_sum = orbits_sum.saturating_add(p.orbit_count);
+            let extracted = matches!(p.status, ParticleStatus::Extracted);
+            let apoptosed = matches!(p.status, ParticleStatus::Apoptosed { .. });
+            let quarantined = matches!(p.status, ParticleStatus::Quarantined { .. });
+            let phase_locked = matches!(p.status, ParticleStatus::PhaseLocked { .. });
+            let badge = if extracted {
+                "EXTR"
+            } else if apoptosed {
+                "DUMP"
+            } else if quarantined {
+                "HEAL"
+            } else if phase_locked {
+                "LOCK"
+            } else {
+                "QUAD"
+            };
+            let subtree = p
+                .cytokinesis_unlocked
+                .then(|| {
+                    p.primary_cytokinesis_stem()
+                        .map(|s| format!("src/{s}/*.rs"))
+                })
+                .flatten();
+            let last_summary = p.history.last().map(|h| h.summary.clone());
+            let last_diag = p
+                .active_diagnostics
+                .first()
+                .map(|d| format!("{}:{} {}", d.file.display(), d.line, d.message));
+
+            st.particles.push(HudParticleRow {
+                id: p.id,
+                module_name: p.module_name.clone(),
+                polarity: p.polarity,
+                ring: st.current_ring,
+                octant: Octant::Quadrupole,
+                station_badge: badge.to_string(),
+                phase_locked,
+                quarantined,
+                extracted,
+                apoptosed,
+                orbit: p.orbit_count,
+                energy: p.energy,
+                composite: p.energy.composite(st.current_ring),
+                morphogens: p.morphogens,
+                loc: p.max_single_file_loc,
+                max_file_loc: p.max_single_file_loc,
+                owned_paths: p.owned_paths.clone(),
+                cytokinesis_subtree: subtree,
+                last_diagnostic: last_diag,
+                last_detail: last_summary.clone(),
+            });
+
+            for h in &p.history {
+                chronological.push((
+                    h.timestamp,
+                    h.compiler_errors == 0 && h.failed_tests == 0,
+                    format!(
+                        "[{} · {} · orb {}] `{}` -> {}",
+                        h.ring.as_str(),
+                        p.polarity.as_str(),
+                        h.orbit,
+                        p.module_name,
+                        truncate_one_line(&h.summary, 96)
+                    ),
+                ));
+            }
+        }
+        chronological.sort_by_key(|(ts, _, _)| *ts);
+        let mut seq = 0u64;
+        for (ts, ok, summary) in chronological {
+            seq += 1;
+            st.feed.push_back(HudFeedEntry {
+                seq,
+                timestamp: ts,
+                kind: HudFeedKind::RfCavity,
+                ok,
+                summary,
+            });
+        }
+        st.total_orbits = orbits_sum;
+        st.last_seq = seq;
+        st
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        match (self.started_at, self.last_event_at) {
+            (Some(start), Some(end)) if self.phase != HudRunPhase::Circulating => {
+                (end - start).num_seconds().max(0) as u64
+            }
+            (Some(start), _) => (Utc::now() - start).num_seconds().max(0) as u64,
+            _ => 0,
+        }
+    }
+
+    /// Deterministically folds a single [`FlightRecordEnvelope`] into this [`HudState`].
+    pub fn apply_envelope(&mut self, env: &FlightRecordEnvelope) {
+        if env.seq <= self.last_seq && self.run_id == Some(env.run_id) {
+            return;
+        }
+        if self.run_id.is_some()
+            && self.run_id != Some(env.run_id)
+            && matches!(env.event, HadronEvent::RunStarted { .. })
+        {
+            self.reset();
+        }
+
+        self.run_id = Some(env.run_id);
+        self.last_seq = env.seq;
+        if self.started_at.is_none() {
+            self.started_at = Some(env.timestamp);
+        }
+        self.last_event_at = Some(env.timestamp);
+
+        match &env.event {
+            HadronEvent::RunStarted {
+                task,
+                target_ring,
+                workspace_path,
+                ..
+            } => {
+                self.task = task.clone();
+                self.target_ring = *target_ring;
+                self.current_ring = RingKind::Linac;
+                self.workspace_path = workspace_path.clone();
+                self.phase = HudRunPhase::Circulating;
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    true,
+                    format!(
+                        "Injected run -> target `{}` ({})",
+                        target_ring.as_str().to_uppercase(),
+                        truncate_one_line(task, 78)
+                    ),
+                );
+            }
+            HadronEvent::ParticleSpawned {
+                particle_id,
+                module_name,
+                polarity,
+                ring,
+                owned_paths,
+                ..
+            } => {
+                self.ensure_particle(
+                    *particle_id,
+                    module_name,
+                    *polarity,
+                    *ring,
+                    owned_paths.clone(),
+                );
+            }
+            HadronEvent::OctantEntered {
+                particle_id,
+                module_name,
+                polarity,
+                ring,
+                octant,
+                orbit,
+                detail,
+                ..
+            } => {
+                self.current_ring = *ring;
+                let row = self.ensure_particle(*particle_id, module_name, *polarity, *ring, vec![]);
+                row.ring = *ring;
+                row.octant = *octant;
+                row.orbit = *orbit;
+                row.phase_locked = false;
+                row.station_badge = octant.short_badge().to_string();
+                row.last_detail = Some(detail.clone());
+
+                let station = ActiveBeamStation {
+                    particle_id: *particle_id,
+                    module_name: module_name.clone(),
+                    polarity: *polarity,
+                    octant: *octant,
+                    orbit: *orbit,
+                    detail: detail.clone(),
+                };
+                match polarity {
+                    Polarity::Neutral => self.active_neutral = Some(station),
+                    Polarity::Matter => self.active_matter = Some(station),
+                    Polarity::Antimatter => self.active_antimatter = Some(station),
+                }
+
+                if *octant == Octant::RfCavity {
+                    self.push_feed(
+                        env,
+                        HudFeedKind::RfCavity,
+                        true,
+                        format!(
+                            "[{} · {} · orb {}] `{}` -> {}",
+                            ring.as_str(),
+                            polarity.as_str(),
+                            orbit,
+                            module_name,
+                            detail
+                        ),
+                    );
+                }
+            }
+            HadronEvent::PhaseLockUpdated {
+                ring,
+                phase_locked_particles,
+                energy_spread,
+                ..
+            } => {
+                self.current_ring = *ring;
+                self.bunch_spread = *energy_spread;
+                self.phase_locked_ids = phase_locked_particles.iter().copied().collect();
+                for p in &mut self.particles {
+                    p.phase_locked = self.phase_locked_ids.contains(&p.id);
+                    if p.phase_locked && !p.extracted && !p.apoptosed {
+                        p.station_badge = "LOCK".to_string();
+                    }
+                }
+                if !phase_locked_particles.is_empty() {
+                    self.push_feed(
+                        env,
+                        HudFeedKind::Ring,
+                        true,
+                        format!(
+                            "S2 Phase-Lock engaged on {} leading particle(s) (spread ΔE={:.2})",
+                            phase_locked_particles.len(),
+                            energy_spread
+                        ),
+                    );
+                }
+            }
+            HadronEvent::CollimatorCompleted {
+                particle_id,
+                module_name,
+                polarity,
+                ring,
+                compiled,
+                error_count,
+                warning_count,
+                total_fn_count,
+                stub_fn_count,
+                assertion_count,
+                loc,
+                max_file_loc,
+                betrayals,
+                top_diagnostic,
+                ..
+            } => {
+                if self.particles.iter().any(|p| p.id == *particle_id)
+                    && !module_name.starts_with("collider::")
+                {
+                    let row =
+                        self.ensure_particle(*particle_id, module_name, *polarity, *ring, vec![]);
+                    row.loc = *loc;
+                    row.max_file_loc = *max_file_loc;
+                    row.octant = Octant::Collimator;
+                    if let Some(d) = top_diagnostic {
+                        row.last_diagnostic = Some(d.clone());
+                    } else if *compiled && *betrayals == 0 {
+                        row.last_diagnostic = None;
+                    }
+                }
+
+                let diag_suffix = top_diagnostic
+                    .as_deref()
+                    .map(|d| format!(" — {}", truncate_one_line(d, 64)))
+                    .unwrap_or_default();
+                self.push_feed(
+                    env,
+                    HudFeedKind::Collimator,
+                    *compiled && *betrayals == 0,
+                    format!(
+                        "`{}` ({}) {} err={} warn={} fns={}/{}stub asserts={} loc={} (max {}) betrayals={}{}",
+                        module_name,
+                        polarity.as_str(),
+                        if *compiled { "PASS" } else { "FAIL" },
+                        error_count,
+                        warning_count,
+                        total_fn_count,
+                        stub_fn_count,
+                        assertion_count,
+                        loc,
+                        max_file_loc,
+                        betrayals,
+                        diag_suffix
+                    ),
+                );
+            }
+            HadronEvent::DetectorCompleted {
+                ring,
+                passed,
+                passed_tests,
+                total_tests,
+                failed_tests,
+                timed_out,
+                top_failure,
+                ..
+            } => {
+                self.last_collision_passed = Some(*passed);
+                self.collision_passed_tests = *passed_tests;
+                self.collision_total_tests = *total_tests;
+
+                let fail_suffix = top_failure
+                    .as_deref()
+                    .map(|f| format!(" — {}", truncate_one_line(f, 72)))
+                    .unwrap_or_default();
+                self.push_feed(
+                    env,
+                    HudFeedKind::Detector,
+                    *passed,
+                    format!(
+                        "[{}] Matter × Antimatter collision: {} ({}/{} passed, {} failed{}){}",
+                        ring.as_str().to_uppercase(),
+                        if *passed {
+                            "ANNIHILATION CLEAN"
+                        } else {
+                            "COUNTEREXAMPLE CAUGHT"
+                        },
+                        passed_tests,
+                        total_tests,
+                        failed_tests,
+                        if *timed_out { ", TIMEOUT" } else { "" },
+                        fail_suffix
+                    ),
+                );
+            }
+            HadronEvent::CerebroActivity {
+                op,
+                scope_label,
+                has_champion,
+                detail,
+                ..
+            } => {
+                let crown = if *has_champion { " ★" } else { "" };
+                self.push_feed(
+                    env,
+                    HudFeedKind::Cerebro,
+                    true,
+                    format!(
+                        "[{op}{crown} · {scope_label}] {}",
+                        truncate_one_line(detail, 76)
+                    ),
+                );
+            }
+            HadronEvent::RingTransition { from, to, .. } => {
+                self.current_ring = *to;
+                self.active_neutral = None;
+                self.active_matter = None;
+                self.active_antimatter = None;
+                self.phase_locked_ids.clear();
+                for p in &mut self.particles {
+                    if p.polarity != Polarity::Neutral {
+                        p.ring = *to;
+                        p.phase_locked = false;
+                        if !p.extracted && !p.apoptosed {
+                            p.station_badge = if matches!(to, RingKind::Sps | RingKind::Lhc) {
+                                "DET".to_string()
+                            } else {
+                                "WAIT".to_string()
+                            };
+                        }
+                    }
+                }
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    true,
+                    format!(
+                        "Ring transition: {} ──▶ {}",
+                        from.as_str().to_uppercase(),
+                        to.as_str().to_uppercase()
+                    ),
+                );
+            }
+            HadronEvent::OrbitCompleted {
+                particle_id,
+                module_name,
+                polarity,
+                ring,
+                orbit,
+                energy,
+                composite,
+                morphogens,
+                ..
+            } => {
+                self.total_orbits = self.total_orbits.saturating_add(1);
+                let row = self.ensure_particle(*particle_id, module_name, *polarity, *ring, vec![]);
+                row.ring = *ring;
+                row.orbit = *orbit;
+                row.octant = Octant::Quadrupole;
+                row.quarantined = false;
+                row.energy = *energy;
+                row.composite = *composite;
+                row.morphogens = *morphogens;
+                row.station_badge = if energy.kinetic >= 1.0 {
+                    "QUAD".to_string()
+                } else {
+                    "RETRY".to_string()
+                };
+            }
+            HadronEvent::ParticleFission {
+                parent_id,
+                mass,
+                unlocked_subtree,
+                max_file_loc,
+                ..
+            } => {
+                let mut mod_label = parent_id.to_string();
+                if let Some(p) = self.particles.iter_mut().find(|p| p.id == *parent_id) {
+                    mod_label = p.module_name.clone();
+                    p.morphogens.mass = *mass;
+                    if *max_file_loc > 0 {
+                        p.max_file_loc = *max_file_loc;
+                    }
+                    if let Some(sub) = unlocked_subtree {
+                        p.cytokinesis_subtree = Some(sub.clone());
+                        if let Some(stem) = sub
+                            .strip_prefix("src/")
+                            .and_then(|s| s.strip_suffix("/*.rs"))
+                        {
+                            let dir = PathBuf::from("src").join(stem);
+                            if !p.owned_paths.contains(&dir) {
+                                p.owned_paths.push(dir);
+                            }
+                        }
+                    }
+                }
+                let msg = if let Some(sub) = unlocked_subtree {
+                    format!(
+                        "Stage-1 Cytokinesis unlocked `{sub}` on `{mod_label}` (mass={mass:.2}, max_loc={max_file_loc})"
+                    )
+                } else {
+                    format!(
+                        "Mitosis pressure on `{mod_label}` (mass={mass:.2}, max_loc={max_file_loc})"
+                    )
+                };
+                self.push_feed(env, HudFeedKind::Cytokinesis, true, msg);
+            }
+            HadronEvent::S3HomeostatWave {
+                wave,
+                u_output,
+                ema_failure,
+                active_permits,
+                diff_line_cap,
+                consecutive_green_waves,
+                ..
+            } => {
+                self.s3_wave = *wave;
+                self.s3_u = *u_output;
+                self.s3_ema_failure = *ema_failure;
+                self.s3_permits = *active_permits;
+                self.s3_max_permits = self.s3_max_permits.max(*active_permits);
+                self.s3_diff_cap = *diff_line_cap;
+                self.s3_green_waves = *consecutive_green_waves;
+
+                let scaled = (ema_failure.clamp(0.0, 1.0) * 1000.0).round() as u64;
+                if self.s3_ema_sparkline.len() >= MAX_S3_SPARK_SAMPLES {
+                    self.s3_ema_sparkline.remove(0);
+                }
+                self.s3_ema_sparkline.push(scaled);
+
+                // Refresh morphogens on particles whose mass may have quenched after cytokinesis
+                self.push_feed(
+                    env,
+                    HudFeedKind::S3Homeostat,
+                    *u_output <= 0.35,
+                    format!(
+                        "Wave {}: u={:+.3} ema_fail={:.3} permits={}/{} diff_cap={}L green_waves={}",
+                        wave,
+                        u_output,
+                        ema_failure,
+                        active_permits,
+                        self.s3_max_permits,
+                        diff_line_cap,
+                        consecutive_green_waves
+                    ),
+                );
+            }
+            HadronEvent::ParticleQuarantined {
+                particle_id,
+                fingerprint,
+                ..
+            } => {
+                let mut mod_label = particle_id.to_string();
+                if let Some(p) = self.particles.iter_mut().find(|p| p.id == *particle_id) {
+                    mod_label = p.module_name.clone();
+                    p.quarantined = true;
+                    p.station_badge = "HEAL".to_string();
+                    p.last_diagnostic = Some(fingerprint.clone());
+                }
+                self.push_feed(
+                    env,
+                    HudFeedKind::Quarantine,
+                    false,
+                    format!("Quarantine engaged on `{mod_label}`: `{fingerprint}`"),
+                );
+            }
+            HadronEvent::ParticleApoptosed {
+                particle_id,
+                ring,
+                reason,
+                ..
+            } => {
+                let mut mod_label = particle_id.to_string();
+                if let Some(p) = self.particles.iter_mut().find(|p| p.id == *particle_id) {
+                    mod_label = p.module_name.clone();
+                    p.apoptosed = true;
+                    p.station_badge = "DUMP".to_string();
+                }
+                self.push_feed(
+                    env,
+                    HudFeedKind::Alert,
+                    false,
+                    format!(
+                        "P6 Beam Dump on `{mod_label}` @ {}: {:?}",
+                        ring.as_str().to_uppercase(),
+                        reason
+                    ),
+                );
+            }
+            HadronEvent::AlgedonicAlert {
+                severity, message, ..
+            } => {
+                self.push_feed(
+                    env,
+                    HudFeedKind::Alert,
+                    false,
+                    format!(
+                        "[ALGEDONIC {}] {}",
+                        severity.to_uppercase(),
+                        truncate_one_line(message, 80)
+                    ),
+                );
+            }
+            HadronEvent::RunCompleted {
+                extracted,
+                branch_or_patch,
+                total_orbits,
+                total_tokens,
+                ..
+            } => {
+                self.phase = if *extracted {
+                    HudRunPhase::Extracted
+                } else {
+                    HudRunPhase::BeamDumped
+                };
+                self.total_orbits = *total_orbits;
+                self.total_tokens = *total_tokens;
+                self.extracted_branch = branch_or_patch.clone();
+                self.active_neutral = None;
+                self.active_matter = None;
+                self.active_antimatter = None;
+
+                let final_ring = self.current_ring;
+                for p in &mut self.particles {
+                    if *extracted && !p.apoptosed {
+                        p.extracted = true;
+                        p.station_badge = "EXTR".to_string();
+                        if matches!(final_ring, RingKind::Sps | RingKind::Lhc)
+                            && p.polarity != Polarity::Neutral
+                        {
+                            p.energy.luminosity = p.energy.luminosity.max(1.0);
+                            p.composite = p.energy.composite(final_ring);
+                        }
+                    } else if !*extracted && !p.extracted {
+                        p.apoptosed = true;
+                        p.station_badge = "DUMP".to_string();
+                    }
+                }
+
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    *extracted,
+                    format!(
+                        "Run finished: {} (orbits={}, tokens={}{})",
+                        if *extracted {
+                            "VERIFIED EXTRACTION"
+                        } else {
+                            "P6 BEAM DUMP"
+                        },
+                        total_orbits,
+                        total_tokens,
+                        branch_or_patch
+                            .as_deref()
+                            .map(|b| format!(", branch={b}"))
+                            .unwrap_or_default()
+                    ),
+                );
+            }
+        }
+    }
+
+    fn ensure_particle(
+        &mut self,
+        id: Uuid,
+        module_name: &str,
+        polarity: Polarity,
+        ring: RingKind,
+        owned_paths: Vec<PathBuf>,
+    ) -> &mut HudParticleRow {
+        if let Some(idx) = self.particles.iter().position(|p| p.id == id) {
+            if !owned_paths.is_empty() && self.particles[idx].owned_paths.is_empty() {
+                self.particles[idx].owned_paths = owned_paths;
+            }
+            return &mut self.particles[idx];
+        }
+        self.particles.push(HudParticleRow {
+            id,
+            module_name: module_name.to_string(),
+            polarity,
+            ring,
+            octant: Octant::RfCavity,
+            station_badge: "WAIT".to_string(),
+            phase_locked: false,
+            quarantined: false,
+            extracted: false,
+            apoptosed: false,
+            orbit: 0,
+            energy: EnergyVector::default(),
+            composite: 0.0,
+            morphogens: MorphogenState::default(),
+            loc: 0,
+            max_file_loc: 0,
+            owned_paths,
+            cytokinesis_subtree: None,
+            last_diagnostic: None,
+            last_detail: None,
+        });
+        self.particles.last_mut().expect("just pushed")
+    }
+
+    fn push_feed(
+        &mut self,
+        env: &FlightRecordEnvelope,
+        kind: HudFeedKind,
+        ok: bool,
+        summary: String,
+    ) {
+        if self.feed.len() >= MAX_FEED_ENTRIES {
+            self.feed.pop_front();
+        }
+        self.feed.push_back(HudFeedEntry {
+            seq: env.seq,
+            timestamp: env.timestamp,
+            kind,
+            ok,
+            summary,
+        });
+    }
+}
+
+fn truncate_one_line(s: &str, max_chars: usize) -> String {
+    let single = s.lines().next().unwrap_or("").trim();
+    if single.chars().count() <= max_chars {
+        single.to_string()
+    } else {
+        let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_state_folds_dual_beam_lifecycle_cytokinesis_s3_sparkline_and_extraction() {
+        let run_id = Uuid::new_v4();
+        let bunch_id = Uuid::new_v4();
+        let p_matter = Uuid::new_v4();
+        let p_anti = Uuid::new_v4();
+        let now = Utc::now();
+
+        let events = vec![
+            HadronEvent::RunStarted {
+                run_id,
+                task: "Build circuit_ledger".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: Some(PathBuf::from("/tmp/bench")),
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: p_matter,
+                module_name: "breaker".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("src/breaker.rs")],
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id,
+                particle_id: p_anti,
+                module_name: "breaker".into(),
+                polarity: Polarity::Antimatter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("tests/breaker_adversarial.rs")],
+            },
+            HadronEvent::RingTransition {
+                run_id,
+                bunch_id,
+                from: RingKind::Linac,
+                to: RingKind::Ps,
+            },
+            HadronEvent::OctantEntered {
+                run_id,
+                particle_id: p_matter,
+                module_name: "breaker".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                octant: Octant::RfCavity,
+                orbit: 1,
+                detail: "role=MatterCoder model=gemini-helium diff_cap=150".into(),
+            },
+            HadronEvent::ParticleFission {
+                run_id,
+                parent_id: p_matter,
+                children: vec![],
+                mass: 0.92,
+                unlocked_subtree: Some("src/breaker/*.rs".into()),
+                max_file_loc: 330,
+            },
+            HadronEvent::S3HomeostatWave {
+                run_id,
+                ring: RingKind::Ps,
+                wave: 1,
+                u_output: -0.05,
+                ema_failure: 0.08,
+                active_permits: 3,
+                diff_line_cap: 150,
+                consecutive_green_waves: 1,
+            },
+            HadronEvent::DetectorCompleted {
+                run_id,
+                ring: RingKind::Lhc,
+                passed: true,
+                passed_tests: 16,
+                total_tests: 16,
+                failed_tests: 0,
+                timed_out: false,
+                top_failure: None,
+            },
+            HadronEvent::RunCompleted {
+                run_id,
+                extracted: true,
+                branch_or_patch: Some(format!("hadron/{run_id}")),
+                total_orbits: 8,
+                total_tokens: 315_388,
+            },
+        ];
+
+        let mut hud = HudState::new();
+        for (i, ev) in events.into_iter().enumerate() {
+            hud.apply_envelope(&FlightRecordEnvelope {
+                seq: (i + 1) as u64,
+                timestamp: now,
+                run_id,
+                event: ev,
+            });
+        }
+
+        assert_eq!(hud.phase, HudRunPhase::Extracted);
+        assert_eq!(hud.total_orbits, 8);
+        assert_eq!(hud.total_tokens, 315_388);
+        assert_eq!(hud.particles.len(), 2);
+        assert_eq!(
+            hud.particles[0].cytokinesis_subtree.as_deref(),
+            Some("src/breaker/*.rs")
+        );
+        assert_eq!(hud.s3_permits, 3);
+        assert_eq!(hud.s3_ema_sparkline.last().copied(), Some(80));
+        assert_eq!(hud.collision_passed_tests, 16);
+        assert!(!hud.feed.is_empty());
+    }
+}

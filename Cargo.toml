@@ -5,13 +5,14 @@ members = [
     "crates/hadron-cerebro",
     "crates/hadron-llm",
     "crates/hadron-sandbox",
+    "crates/hadron-tui",
     "crates/hadron-cli",
     "crates/hadron-mcp",
     "crates/hadron-acp",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -24,6 +25,7 @@ hadron-core = { path = "crates/hadron-core" }
 hadron-cerebro = { path = "crates/hadron-cerebro" }
 hadron-llm = { path = "crates/hadron-llm" }
 hadron-sandbox = { path = "crates/hadron-sandbox" }
+hadron-tui = { path = "crates/hadron-tui" }
 
 # Async & Concurrency
 tokio = { version = "1.43", features = ["full"] }
@@ -54,6 +56,8 @@ agent-client-protocol = { version = "5.9", features = ["stdio"] }
 
 # CLI & Observability
 clap = { version = "4.5", features = ["derive", "env"] }
+ratatui = "0.30.2"
+crossterm = "0.29.0"
 owo-colors = "4.1"
 indicatif = "0.17"
 tracing = "0.1"

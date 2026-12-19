@@ -1,5 +1,5 @@
 ---
-description: "Project operating charter for Hadron-RS — locked decisions, 7-crate accelerator architecture, verification gate, CerebroCortex loop, and self-evolutionary maintenance rules."
+description: "Project operating charter for Hadron-RS — locked decisions, 8-crate accelerator architecture, verification gate, CerebroCortex loop, and self-evolutionary maintenance rules."
 ---
 
 # GEMINI.md — Hadron-RS Agent & Developer Guide
@@ -10,7 +10,7 @@ description: "Project operating charter for Hadron-RS — locked decisions, 7-cr
 
 Bootstrapped `2026-12-19` from `~/Projects/Launchpad-RS/`. Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D11`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D12`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../CerebroCortex-RS` (external cognitive substrate via `hadron-cerebro`, never forked) · `../ApexOS-RS` (downstream `/etc/agentd/plugins.toml` plugin host).
 
@@ -26,6 +26,7 @@ crates/
   hadron-sandbox/   # Git worktrees, shared CARGO_TARGET_DIR, Cargo JSON Collimator, syn S3* audit, Landlock
   hadron-cerebro/   # Zero-fork MemoryPort adapters (McpStdioAdapter, HttpApiAdapter, InMemoryMockAdapter)
   hadron-llm/       # Multi-provider RF Cavity client + live /models discovery + 5 role prompt builders
+  hadron-tui/       # 4-pane `ratatui` Synchrotron HUD (`hadron top` attach/replay + `hadron run --tui`)
   hadron-cli/       # `hadron` interactive & scriptable CLI
   hadron-mcp/       # `hadron-mcp` JSON-RPC 2.0 MCP-over-stdio server (ApexOS-RS drop-in)
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
@@ -42,7 +43,7 @@ BACKLOG.md          # Slice ledger S0-S6 + post-v0.2 parking
 
 Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D10` holds full rationale):
 
-- **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.88+`), single 7-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
+- **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.88+`), single 8-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
 - **Deterministic Physics, Bounded RF Impulses (`D2`):** `S2`, `S3`, `S3*`, `P3`/`P7` Collimator, `P6` Beam Dump, and `petgraph` morphogens use **zero LLM calls**. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
 - **3-Layer Matter / Antimatter Blindness (`D3`):** `Antimatter` never sees `Matter` implementation source — enforced across prompt assembly, separate git worktrees + Linux `Landlock`, and Cerebro beam-scoped `private` visibility (`hadron:matter:<bunch>` vs. `hadron:antimatter:<bunch>`).
 - **Zero-Fork Companion Brain (`D4`):** `CerebroCortex-RS` is consumed strictly out-of-process over `cerebro-mcp` stdio or `cerebro-api` HTTP (`127.0.0.1:8765`), plus `InMemoryMockAdapter` for offline deterministic tests.
@@ -50,6 +51,7 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D10` holds full rationa
 - **Sacred Stdio & Sanitized Sandboxes (`D6`, `D7`):** Zero `println!` outside `hadron-cli` (`tracing` → `stderr` only). Subprocess `cargo` checks/tests always call `Command::env_clear()` with an explicit non-secret env allowlist.
 - **Autonomous Green-CI Merge (`D10`):** Feature slices branch off fresh `origin/main` (`feat/…`, `fix/…`), open a PR via `gh pr create`, and may be merged autonomously once both local verification gates and GitHub Actions CI are green.
 - **Stage-1 Cytokinesis & Wave-EMA `S3Homeostat` (`D11`):** Compiling `Matter` modules hitting `mass >= 0.85` unlock single-depth `src/<stem>/<child>.rs` (`mod.rs` banned to prevent `E0761`) with `max_single_file_loc` mass quenching and a 2-orbit `diff_cap` exemption; `S3` uses bunch-normalized Asymmetric Wave-EMA + AIMD permit rebound.
+- **Sequenced Flight Recorder & UI-Agnostic `HudState` (`D12`):** Every run writes monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `latest.jsonl`) folded by pure `hadron_core::hud::HudState` (shared across `hadron-tui` `ratatui` HUD, `hadron_poll`, and future 3D GPU collider HUDs).
 
 ---
 
