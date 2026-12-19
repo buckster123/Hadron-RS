@@ -95,9 +95,9 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
                 ctx.diff_line_cap
             ));
         } else {
-            user.push_str(
-                "\n> [MORPHOGEN ALERT — MITOSIS TRIGGERED]: Module mass >= 0.85. Split cohesive helpers cleanly within your owned paths.\n",
-            );
+            user.push_str(&format!(
+                "\n> [MORPHOGEN ALERT — STAGE-2 CHILD MASS COMPACTION]: Module mass >= 0.85. Refactor and compact helper logic cleanly inside your owned file below {target_child_loc} LOC while preserving every frozen SubContract public/`pub(super)` signature.\n"
+            ));
         }
     }
 

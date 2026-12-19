@@ -5,14 +5,15 @@ use crate::immune::{
     compute_failure_fingerprint, recall_immune_remedies, record_healing_remodeling,
 };
 use crate::model::{
-    Bunch, BunchPlan, CollimatorReport, DetectorReport, DumpReason, EnergyVector, HadronEvent,
-    Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule, Polarity, RingKind,
-    RunStateSnapshot,
+    Bunch, BunchPlan, CollimatorReport, DetectorReport, DumpReason, EnergyVector, FileMutation,
+    HadronEvent, MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule,
+    Polarity, RingKind, RunStateSnapshot, StructuredDiagnostic, SubContract,
+    validate_particle_mutation_path,
 };
-use crate::morphogen::{OrbitMorphogenImpulse, tick_morphogens};
+use crate::morphogen::{OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 use crate::ports::{
     BunchWorktrees, CerebroMemoryType, CoherenceRequest, EventSink, LlmPort, MemoryPort,
-    MemoryScope, RecallQuery, RememberRequest, RfPromptContext, SandboxPort,
+    MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPort,
 };
 use crate::vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, CycleCheckOutcome,
@@ -529,6 +530,9 @@ impl OrganismCoordinator {
             matter_particles: Vec::new(),
             antimatter_particles: Vec::new(),
             dependency_edges: Vec::new(),
+            sub_contracts: Vec::new(),
+            last_green_snapshot: BTreeMap::new(),
+            lkg_generation: 0,
             worktree_root: worktrees.collider_dir.clone(),
         };
 
@@ -674,6 +678,12 @@ impl OrganismCoordinator {
             }
         }
 
+        // Seed Last-Known-Good (`LKG`) compiling snapshots from the frozen Linac worktrees (`D14`)!
+        bunch.last_green_snapshot = snapshot_managed_tree_bytes(&worktrees.matter_dir, &["src"]);
+        bunch.lkg_generation = 1;
+        let mut last_green_antimatter =
+            snapshot_managed_tree_bytes(&worktrees.antimatter_dir, &["src", "tests"]);
+
         let mut ps_cleared = false;
         let mut mitosis_flags: HashMap<Uuid, bool> = HashMap::new();
         let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
@@ -696,10 +706,11 @@ impl OrganismCoordinator {
                 break;
             }
 
-            let bunch_active_count = sched
+            let ready_to_run: Vec<Uuid> = sched
                 .ordered_ready
                 .iter()
-                .filter(|&&pid_cand| {
+                .copied()
+                .filter(|&pid_cand| {
                     beam_particles
                         .iter()
                         .find(|p| p.id == pid_cand)
@@ -711,41 +722,123 @@ impl OrganismCoordinator {
                             )
                         })
                 })
-                .count()
-                .max(1);
+                .collect();
+            let bunch_active_count = ready_to_run.len().max(1);
             pid.begin_wave();
 
-            let mut impulses: HashMap<Uuid, OrbitMorphogenImpulse> = HashMap::new();
+            let (_, permit_limit, wave_diff_cap) = pid.current_state();
+            let mut prepared_inputs: Vec<PsOrbitInput> = Vec::with_capacity(ready_to_run.len());
 
-            for pid_to_run in sched.ordered_ready {
-                let Some(p_idx) = beam_particles.iter().position(|p| p.id == pid_to_run) else {
+            for pid_to_run in &ready_to_run {
+                let Some(p_idx) = beam_particles.iter().position(|p| p.id == *pid_to_run) else {
                     continue;
                 };
-                if is_particle_ps_ready(
-                    &beam_particles[p_idx],
-                    self.config.rings.ps.min_focus,
-                    mitosis_threshold,
-                ) {
-                    continue;
-                }
-
+                let p = &mut beam_particles[p_idx];
+                let energy_before = p.energy;
+                p.orbit_count += 1;
                 total_orbits += 1;
-                let imp = self
-                    .run_single_ps_orbit(
-                        &req.task,
+
+                let is_quarantined = matches!(p.status, ParticleStatus::Quarantined { .. });
+                let request_mitosis = mitosis_flags.get(pid_to_run).copied().unwrap_or(false);
+                let cytokinesis_active = p.cytokinesis_unlocked
+                    && p.morphogens.mass >= mitosis_threshold
+                    && p.energy.kinetic >= 1.0
+                    && p.cytokinesis_orbits_used < 2;
+                let (effective_diff_cap, effective_mitosis, cytokinesis_stem) =
+                    if cytokinesis_active {
+                        p.cytokinesis_orbits_used += 1;
+                        let expanded =
+                            wave_diff_cap.max(p.max_single_file_loc.saturating_mul(2).max(600));
+                        (expanded, true, p.primary_cytokinesis_stem())
+                    } else {
+                        (
+                            wave_diff_cap,
+                            request_mitosis,
+                            p.cytokinesis_unlocked
+                                .then(|| p.primary_cytokinesis_stem())
+                                .flatten(),
+                        )
+                    };
+
+                let (lkg_ref, fallback_wt) = if p.polarity == Polarity::Antimatter {
+                    (&last_green_antimatter, worktrees.antimatter_dir.as_path())
+                } else {
+                    (&bunch.last_green_snapshot, worktrees.matter_dir.as_path())
+                };
+                let prompt_owned_files = hydrate_owned_files_for_prompt(lkg_ref, fallback_wt, p);
+                let effective_contracts =
+                    build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
+
+                prepared_inputs.push(PsOrbitInput {
+                    particle: p.clone(),
+                    energy_before,
+                    is_quarantined,
+                    effective_diff_cap,
+                    effective_mitosis,
+                    cytokinesis_stem,
+                    prompt_owned_files,
+                    effective_contracts,
+                    downshift_requested,
+                });
+            }
+
+            // Execute up to `permit_limit` (`1..=max_concurrent_permits`) PS orbits CONCURRENTLY
+            // over isolated per-orbit Last-Known-Good (`LKG`) scratch overlays (`D14`)!
+            let sem = Arc::new(tokio::sync::Semaphore::new(permit_limit.max(1)));
+            let lkg_matter_snap = &bunch.last_green_snapshot;
+            let lkg_anti_snap = &last_green_antimatter;
+            let task_goal_ref = req.task.as_str();
+            let wt_ref = &worktrees;
+
+            let wave_outcomes = futures::future::join_all(prepared_inputs.into_iter().map(|inp| {
+                let sem = sem.clone();
+                async move {
+                    let _permit = sem.acquire_owned().await.expect("semaphore open");
+                    let pid_key = inp.particle.id;
+                    let res = self
+                        .execute_ps_orbit_isolated(
+                            task_goal_ref,
+                            wt_ref,
+                            lkg_matter_snap,
+                            lkg_anti_snap,
+                            inp,
+                        )
+                        .await;
+                    (pid_key, res)
+                }
+            }))
+            .await;
+
+            let mut impulses: HashMap<Uuid, OrbitMorphogenImpulse> = HashMap::new();
+            for (pid_done, res) in wave_outcomes {
+                let outcome = res?;
+                let Some(p_idx) = beam_particles.iter().position(|p| p.id == pid_done) else {
+                    continue;
+                };
+                let target_lkg = if beam_particles[p_idx].polarity == Polarity::Antimatter {
+                    &mut last_green_antimatter
+                } else {
+                    &mut bunch.last_green_snapshot
+                };
+                let is_matter = beam_particles[p_idx].polarity == Polarity::Matter;
+                let (imp, committed_lkg) = self
+                    .commit_ps_orbit_outcome(
                         &worktrees,
-                        &contract_files,
                         &frozen_contract_mem_id,
                         &mut beam_particles[p_idx],
+                        target_lkg,
+                        outcome,
                         &mut pid,
                         bunch_active_count,
                         &mut downshift_requested,
-                        mitosis_flags.get(&pid_to_run).copied().unwrap_or(false),
                         &mut total_tokens,
                         &mut algedonic_alerts,
                     )
-                    .await?;
-                impulses.insert(pid_to_run, imp);
+                    .await;
+                if is_matter && committed_lkg {
+                    bunch.lkg_generation += 1;
+                }
+                impulses.insert(pid_done, imp);
             }
 
             let (u_out, active_permits, diff_line_cap) = pid.current_state();
@@ -769,7 +862,12 @@ impl OrganismCoordinator {
             mitosis_flags.clear();
             for m_id in morph_rep.mitosis_candidates {
                 mitosis_flags.insert(m_id, true);
-                if let Some(p) = beam_particles.iter_mut().find(|p| p.id == m_id) {
+                if let Some(p) = beam_particles
+                    .iter_mut()
+                    .find(|p| p.id == m_id && !p.is_fissioned())
+                    && p.parent_id.is_none()
+                    && !p.cytokinesis_unlocked
+                {
                     let unlocked_stem = p.try_unlock_cytokinesis(mitosis_threshold);
                     self.emit(HadronEvent::ParticleFission {
                         run_id,
@@ -781,6 +879,20 @@ impl OrganismCoordinator {
                     });
                 }
             }
+
+            // Stage-2 Inter-Particle Fission (`D14`): promote compiling Stage-1 subtrees with
+            // `>= 3` child files and `aggregate_loc >= 2 * mass_ceiling_loc` (or re-crossed
+            // `mass >= 0.85`) into independent concurrent `PS` child particles with a frozen `SubContract`!
+            self.try_execute_stage2_fissions(
+                run_id,
+                bunch_id,
+                &worktrees,
+                &mut bunch,
+                &mut beam_particles,
+                &mut mitosis_flags,
+                &impulses,
+            )
+            .await?;
 
             self.persist_snapshot(
                 run_id,
@@ -797,14 +909,18 @@ impl OrganismCoordinator {
 
             if beam_particles
                 .iter()
+                .filter(|p| !p.is_fissioned())
                 .any(|p| matches!(p.status, ParticleStatus::Apoptosed { .. }))
             {
                 break;
             }
 
-            let all_ready = beam_particles.iter().all(|p| {
-                is_particle_ps_ready(p, self.config.rings.ps.min_focus, mitosis_threshold)
-            });
+            let all_ready = beam_particles
+                .iter()
+                .filter(|p| !p.is_fissioned())
+                .all(|p| {
+                    is_particle_ps_ready(p, self.config.rings.ps.min_focus, mitosis_threshold)
+                });
             if all_ready {
                 ps_cleared = true;
                 break;
@@ -832,9 +948,12 @@ impl OrganismCoordinator {
 
         if req.target_ring == RingKind::Ps {
             for p in &mut beam_particles {
-                p.status = ParticleStatus::Extracted;
+                if !p.is_fissioned() {
+                    p.status = ParticleStatus::Extracted;
+                }
             }
-            let all_matter_paths = collect_polarity_paths(&beam_particles, Polarity::Matter);
+            let all_matter_paths =
+                collect_matter_collider_paths(&beam_particles, &bunch.sub_contracts);
             let all_anti_paths = collect_polarity_paths(&beam_particles, Polarity::Antimatter);
             self.sandbox
                 .sync_collider_worktree(&worktrees, &all_matter_paths, &all_anti_paths)
@@ -868,10 +987,12 @@ impl OrganismCoordinator {
         });
         bunch.current_ring = RingKind::Sps;
         for p in &mut beam_particles {
-            p.status = ParticleStatus::Circulating {
-                ring: RingKind::Sps,
-                octant: Octant::Detector,
-            };
+            if !p.is_fissioned() {
+                p.status = ParticleStatus::Circulating {
+                    ring: RingKind::Sps,
+                    octant: Octant::Detector,
+                };
+            }
         }
 
         let mut sps_cleared = false;
@@ -879,7 +1000,8 @@ impl OrganismCoordinator {
 
         for _ in 0..self.config.rings.sps.max_orbits {
             self.check_cancelled()?;
-            let all_matter_paths = collect_polarity_paths(&beam_particles, Polarity::Matter);
+            let all_matter_paths =
+                collect_matter_collider_paths(&beam_particles, &bunch.sub_contracts);
             let all_anti_paths = collect_polarity_paths(&beam_particles, Polarity::Antimatter);
 
             self.sandbox
@@ -939,10 +1061,12 @@ impl OrganismCoordinator {
             };
 
             for p in &mut beam_particles {
-                p.energy.kinetic = kinetic;
-                p.energy.focus = focus;
-                p.energy.luminosity = luminosity;
-                p.energy.coherence = 0.85;
+                if !p.is_fissioned() {
+                    p.energy.kinetic = kinetic;
+                    p.energy.focus = focus;
+                    p.energy.luminosity = luminosity;
+                    p.energy.coherence = 0.85;
+                }
             }
 
             let collision_passed = col.compiled
@@ -987,6 +1111,7 @@ impl OrganismCoordinator {
                 bunch.contract_frozen_orbits += 1;
                 let min_comp = beam_particles
                     .iter()
+                    .filter(|p| !p.is_fissioned())
                     .map(|p| p.energy.composite(RingKind::Sps))
                     .fold(1.0f32, f32::min);
                 if min_comp >= self.config.rings.sps.min_composite
@@ -1020,44 +1145,71 @@ impl OrganismCoordinator {
                 Polarity::Matter
             };
 
-            // Attribute SPS collision failures to specific module(s) whenever every diagnostic
-            // points to `src/<module>*` or `tests/<module>*`, avoiding wasted Healer calls on
-            // unrelated green modules and preventing bystander no-ops from clobbering `pending_heal_audit`.
-            let implicated_modules: Vec<String> =
-                if target_polarity == Polarity::Matter && !combined_diags.is_empty() {
-                    let matter_names: Vec<String> = beam_particles
+            // Attribute SPS collision failures to specific active Matter particle(s) — supporting
+            // surgical child-particle targeting (`src/<stem>/<child>.rs` -> `<stem>::<child>`) as well
+            // as root-module test attribution (`tests/<stem>_*.rs` -> `<stem>::*`).
+            let implicated_ids: Vec<Uuid> = if target_polarity == Polarity::Matter
+                && !combined_diags.is_empty()
+            {
+                let active_matter: Vec<&Particle> = beam_particles
+                    .iter()
+                    .filter(|bp| bp.polarity == Polarity::Matter && !bp.is_fissioned())
+                    .collect();
+                let mut matched_ids = Vec::new();
+                let mut all_attributed = true;
+                for d in &combined_diags {
+                    let direct_owners: Vec<Uuid> = active_matter
                         .iter()
-                        .filter(|bp| bp.polarity == Polarity::Matter)
-                        .map(|bp| bp.module_name.clone())
+                        .filter(|bp| {
+                            validate_particle_mutation_path(&d.file, &bp.owned_paths).is_ok()
+                        })
+                        .map(|bp| bp.id)
                         .collect();
-                    let mut matched = Vec::new();
-                    let mut all_attributed = true;
-                    for d in &combined_diags {
-                        let file_str = d.file.to_string_lossy();
-                        let found = matter_names.iter().find(|m| {
-                            file_str.starts_with(&format!("src/{m}.rs"))
-                                || file_str.starts_with(&format!("src/{m}/"))
-                                || file_str.starts_with(&format!("tests/{m}_"))
-                                || file_str == format!("tests/{m}.rs")
-                        });
-                        if let Some(m_name) = found {
-                            if !matched.contains(m_name) {
-                                matched.push(m_name.clone());
+                    if !direct_owners.is_empty() {
+                        for oid in direct_owners {
+                            if !matched_ids.contains(&oid) {
+                                matched_ids.push(oid);
                             }
-                        } else {
-                            all_attributed = false;
-                            break;
                         }
+                        continue;
                     }
-                    if all_attributed { matched } else { Vec::new() }
+
+                    let file_str = d.file.to_string_lossy();
+                    let root_owners: Vec<Uuid> = active_matter
+                        .iter()
+                        .filter(|bp| {
+                            let root = bp.module_name.split("::").next().unwrap_or(&bp.module_name);
+                            file_str.starts_with(&format!("src/{root}.rs"))
+                                || file_str.starts_with(&format!("src/{root}/"))
+                                || file_str.starts_with(&format!("tests/{root}_"))
+                                || file_str == format!("tests/{root}.rs")
+                        })
+                        .map(|bp| bp.id)
+                        .collect();
+                    if !root_owners.is_empty() {
+                        for oid in root_owners {
+                            if !matched_ids.contains(&oid) {
+                                matched_ids.push(oid);
+                            }
+                        }
+                    } else {
+                        all_attributed = false;
+                        break;
+                    }
+                }
+                if all_attributed {
+                    matched_ids
                 } else {
                     Vec::new()
-                };
+                }
+            } else {
+                Vec::new()
+            };
 
             for p in beam_particles.iter_mut().filter(|p| {
-                p.polarity == target_polarity
-                    && (implicated_modules.is_empty()
-                        || implicated_modules.contains(&p.module_name))
+                !p.is_fissioned()
+                    && p.polarity == target_polarity
+                    && (implicated_ids.is_empty() || implicated_ids.contains(&p.id))
             }) {
                 if p.healer_attempts >= self.config.vsm.max_healer_attempts {
                     p.status = ParticleStatus::Apoptosed {
@@ -1135,6 +1287,8 @@ impl OrganismCoordinator {
                     detail: format!("role=Healer model={model_id} fp={fingerprint}"),
                 });
 
+                let healer_contracts =
+                    build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
                 let ctx = RfPromptContext {
                     role: ModelRole::Healer,
                     model_id,
@@ -1144,7 +1298,7 @@ impl OrganismCoordinator {
                     module_name: p.module_name.clone(),
                     ring: RingKind::Sps,
                     polarity: p.polarity,
-                    contract_files: contract_files.clone(),
+                    contract_files: healer_contracts,
                     owned_files,
                     active_diagnostics: p.active_diagnostics.clone(),
                     recalled_memories: remedies,
@@ -1187,6 +1341,14 @@ impl OrganismCoordinator {
                 });
 
                 if !rf.files.is_empty() || !rf.delete_files.is_empty() {
+                    if p.polarity == Polarity::Matter {
+                        sync_particle_files_into_lkg(
+                            &worktrees.matter_dir,
+                            &p.owned_paths,
+                            &mut bunch.last_green_snapshot,
+                        );
+                        bunch.lkg_generation += 1;
+                    }
                     pending_heal_audit = Some((
                         fingerprint.clone(),
                         rf.applied_skill_id.clone(),
@@ -1201,6 +1363,7 @@ impl OrganismCoordinator {
 
             if beam_particles
                 .iter()
+                .filter(|p| !p.is_fissioned())
                 .any(|p| matches!(p.status, ParticleStatus::Apoptosed { .. }))
             {
                 break;
@@ -1228,7 +1391,9 @@ impl OrganismCoordinator {
 
         if req.target_ring == RingKind::Sps {
             for p in &mut beam_particles {
-                p.status = ParticleStatus::Extracted;
+                if !p.is_fissioned() {
+                    p.status = ParticleStatus::Extracted;
+                }
             }
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
@@ -1259,7 +1424,7 @@ impl OrganismCoordinator {
         });
         bunch.current_ring = RingKind::Lhc;
 
-        let all_matter_paths = collect_polarity_paths(&beam_particles, Polarity::Matter);
+        let all_matter_paths = collect_matter_collider_paths(&beam_particles, &bunch.sub_contracts);
         let all_anti_paths = collect_polarity_paths(&beam_particles, Polarity::Antimatter);
         let mut all_paths = all_matter_paths.clone();
         all_paths.extend(all_anti_paths.clone());
@@ -1355,6 +1520,9 @@ impl OrganismCoordinator {
             && lhc_comp >= self.config.rings.lhc.min_composite;
 
         for p in &mut beam_particles {
+            if p.is_fissioned() {
+                continue;
+            }
             p.energy = final_e;
             p.status = if lhc_extracted {
                 ParticleStatus::Extracted
@@ -1390,29 +1558,15 @@ impl OrganismCoordinator {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn run_single_ps_orbit(
+    async fn execute_ps_orbit_isolated(
         &self,
         task_goal: &str,
         worktrees: &BunchWorktrees,
-        contract_files: &BTreeMap<PathBuf, String>,
-        frozen_contract_mem_id: &str,
-        particle: &mut Particle,
-        pid: &mut System3PidController,
-        bunch_active_count: usize,
-        downshift_requested: &mut bool,
-        request_mitosis: bool,
-        total_tokens: &mut u64,
-        algedonic_alerts: &mut Vec<String>,
-    ) -> Result<OrbitMorphogenImpulse> {
-        let energy_before = particle.energy;
-        particle.orbit_count += 1;
-
-        let wt_dir = match particle.polarity {
-            Polarity::Matter | Polarity::Neutral => &worktrees.matter_dir,
-            Polarity::Antimatter => &worktrees.antimatter_dir,
-        };
-
+        lkg_matter: &BTreeMap<PathBuf, Vec<u8>>,
+        lkg_antimatter: &BTreeMap<PathBuf, Vec<u8>>,
+        inp: PsOrbitInput,
+    ) -> Result<PsOrbitOutcome> {
+        let particle = &inp.particle;
         let beam_scope = MemoryScope::BeamIsolated {
             bunch_id: particle.bunch_id,
             polarity: particle.polarity,
@@ -1423,7 +1577,7 @@ impl OrganismCoordinator {
             .memory
             .recall(RecallQuery {
                 query: format!("{} {}", particle.module_name, task_goal),
-                scope: beam_scope.clone(),
+                scope: beam_scope,
                 shared_only: false,
                 memory_types: None,
                 tags_filter: Vec::new(),
@@ -1447,49 +1601,23 @@ impl OrganismCoordinator {
             });
         }
 
-        let is_quarantined = matches!(particle.status, ParticleStatus::Quarantined { .. });
-        let role = if is_quarantined || particle.morphogens.inflammation >= 0.70 {
+        let role = if inp.is_quarantined || particle.morphogens.inflammation >= 0.70 {
             ModelRole::Healer
         } else if particle.polarity == Polarity::Matter {
             ModelRole::MatterCoder
         } else {
             ModelRole::AntimatterFalsifier
         };
-
-        let (_, _, diff_cap) = pid.current_state();
-        // Stage-1 Cytokinesis diff_cap exemption: moving 300+ lines into `src/<stem>/*.rs` requires
-        // >= `2 * max_single_file_loc` lines for up to 2 mitosis revolutions.
-        let cytokinesis_active = particle.cytokinesis_unlocked
-            && particle.morphogens.mass >= self.config.morphogens.mitosis_mass_threshold
-            && particle.energy.kinetic >= 1.0
-            && particle.cytokinesis_orbits_used < 2;
-        let (effective_diff_cap, effective_mitosis, cytokinesis_stem) = if cytokinesis_active {
-            particle.cytokinesis_orbits_used += 1;
-            let expanded = diff_cap.max(particle.max_single_file_loc.saturating_mul(2).max(600));
-            (expanded, true, particle.primary_cytokinesis_stem())
-        } else {
-            (
-                diff_cap,
-                request_mitosis,
-                particle
-                    .cytokinesis_unlocked
-                    .then(|| particle.primary_cytokinesis_stem())
-                    .flatten(),
-            )
-        };
-
         let model_id = self
             .config
             .llm
-            .resolve_model(role, *downshift_requested)
+            .resolve_model(role, inp.downshift_requested)
             .to_string();
-        let temp = if is_quarantined {
+        let temp = if inp.is_quarantined {
             (self.config.llm.default_temperature - 0.15).max(0.0)
         } else {
             self.config.llm.default_temperature
         };
-
-        let owned_files = read_existing_files(wt_dir, &particle.owned_paths);
 
         // 2. Octant::RfCavity
         self.emit(HadronEvent::OctantEntered {
@@ -1500,24 +1628,27 @@ impl OrganismCoordinator {
             ring: RingKind::Ps,
             octant: Octant::RfCavity,
             orbit: particle.orbit_count,
-            detail: format!("role={role:?} model={model_id} diff_cap={effective_diff_cap}"),
+            detail: format!(
+                "role={role:?} model={model_id} diff_cap={}",
+                inp.effective_diff_cap
+            ),
         });
         let ctx = RfPromptContext {
             role,
             model_id,
             temperature: temp,
-            diff_line_cap: effective_diff_cap,
+            diff_line_cap: inp.effective_diff_cap,
             task_goal: task_goal.to_string(),
             module_name: particle.module_name.clone(),
             ring: RingKind::Ps,
             polarity: particle.polarity,
-            contract_files: contract_files.clone(),
-            owned_files,
+            contract_files: inp.effective_contracts,
+            owned_files: inp.prompt_owned_files,
             active_diagnostics: particle.active_diagnostics.clone(),
             recalled_memories: recalled,
             morphogens: particle.morphogens,
-            request_mitosis: effective_mitosis,
-            cytokinesis_stem,
+            request_mitosis: inp.effective_mitosis,
+            cytokinesis_stem: inp.cytokinesis_stem,
             allowed_owned_paths: particle.owned_paths.clone(),
             mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
         };
@@ -1525,8 +1656,136 @@ impl OrganismCoordinator {
         let rf = match self.llm.execute_rf_impulse(&ctx).await {
             Ok(v) => v,
             Err(e) if is_recoverable_rf_error(&e) => {
+                return Ok(PsOrbitOutcome::RecoverableRfError {
+                    diagnostic: rf_envelope_diagnostic(&e),
+                });
+            }
+            Err(e) => return Err(e),
+        };
+
+        // 3. Hydrate isolated per-orbit Last-Known-Good (`LKG`) scratch overlay (`D14`)!
+        let wt_parent = worktrees
+            .matter_dir
+            .parent()
+            .unwrap_or(&worktrees.matter_dir);
+        let overlay_dir = wt_parent.join(format!(
+            "ps-overlay-{}-orb{}",
+            particle.id, particle.orbit_count
+        ));
+        let (base_wt, managed_roots, lkg_ref) = if particle.polarity == Polarity::Antimatter {
+            (
+                &worktrees.antimatter_dir,
+                &["src", "tests"][..],
+                lkg_antimatter,
+            )
+        } else {
+            (&worktrees.matter_dir, &["src"][..], lkg_matter)
+        };
+
+        self.sandbox
+            .prepare_lkg_overlay(base_wt, &overlay_dir, managed_roots, lkg_ref)
+            .await?;
+
+        if !particle.pending_draft.is_empty() || !particle.pending_deletions.is_empty() {
+            let draft_mutations: Vec<FileMutation> = particle
+                .pending_draft
+                .iter()
+                .map(|(p, c)| FileMutation {
+                    path: p.clone(),
+                    content: c.clone(),
+                })
+                .collect();
+            let _ = self
+                .sandbox
+                .apply_owned_mutations(
+                    &overlay_dir,
+                    &particle.owned_paths,
+                    &draft_mutations,
+                    &particle.pending_deletions,
+                )
+                .await;
+        }
+
+        if let Err(e) = self
+            .sandbox
+            .apply_owned_mutations(
+                &overlay_dir,
+                &particle.owned_paths,
+                &rf.files,
+                &rf.delete_files,
+            )
+            .await
+        {
+            let _ = std::fs::remove_dir_all(&overlay_dir);
+            if is_recoverable_rf_error(&e) {
+                return Ok(PsOrbitOutcome::RecoverableRfError {
+                    diagnostic: rf_envelope_diagnostic(&e),
+                });
+            }
+            return Err(e);
+        }
+
+        // 4. Octant::Collimator inside isolated LKG overlay
+        self.emit(HadronEvent::OctantEntered {
+            run_id: particle.run_id,
+            particle_id: particle.id,
+            module_name: particle.module_name.clone(),
+            polarity: particle.polarity,
+            ring: RingKind::Ps,
+            octant: Octant::Collimator,
+            orbit: particle.orbit_count,
+            detail: "LKG overlay cargo check + clippy + S3* AST audit".to_string(),
+        });
+        let col_res = self
+            .sandbox
+            .run_collimator(
+                &overlay_dir,
+                &worktrees.shared_target_dir,
+                &particle.owned_paths,
+                particle.polarity,
+                particle.baseline_assertions,
+            )
+            .await;
+        let candidate_owned_files = read_existing_files(&overlay_dir, &particle.owned_paths);
+        let _ = std::fs::remove_dir_all(&overlay_dir);
+
+        let col = col_res?;
+        self.emit_collimator_event(
+            particle.run_id,
+            particle.id,
+            &particle.module_name,
+            particle.polarity,
+            RingKind::Ps,
+            &col,
+        );
+
+        Ok(PsOrbitOutcome::Completed(Box::new(PsOrbitCompleted {
+            energy_before: inp.energy_before,
+            is_quarantined: inp.is_quarantined,
+            rf,
+            col,
+            candidate_owned_files,
+        })))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_ps_orbit_outcome(
+        &self,
+        worktrees: &BunchWorktrees,
+        frozen_contract_mem_id: &str,
+        particle: &mut Particle,
+        lkg_map: &mut BTreeMap<PathBuf, Vec<u8>>,
+        outcome: PsOrbitOutcome,
+        pid: &mut System3PidController,
+        bunch_active_count: usize,
+        downshift_requested: &mut bool,
+        total_tokens: &mut u64,
+        algedonic_alerts: &mut Vec<String>,
+    ) -> (OrbitMorphogenImpulse, bool) {
+        let (energy_before, is_quarantined, rf, col, candidate_owned_files) = match outcome {
+            PsOrbitOutcome::RecoverableRfError { diagnostic } => {
                 particle.energy.kinetic = 0.0;
-                particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
+                particle.active_diagnostics = vec![diagnostic];
                 let dir = pid.observe_orbit_wave(
                     particle.orbit_count,
                     true,
@@ -1546,48 +1805,24 @@ impl OrganismCoordinator {
                     composite: 0.0,
                     morphogens: particle.morphogens,
                 });
-                return Ok(OrbitMorphogenImpulse {
-                    had_trauma: true,
-                    ..Default::default()
-                });
+                return (
+                    OrbitMorphogenImpulse {
+                        had_trauma: true,
+                        ..Default::default()
+                    },
+                    false,
+                );
             }
-            Err(e) => return Err(e),
+            PsOrbitOutcome::Completed(done) => (
+                done.energy_before,
+                done.is_quarantined,
+                done.rf,
+                done.col,
+                done.candidate_owned_files,
+            ),
         };
+
         *total_tokens += u64::from(rf.tokens_used);
-
-        self.sandbox
-            .apply_owned_mutations(wt_dir, &particle.owned_paths, &rf.files, &rf.delete_files)
-            .await?;
-
-        // 3. Octant::Collimator (Zero-Token Rust Gate + S3* AST Audit)
-        self.emit(HadronEvent::OctantEntered {
-            run_id: particle.run_id,
-            particle_id: particle.id,
-            module_name: particle.module_name.clone(),
-            polarity: particle.polarity,
-            ring: RingKind::Ps,
-            octant: Octant::Collimator,
-            orbit: particle.orbit_count,
-            detail: "cargo check + clippy + S3* AST audit".to_string(),
-        });
-        let col = self
-            .sandbox
-            .run_collimator(
-                wt_dir,
-                &worktrees.shared_target_dir,
-                &particle.owned_paths,
-                particle.polarity,
-                particle.baseline_assertions,
-            )
-            .await?;
-        self.emit_collimator_event(
-            particle.run_id,
-            particle.id,
-            &particle.module_name,
-            particle.polarity,
-            RingKind::Ps,
-            &col,
-        );
 
         let has_betrayal = !col.ast_audit.betrayals.is_empty();
         if particle.polarity == Polarity::Antimatter && !has_betrayal {
@@ -1599,7 +1834,6 @@ impl OrganismCoordinator {
         let kinetic = if has_betrayal {
             0.0
         } else if particle.polarity == Polarity::Antimatter {
-            // Antimatter test suites do not carry production functions; clean `--tests` compile + >= 1 assertion -> 1.0.
             if col.compiled && col.ast_audit.assertion_count >= 1 {
                 1.0
             } else if col.compiled {
@@ -1609,6 +1843,58 @@ impl OrganismCoordinator {
             }
         } else {
             col.ast_audit.kinetic_score(col.compiled)
+        };
+
+        // Transactional Last-Known-Good (`LKG`) commit gate (`D14`):
+        // Promote into `lkg_map` + persistent beam worktree STRICTLY when `K == 1.00`; otherwise
+        // isolate candidate files inside `particle.pending_draft` so broken drafts never poison siblings!
+        let target_wt = if particle.polarity == Polarity::Antimatter {
+            &worktrees.antimatter_dir
+        } else {
+            &worktrees.matter_dir
+        };
+        let committed_lkg = if kinetic >= 1.0 && !has_betrayal {
+            let stale_keys: Vec<PathBuf> = lkg_map
+                .keys()
+                .filter(|k| {
+                    validate_particle_mutation_path(k, &particle.owned_paths).is_ok()
+                        && !candidate_owned_files.contains_key(*k)
+                })
+                .cloned()
+                .collect();
+            for old_rel in stale_keys {
+                lkg_map.remove(&old_rel);
+                let disk_old = target_wt.join(&old_rel);
+                if disk_old.is_file() {
+                    let _ = std::fs::remove_file(disk_old);
+                }
+            }
+            for (rel, content) in &candidate_owned_files {
+                if content.is_empty() && !target_wt.join(rel).exists() && rf.files.is_empty() {
+                    continue;
+                }
+                lkg_map.insert(rel.clone(), content.as_bytes().to_vec());
+                let dst = target_wt.join(rel);
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(dst, content);
+            }
+            particle.pending_draft.clear();
+            particle.pending_deletions.clear();
+            true
+        } else {
+            let deleted: Vec<PathBuf> = lkg_map
+                .keys()
+                .filter(|k| {
+                    validate_particle_mutation_path(k, &particle.owned_paths).is_ok()
+                        && !candidate_owned_files.contains_key(*k)
+                })
+                .cloned()
+                .collect();
+            particle.pending_draft = candidate_owned_files;
+            particle.pending_deletions = deleted;
+            false
         };
 
         let mut focus = if col.compiled {
@@ -1643,7 +1929,6 @@ impl OrganismCoordinator {
             && particle.last_pub_api_hash != col.ast_audit.pub_api_hash;
         particle.last_pub_api_hash = col.ast_audit.pub_api_hash;
 
-        // 4. Quadrupole & P6 Beam Dump Check (S2 Cycle Detection)
         let cycle = record_ast_hash_and_check_cycle(
             particle,
             col.ast_audit.canonical_ast_hash,
@@ -1668,7 +1953,10 @@ impl OrganismCoordinator {
             timestamp: Utc::now(),
         });
 
-        // Write beam-isolated Sensory/Episodic trace to Cerebro
+        let beam_scope = MemoryScope::BeamIsolated {
+            bunch_id: particle.bunch_id,
+            polarity: particle.polarity,
+        };
         let _ = self
             .memory
             .remember(RememberRequest {
@@ -1690,7 +1978,6 @@ impl OrganismCoordinator {
 
         let orbit_failed = !col.compiled || has_betrayal;
         let s2_oscillation = matches!(cycle, CycleCheckOutcome::OscillationDetected { .. });
-        // Do NOT classify Clippy-only polish passes (`kinetic == 1.0 && focus < min_focus`) as hard failures!
         let is_hard_failure = kinetic == 0.0 || has_betrayal || s2_oscillation;
         let dir = pid.observe_orbit_wave(
             particle.orbit_count,
@@ -1745,16 +2032,249 @@ impl OrganismCoordinator {
             morphogens: particle.morphogens,
         });
 
-        Ok(OrbitMorphogenImpulse {
-            pub_api_changed,
-            had_trauma: orbit_failed,
-            healed: is_quarantined && !orbit_failed && delta_e > 0.0,
-            loc: col.ast_audit.loc,
-            file_locs: col.ast_audit.file_locs,
-            branch_nodes: col.ast_audit.branch_nodes,
-            orbit_tokens: rf.tokens_used,
-            delta_energy: delta_e,
-        })
+        (
+            OrbitMorphogenImpulse {
+                pub_api_changed,
+                had_trauma: orbit_failed,
+                healed: is_quarantined && !orbit_failed && delta_e > 0.0,
+                loc: col.ast_audit.loc,
+                file_locs: col.ast_audit.file_locs,
+                branch_nodes: col.ast_audit.branch_nodes,
+                orbit_tokens: rf.tokens_used,
+                delta_energy: delta_e,
+            },
+            committed_lkg,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn try_execute_stage2_fissions(
+        &self,
+        run_id: Uuid,
+        bunch_id: Uuid,
+        worktrees: &BunchWorktrees,
+        bunch: &mut Bunch,
+        beam_particles: &mut Vec<Particle>,
+        mitosis_flags: &mut HashMap<Uuid, bool>,
+        impulses: &HashMap<Uuid, OrbitMorphogenImpulse>,
+    ) -> Result<()> {
+        let min_focus = self.config.rings.ps.min_focus;
+        let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
+        let ceiling_loc = self.config.morphogens.mass_ceiling_loc;
+
+        let candidate_ids: Vec<Uuid> = beam_particles
+            .iter()
+            .filter(|p| {
+                p.polarity == Polarity::Matter
+                    && !p.is_fissioned()
+                    && p.parent_id.is_none()
+                    && p.cytokinesis_unlocked
+                    && p.energy.kinetic >= 1.0
+                    && p.energy.focus >= min_focus
+            })
+            .map(|p| p.id)
+            .collect();
+
+        for parent_id in candidate_ids {
+            let Some(p_idx) = beam_particles.iter().position(|p| p.id == parent_id) else {
+                continue;
+            };
+            let Some(stem) = beam_particles[p_idx].primary_cytokinesis_stem() else {
+                continue;
+            };
+
+            let subtree_dir = PathBuf::from("src").join(&stem);
+            let child_scope = vec![subtree_dir];
+            let mut child_sources: BTreeMap<PathBuf, String> = BTreeMap::new();
+            for (k, bytes) in &bunch.last_green_snapshot {
+                if validate_particle_mutation_path(k, &child_scope).is_ok() {
+                    child_sources.insert(k.clone(), String::from_utf8_lossy(bytes).into_owned());
+                }
+            }
+
+            // Entry gate 1: `owned_child_files.len() >= 3`
+            if child_sources.len() < 3 {
+                continue;
+            }
+
+            // Entry gate 2: `aggregate_subtree_loc >= 2 * mass_ceiling_loc` OR re-crossed `mass >= 0.85`
+            let aggregate_loc = if let Some(imp) = impulses.get(&parent_id)
+                && imp.loc > 0
+            {
+                imp.loc
+            } else {
+                self.sandbox
+                    .audit_paths(
+                        &worktrees.matter_dir,
+                        &beam_particles[p_idx].owned_paths,
+                        Polarity::Matter,
+                        0,
+                    )
+                    .map(|a| a.loc)
+                    .unwrap_or(0)
+            };
+            let parent_mass = beam_particles[p_idx].morphogens.mass;
+            if aggregate_loc < ceiling_loc.saturating_mul(2) && parent_mass < mitosis_threshold {
+                continue;
+            }
+
+            let anchor_path = PathBuf::from(format!("src/{stem}.rs"));
+            let anchor_source = bunch
+                .last_green_snapshot
+                .get(&anchor_path)
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .or_else(|| std::fs::read_to_string(worktrees.matter_dir.join(&anchor_path)).ok())
+                .unwrap_or_default();
+            let child_signatures = self
+                .sandbox
+                .extract_subcontract_signatures(&child_sources)?;
+
+            let sub_contract = SubContract {
+                parent_particle_id: parent_id,
+                stem: stem.clone(),
+                anchor_path: anchor_path.clone(),
+                anchor_source: anchor_source.clone(),
+                child_signatures: child_signatures.clone(),
+            };
+            bunch.sub_contracts.push(sub_contract);
+
+            let _ = self
+                .memory
+                .remember(RememberRequest {
+                    content: format!(
+                        "Frozen Stage-2 SubContract for `src/{stem}.rs` across {} child particles",
+                        child_sources.len()
+                    ),
+                    memory_type: CerebroMemoryType::Semantic,
+                    salience: Some(0.85),
+                    tags: vec![
+                        "hadron:subcontract".to_string(),
+                        format!("bunch:{bunch_id}"),
+                    ],
+                    scope: MemoryScope::BeamIsolated {
+                        bunch_id,
+                        polarity: Polarity::Matter,
+                    },
+                    link_to_ids: Vec::new(),
+                })
+                .await;
+            self.emit(HadronEvent::CerebroActivity {
+                run_id,
+                op: "freeze_subcontract".to_string(),
+                scope_label: format!("matter:{stem}"),
+                count: child_sources.len(),
+                has_champion: false,
+                detail: format!(
+                    "Froze `src/{stem}.rs` + {} child SubContract signature stubs",
+                    child_sources.len()
+                ),
+            });
+
+            let parent_energy = beam_particles[p_idx].energy;
+            let parent_morphogens = beam_particles[p_idx].morphogens;
+            let parent_max_loc = beam_particles[p_idx].max_single_file_loc;
+
+            let mut child_ids = Vec::with_capacity(child_sources.len());
+            let mut spawned_children = Vec::with_capacity(child_sources.len());
+
+            for child_path in child_sources.keys() {
+                let child_stem = child_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("child");
+                let mut child = Particle::new(
+                    bunch_id,
+                    run_id,
+                    Polarity::Matter,
+                    format!("{stem}::{child_stem}"),
+                    vec![child_path.clone()],
+                    RingKind::Ps,
+                );
+                child.parent_id = Some(parent_id);
+
+                let child_audit = self
+                    .sandbox
+                    .audit_paths(
+                        &worktrees.matter_dir,
+                        std::slice::from_ref(child_path),
+                        Polarity::Matter,
+                        0,
+                    )
+                    .unwrap_or_default();
+                let child_loc = child_audit.loc;
+                let child_mass = compute_mass(&[child_loc], ceiling_loc);
+                child.max_single_file_loc = child_loc;
+                child.morphogens = MorphogenState {
+                    churn: parent_morphogens.churn,
+                    inflammation: 0.0,
+                    mass: child_mass,
+                    atp_pressure: parent_morphogens.atp_pressure,
+                };
+                child.energy = parent_energy;
+                child.last_pub_api_hash = child_audit.pub_api_hash;
+                if child_audit.canonical_ast_hash != 0 {
+                    child
+                        .recent_ast_hashes
+                        .push_back(child_audit.canonical_ast_hash);
+                }
+                if child_mass >= mitosis_threshold {
+                    mitosis_flags.insert(child.id, true);
+                }
+
+                self.emit(HadronEvent::ParticleSpawned {
+                    run_id,
+                    bunch_id,
+                    particle_id: child.id,
+                    module_name: child.module_name.clone(),
+                    polarity: Polarity::Matter,
+                    ring: RingKind::Ps,
+                    owned_paths: child.owned_paths.clone(),
+                });
+                child_ids.push(child.id);
+                spawned_children.push(child);
+            }
+
+            beam_particles[p_idx].status = ParticleStatus::Fissioned {
+                children: child_ids.clone(),
+            };
+            mitosis_flags.remove(&parent_id);
+
+            bunch.matter_particles.retain(|&id| id != parent_id);
+            bunch.matter_particles.extend(child_ids.iter().copied());
+
+            let mut updated_edges = Vec::new();
+            for &(u, v) in &bunch.dependency_edges {
+                if u == parent_id && v == parent_id {
+                    continue;
+                } else if u == parent_id {
+                    for &cid in &child_ids {
+                        updated_edges.push((cid, v));
+                    }
+                } else if v == parent_id {
+                    for &cid in &child_ids {
+                        updated_edges.push((u, cid));
+                    }
+                } else {
+                    updated_edges.push((u, v));
+                }
+            }
+            bunch.dependency_edges = updated_edges;
+            beam_particles.extend(spawned_children);
+
+            self.emit(HadronEvent::ParticleFission {
+                run_id,
+                parent_id,
+                children: child_ids.clone(),
+                mass: parent_mass,
+                unlocked_subtree: Some(format!(
+                    "Stage-2 SubContract src/{stem}.rs ({} children)",
+                    child_ids.len()
+                )),
+                max_file_loc: parent_max_loc,
+            });
+        }
+
+        Ok(())
     }
 
     async fn record_apoptosis_memory(&self, particle: &Particle, note: &str) {
@@ -1868,7 +2388,12 @@ impl OrganismCoordinator {
         let branch_label = extracted.then(|| format!("hadron/{run_id}"));
         let (pid_output, active_permits, current_diff_cap) = pid.current_state();
         let final_ring = bunch.current_ring;
-        let final_energy = particles.last().map(|p| p.energy).unwrap_or_default();
+        let final_energy = particles
+            .iter()
+            .rev()
+            .find(|p| !p.is_fissioned())
+            .map(|p| p.energy)
+            .unwrap_or_default();
         let final_composite = final_energy.composite(final_ring);
 
         let snapshot = RunStateSnapshot {
@@ -1987,11 +2512,44 @@ impl OrganismCoordinator {
     }
 }
 
+struct PsOrbitInput {
+    particle: Particle,
+    energy_before: EnergyVector,
+    is_quarantined: bool,
+    effective_diff_cap: usize,
+    effective_mitosis: bool,
+    cytokinesis_stem: Option<String>,
+    prompt_owned_files: BTreeMap<PathBuf, String>,
+    effective_contracts: BTreeMap<PathBuf, String>,
+    downshift_requested: bool,
+}
+
+struct PsOrbitCompleted {
+    energy_before: EnergyVector,
+    is_quarantined: bool,
+    rf: RfImpulseResponse,
+    col: CollimatorReport,
+    candidate_owned_files: BTreeMap<PathBuf, String>,
+}
+
+enum PsOrbitOutcome {
+    RecoverableRfError { diagnostic: StructuredDiagnostic },
+    Completed(Box<PsOrbitCompleted>),
+}
+
 fn is_particle_ps_ready(p: &Particle, min_focus: f32, mitosis_threshold: f32) -> bool {
+    if p.is_fissioned() {
+        return true;
+    }
     let awaiting_cytokinesis = p.cytokinesis_unlocked
         && p.morphogens.mass >= mitosis_threshold
         && p.cytokinesis_orbits_used < 1;
-    p.energy.kinetic >= 1.0 && p.energy.focus >= min_focus && !awaiting_cytokinesis
+    let awaiting_stage2_compaction =
+        p.parent_id.is_some() && p.morphogens.mass >= mitosis_threshold && p.orbit_count < 1;
+    p.energy.kinetic >= 1.0
+        && p.energy.focus >= min_focus
+        && !awaiting_cytokinesis
+        && !awaiting_stage2_compaction
 }
 
 fn is_recoverable_rf_error(err: &HadronError) -> bool {
@@ -2017,11 +2575,147 @@ fn rf_envelope_diagnostic(err: &HadronError) -> crate::model::StructuredDiagnost
 
 fn collect_polarity_paths(particles: &[Particle], polarity: Polarity) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for p in particles.iter().filter(|p| p.polarity == polarity) {
+    for p in particles
+        .iter()
+        .filter(|p| p.polarity == polarity && !p.is_fissioned())
+    {
         for path in &p.owned_paths {
             if !out.contains(path) {
                 out.push(path.clone());
             }
+        }
+    }
+    out
+}
+
+fn collect_matter_collider_paths(
+    particles: &[Particle],
+    sub_contracts: &[SubContract],
+) -> Vec<PathBuf> {
+    let mut out = collect_polarity_paths(particles, Polarity::Matter);
+    for sc in sub_contracts {
+        if !out.contains(&sc.anchor_path) {
+            out.push(sc.anchor_path.clone());
+        }
+    }
+    out
+}
+
+fn snapshot_managed_tree_bytes(
+    worktree_dir: &Path,
+    managed_roots: &[&str],
+) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(base: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = std::fs::read_dir(cur) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "target" || name == ".git" || name == ".hadron" {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(ty) = entry.file_type() else {
+                continue;
+            };
+            if ty.is_dir() {
+                walk(base, &path, out);
+            } else if ty.is_file()
+                && let Ok(rel) = path.strip_prefix(base)
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                out.insert(rel.to_path_buf(), bytes);
+            }
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for root in managed_roots {
+        let dir = worktree_dir.join(root);
+        if dir.is_dir() {
+            walk(worktree_dir, &dir, &mut out);
+        }
+    }
+    out
+}
+
+fn sync_particle_files_into_lkg(
+    worktree_dir: &Path,
+    owned_paths: &[PathBuf],
+    lkg: &mut BTreeMap<PathBuf, Vec<u8>>,
+) {
+    let fresh = read_existing_files(worktree_dir, owned_paths);
+    let stale: Vec<PathBuf> = lkg
+        .keys()
+        .filter(|k| {
+            validate_particle_mutation_path(k, owned_paths).is_ok() && !fresh.contains_key(*k)
+        })
+        .cloned()
+        .collect();
+    for s in stale {
+        lkg.remove(&s);
+    }
+    for (rel, content) in fresh {
+        lkg.insert(rel, content.into_bytes());
+    }
+}
+
+fn hydrate_owned_files_for_prompt(
+    lkg: &BTreeMap<PathBuf, Vec<u8>>,
+    fallback_wt: &Path,
+    particle: &Particle,
+) -> BTreeMap<PathBuf, String> {
+    let mut out = BTreeMap::new();
+    for (path, bytes) in lkg {
+        if validate_particle_mutation_path(path, &particle.owned_paths).is_ok() {
+            out.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
+        }
+    }
+    for rel in &particle.owned_paths {
+        if rel.extension().is_some() && !out.contains_key(rel) {
+            let disk = std::fs::read_to_string(fallback_wt.join(rel)).unwrap_or_default();
+            out.insert(rel.clone(), disk);
+        }
+    }
+    for del in &particle.pending_deletions {
+        out.remove(del);
+    }
+    for (p, draft) in &particle.pending_draft {
+        out.insert(p.clone(), draft.clone());
+    }
+    out
+}
+
+/// Injects Stage-2 `SubContract` frozen facade + sibling signature stubs STRICTLY into `Matter`
+/// child particles (`D3` blindness invariant: never exposed to `Polarity::Antimatter`).
+fn build_effective_contract_files(
+    particle: &Particle,
+    base_contracts: &BTreeMap<PathBuf, String>,
+    sub_contracts: &[SubContract],
+) -> BTreeMap<PathBuf, String> {
+    let mut out = base_contracts.clone();
+    if particle.polarity != Polarity::Matter {
+        return out;
+    }
+    if let Some(parent_id) = particle.parent_id
+        && let Some(sc) = sub_contracts
+            .iter()
+            .find(|s| s.parent_particle_id == parent_id)
+    {
+        out.insert(sc.anchor_path.clone(), sc.anchor_source.clone());
+        for (child_path, sig_stub) in &sc.child_signatures {
+            let label = if particle.owned_paths.contains(child_path) {
+                format!(
+                    "{} [FROZEN SUBCONTRACT SIGNATURES — PRESERVE PUBLIC/SUPER API]",
+                    child_path.display()
+                )
+            } else {
+                format!(
+                    "{} [SIBLING SUBCONTRACT SIGNATURES — READ ONLY]",
+                    child_path.display()
+                )
+            };
+            out.insert(PathBuf::from(label), sig_stub.clone());
         }
     }
     out
