@@ -199,6 +199,8 @@ edition = "2024"
             workspace_path: repo_dir.clone(),
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
+            target_package: None,
+            focus_paths: Vec::new(),
         })
         .await
         .unwrap();
@@ -398,6 +400,8 @@ edition = "2024"
             workspace_path: repo_dir.clone(),
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
+            target_package: None,
+            focus_paths: Vec::new(),
         })
         .await
         .unwrap();
@@ -769,6 +773,8 @@ edition = "2024"
             workspace_path: repo_dir.clone(),
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
+            target_package: None,
+            focus_paths: Vec::new(),
         })
         .await
         .unwrap();
@@ -850,4 +856,324 @@ edition = "2024"
     );
     let rendered = hadron_tui::render_hud_snapshot_string(&hud, &view, 140, 38).unwrap();
     assert!(rendered.contains("FISS") && rendered.contains("engine::clamp"));
+}
+
+#[tokio::test]
+async fn real_rustc_rfq_brownfield_multi_crate_workspace_guards_ambient_symbols_and_extracts_delta_slice()
+ {
+    use hadron_core::Polarity;
+    use std::path::{Path, PathBuf};
+    use std::process::Command as StdCommand;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir = tmp.path().join("brownfield_ws");
+    std::fs::create_dir_all(ws_dir.join("crates/core-math/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("crates/dashboard-ui/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("crates/dashboard-ui/tests")).unwrap();
+
+    std::fs::write(
+        ws_dir.join("Cargo.toml"),
+        r#"[workspace]
+resolver = "2"
+members = ["crates/core-math", "crates/dashboard-ui"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/core-math/Cargo.toml"),
+        r#"[package]
+name = "core-math"
+version = "0.1.0"
+edition = "2024"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/core-math/src/lib.rs"),
+        "pub fn clamp_u64(v: u64, hi: u64) -> u64 {\n    v.min(hi)\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/dashboard-ui/Cargo.toml"),
+        r#"[package]
+name = "dashboard-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+core-math = { path = "../core-math" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/dashboard-ui/src/lib.rs"),
+        "pub mod gauge;\n\npub fn render_title() -> &'static str {\n    \"HADRON-HUD\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/dashboard-ui/src/gauge.rs"),
+        "use core_math::clamp_u64;\n\npub struct BarGauge {\n    pub cap: u64,\n}\n\nimpl BarGauge {\n    pub fn level(&self, raw: u64) -> u64 {\n        clamp_u64(raw, self.cap)\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/dashboard-ui/tests/existing_regression.rs"),
+        "use dashboard_ui::gauge::BarGauge;\nuse dashboard_ui::render_title;\n\n#[test]\nfn head_baseline_title_and_gauge_stay_green() {\n    assert_eq!(render_title(), \"HADRON-HUD\");\n    let g = BarGauge { cap: 10 };\n    assert_eq!(g.level(25), 10);\n}\n",
+    )
+    .unwrap();
+
+    // Commit `HEAD` so `git worktree` + delta-only `apply_git_delta_only` run for real!
+    assert!(
+        StdCommand::new("git")
+            .arg("init")
+            .current_dir(&ws_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        StdCommand::new("git")
+            .args(["add", "-A"])
+            .current_dir(&ws_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        StdCommand::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@localhost",
+                "commit",
+                "-m",
+                "init brownfield workspace",
+            ])
+            .current_dir(&ws_dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let core_math_mtime_before = std::fs::metadata(ws_dir.join("crates/core-math/src/lib.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    struct BrownfieldLlm {
+        linac_calls: AtomicU32,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for BrownfieldLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<hadron_core::ModelDescriptor>> {
+            ScriptedMockLlmClient::new(vec![], 0.98).list_models().await
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &hadron_core::RfPromptContext,
+        ) -> hadron_core::Result<hadron_core::RfImpulseResponse> {
+            use hadron_core::{
+                BunchPlan, FileMutation, ModelRole, PlannedModule, RfImpulseResponse,
+            };
+
+            if ctx.polarity == Polarity::Antimatter {
+                assert!(
+                    ctx.focus_files.is_empty(),
+                    "Brownfield focus_files must never leak into Antimatter prompt!"
+                );
+            }
+
+            match ctx.role {
+                ModelRole::SpecArchitect => {
+                    let call = self.linac_calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(ctx.target_package.as_deref(), Some("dashboard-ui"));
+                    assert!(
+                        ctx.repo_skeleton_summary
+                            .as_deref()
+                            .unwrap_or("")
+                            .contains("BarGauge"),
+                        "RFQ RepoSkeleton must include existing `BarGauge` signature!"
+                    );
+                    assert!(
+                        ctx.focus_files
+                            .contains_key(Path::new("crates/dashboard-ui/src/gauge.rs")),
+                        "RFQ BM25 ranking must hydrate `gauge.rs` as focus file"
+                    );
+
+                    if call == 0 {
+                        // Orbit 1: Intentionally delete pre-existing `pub fn render_title` from `lib.rs`!
+                        // `S3*` `AmbientSymbolDeletion` MUST block Linac extraction even though it compiles!
+                        Ok(RfImpulseResponse {
+                            summary: "Bad brownfield contract deleting render_title".into(),
+                            bunch_plan: Some(BunchPlan {
+                                goal_summary: "Sparkline slice".into(),
+                                contract_paths: vec![PathBuf::from(
+                                    "crates/dashboard-ui/src/lib.rs",
+                                )],
+                                modules: vec![PlannedModule {
+                                    module_name: "spark".into(),
+                                    matter_paths: vec![PathBuf::from(
+                                        "crates/dashboard-ui/src/spark.rs",
+                                    )],
+                                    antimatter_paths: vec![PathBuf::from(
+                                        "crates/dashboard-ui/tests/spark_adversarial.rs",
+                                    )],
+                                    depends_on: vec![],
+                                }],
+                            }),
+                            files: vec![
+                                FileMutation {
+                                    path: PathBuf::from("crates/dashboard-ui/src/lib.rs"),
+                                    content: "pub mod gauge;\npub mod spark;\n".into(),
+                                },
+                                FileMutation {
+                                    path: PathBuf::from("crates/dashboard-ui/src/spark.rs"),
+                                    content: "pub fn render_spark(_vals: &[u64], _cap: u64) -> Vec<u64> {\n    todo!()\n}\n".into(),
+                                },
+                            ],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 200,
+                        })
+                    } else {
+                        // Orbit 2: Verify `AmbientSymbolDeletion` betrayal diagnostic arrived!
+                        assert!(
+                            ctx.active_diagnostics.iter().any(|d| {
+                                d.code.as_deref() == Some("S3_STAR_BETRAYAL")
+                                    && d.message.contains("render_title")
+                            }),
+                            "Expected AmbientSymbolDeletion diagnostic on render_title, got: {:?}",
+                            ctx.active_diagnostics
+                        );
+                        Ok(RfImpulseResponse {
+                            summary: "Preserve all HEAD exports and add additive `spark` slice"
+                                .into(),
+                            bunch_plan: Some(BunchPlan {
+                                goal_summary: "Sparkline slice".into(),
+                                contract_paths: vec![PathBuf::from("src/lib.rs")],
+                                modules: vec![PlannedModule {
+                                    module_name: "spark".into(),
+                                    // Deliberately emit crate-relative `src/spark.rs` to test auto-normalization!
+                                    matter_paths: vec![PathBuf::from("src/spark.rs")],
+                                    antimatter_paths: vec![PathBuf::from(
+                                        "tests/spark_adversarial.rs",
+                                    )],
+                                    depends_on: vec![],
+                                }],
+                            }),
+                            files: vec![
+                                FileMutation {
+                                    path: PathBuf::from("src/lib.rs"),
+                                    content: "pub mod gauge;\npub mod spark;\n\npub fn render_title() -> &'static str {\n    \"HADRON-HUD\"\n}\n".into(),
+                                },
+                                FileMutation {
+                                    path: PathBuf::from("src/spark.rs"),
+                                    content: "pub fn render_spark(_vals: &[u64], _cap: u64) -> Vec<u64> {\n    todo!()\n}\n".into(),
+                                },
+                            ],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 240,
+                        })
+                    }
+                }
+                ModelRole::MatterCoder => Ok(RfImpulseResponse {
+                    summary: "Implement render_spark using sibling BarGauge".into(),
+                    bunch_plan: None,
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/dashboard-ui/src/spark.rs"),
+                        content: "use crate::gauge::BarGauge;\n\npub fn render_spark(vals: &[u64], cap: u64) -> Vec<u64> {\n    let g = BarGauge { cap };\n    vals.iter().map(|&v| g.level(v)).collect()\n}\n".into(),
+                    }],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 180,
+                }),
+                ModelRole::AntimatterFalsifier => Ok(RfImpulseResponse {
+                    summary: "Adversarial tests for render_spark clamping".into(),
+                    bunch_plan: None,
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/dashboard-ui/tests/spark_adversarial.rs"),
+                        content: "use dashboard_ui::spark::render_spark;\n\n#[test]\nfn clamps_series_against_cap_and_handles_empty() {\n    assert_eq!(render_spark(&[], 10), Vec::<u64>::new());\n    assert_eq!(render_spark(&[3, 10, 99], 10), vec![3, 10, 10]);\n}\n".into(),
+                    }],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 170,
+                }),
+                _ => unreachable!("Unexpected role {:?}", ctx.role),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &hadron_core::CoherenceRequest,
+        ) -> hadron_core::Result<hadron_core::CoherenceVerdict> {
+            Ok(hadron_core::CoherenceVerdict {
+                coherence_score: 0.99,
+                rationale: "Brownfield additive slice preserved all HEAD symbols & workspace tests"
+                    .into(),
+                tokens_used: 80,
+            })
+        }
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(BrownfieldLlm {
+        linac_calls: AtomicU32::new(0),
+    });
+    let bus = Arc::new(BroadcastEventBus::default());
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Add render_spark helper alongside BarGauge level clamping".into(),
+            workspace_path: ws_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: Some("dashboard-ui".into()),
+            focus_paths: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    assert!(report.extracted);
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(
+        llm.linac_calls.load(Ordering::SeqCst),
+        2,
+        "Linac Orbit 1 must be rejected by AmbientSymbolDeletion and heal on Orbit 2"
+    );
+
+    // Extracted delta files exist in `crates/dashboard-ui/` while sibling `crates/core-math/`
+    // stayed 100% untouched (mtime identical)!
+    assert!(ws_dir.join("crates/dashboard-ui/src/spark.rs").is_file());
+    assert!(
+        ws_dir
+            .join("crates/dashboard-ui/tests/spark_adversarial.rs")
+            .is_file()
+    );
+    let core_math_mtime_after = std::fs::metadata(ws_dir.join("crates/core-math/src/lib.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(
+        core_math_mtime_before, core_math_mtime_after,
+        "Delta-only git extraction must never overwrite or restamp untouched sibling workspace crates!"
+    );
 }

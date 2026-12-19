@@ -130,8 +130,18 @@ Here is the bounded RF mutation:
             "// ACCIDENTAL_MATTER_SECRET_LEAK".into(),
         );
         owned_files.insert(
+            PathBuf::from("crates/hadron-tui/src/ws_secret.rs"),
+            "// ACCIDENTAL_WORKSPACE_MATTER_SECRET_LEAK".into(),
+        );
+        owned_files.insert(
             PathBuf::from("tests/kv_props.rs"),
             "#[test] fn check() { assert!(true); }".into(),
+        );
+
+        let mut focus_files = BTreeMap::new();
+        focus_files.insert(
+            PathBuf::from("crates/hadron-tui/src/ui.rs"),
+            "// FOCUS_MATTER_BODY_SECRET".into(),
         );
 
         let ctx = RfPromptContext {
@@ -155,12 +165,20 @@ Here is the bounded RF mutation:
             cytokinesis_stem: None,
             allowed_owned_paths: vec![],
             mass_ceiling_loc: 600,
+            target_package: Some("hadron-tui".into()),
+            crate_rel_dir: PathBuf::from("crates/hadron-tui"),
+            repo_skeleton_summary: None,
+            focus_files,
         };
 
         let built = build_rf_cavity_prompt(&ctx);
         assert!(
-            !built.user.contains("ACCIDENTAL_MATTER_SECRET_LEAK"),
-            "Antimatter prompt builder must strip src/ implementation files!"
+            !built.user.contains("ACCIDENTAL_MATTER_SECRET_LEAK")
+                && !built
+                    .user
+                    .contains("ACCIDENTAL_WORKSPACE_MATTER_SECRET_LEAK")
+                && !built.user.contains("FOCUS_MATTER_BODY_SECRET"),
+            "Antimatter prompt builder must strip all src/ & focus_files implementation bodies!"
         );
         assert!(built.user.contains("tests/kv_props.rs"));
         assert!(built.user.contains("UPSTREAM API UNSTABLE"));

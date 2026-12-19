@@ -2,7 +2,7 @@ use crate::config::{ModelRole, ProviderKind};
 use crate::error::Result;
 use crate::model::{
     AstAuditReport, BunchPlan, CollimatorReport, DetectorReport, FileMutation, HadronEvent,
-    MorphogenState, Polarity, RingKind, StructuredDiagnostic,
+    HeadFileBaseline, MorphogenState, Polarity, RepoSkeleton, RingKind, StructuredDiagnostic,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,28 @@ pub struct BunchWorktrees {
     pub shared_target_dir: PathBuf,
 }
 
+/// Package & brownfield baseline scope passed into `SandboxPort` verification calls (`D16`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SandboxPackageScope {
+    pub target_package: Option<String>,
+    pub crate_rel_dir: PathBuf,
+    pub is_brownfield: bool,
+    pub is_multi_crate_workspace: bool,
+    pub head_files: BTreeMap<PathBuf, HeadFileBaseline>,
+}
+
+impl SandboxPackageScope {
+    pub fn from_skeleton(skel: &RepoSkeleton) -> Self {
+        Self {
+            target_package: (!skel.target_package.is_empty()).then(|| skel.target_package.clone()),
+            crate_rel_dir: skel.crate_rel_dir.clone(),
+            is_brownfield: skel.is_brownfield,
+            is_multi_crate_workspace: skel.is_multi_crate_workspace,
+            head_files: skel.head_files.clone(),
+        }
+    }
+}
+
 #[async_trait]
 pub trait SandboxPort: Send + Sync {
     fn landlock_status(&self) -> LandlockStatus;
@@ -225,6 +247,87 @@ pub trait SandboxPort: Send + Sync {
         lkg_files: &BTreeMap<PathBuf, Vec<u8>>,
     ) -> Result<()> {
         materialize_lkg_overlay_default(base_worktree, overlay_dir, managed_roots, lkg_files)
+    }
+
+    /// Deterministic zero-token `RFQ` workspace & brownfield indexer (`< 100 ms`, `D16`).
+    async fn index_workspace(
+        &self,
+        workspace_path: &Path,
+        _task: &str,
+        target_package: Option<&str>,
+        focus_paths: &[PathBuf],
+    ) -> Result<RepoSkeleton> {
+        Ok(RepoSkeleton {
+            workspace_root: workspace_path.to_path_buf(),
+            target_package: target_package.unwrap_or_default().to_string(),
+            crate_rel_dir: PathBuf::new(),
+            is_brownfield: false,
+            is_multi_crate_workspace: false,
+            entry_rel_path: PathBuf::from("src/lib.rs"),
+            manifest_rel_path: PathBuf::from("Cargo.toml"),
+            head_files: BTreeMap::new(),
+            focus_files: focus_paths.to_vec(),
+            rendered_summary: String::new(),
+        })
+    }
+
+    /// Pre-Linac brownfield baseline sanity check (`cargo check -p <target_package> --tests`, `D16`).
+    async fn verify_baseline_package(
+        &self,
+        _worktree_dir: &Path,
+        _shared_target_dir: &Path,
+        _scope: &SandboxPackageScope,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    async fn run_collimator_scoped(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        audited_paths: &[PathBuf],
+        polarity: Polarity,
+        baseline_assertions: usize,
+        _scope: &SandboxPackageScope,
+    ) -> Result<CollimatorReport> {
+        self.run_collimator(
+            worktree_dir,
+            shared_target_dir,
+            audited_paths,
+            polarity,
+            baseline_assertions,
+        )
+        .await
+    }
+
+    async fn run_detector_scoped(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        ring: RingKind,
+        _scope: &SandboxPackageScope,
+    ) -> Result<DetectorReport> {
+        self.run_detector(worktree_dir, shared_target_dir, ring)
+            .await
+    }
+
+    /// Final `LHC` workspace-wide compilation gate (`cargo check --workspace --tests`) ensuring
+    /// brownfield mutations inside `target_package` do not break sibling workspace crates (`D16`).
+    async fn verify_workspace_gate(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        scope: &SandboxPackageScope,
+    ) -> Result<CollimatorReport> {
+        self.run_collimator_scoped(
+            worktree_dir,
+            shared_target_dir,
+            &[],
+            Polarity::Matter,
+            0,
+            scope,
+        )
+        .await
     }
 
     async fn extract_verified_diff(
@@ -330,6 +433,14 @@ pub struct RfPromptContext {
     pub allowed_owned_paths: Vec<PathBuf>,
     #[serde(default)]
     pub mass_ceiling_loc: usize,
+    #[serde(default)]
+    pub target_package: Option<String>,
+    #[serde(default)]
+    pub crate_rel_dir: PathBuf,
+    #[serde(default)]
+    pub repo_skeleton_summary: Option<String>,
+    #[serde(default)]
+    pub focus_files: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

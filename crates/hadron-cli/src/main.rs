@@ -95,6 +95,12 @@ enum Commands {
         task: String,
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+        /// Optional target Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ mode)
+        #[arg(short = 'p', long = "package")]
+        package: Option<String>,
+        /// Optional existing focus file(s) (`--focus src/foo.rs`) to hydrate for `Linac` `SpecArchitect` (`D16`)
+        #[arg(long = "focus")]
+        focus: Vec<PathBuf>,
         #[arg(long, value_enum, default_value = "lhc")]
         target_ring: CliRing,
         #[arg(long)]
@@ -191,6 +197,8 @@ async fn main() -> Result<()> {
         Commands::Run {
             task,
             repo,
+            package,
+            focus,
             target_ring,
             apply,
             max_budget_usd,
@@ -208,6 +216,8 @@ async fn main() -> Result<()> {
                 cfg,
                 task,
                 repo,
+                package,
+                focus,
                 target_ring.into(),
                 apply,
                 tui,
@@ -235,6 +245,8 @@ async fn main() -> Result<()> {
                 cfg,
                 snap.task,
                 snap.workspace_path,
+                None,
+                Vec::new(),
                 snap.target_ring,
                 false,
                 false,
@@ -476,10 +488,13 @@ async fn cmd_models(cfg: &HadronConfig) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_run(
     cfg: HadronConfig,
     task: String,
     repo: PathBuf,
+    target_package: Option<String>,
+    focus_paths: Vec<PathBuf>,
     target_ring: RingKind,
     apply: bool,
     use_tui: bool,
@@ -507,6 +522,8 @@ async fn cmd_run(
                 workspace_path,
                 target_ring,
                 apply_on_extract: apply,
+                target_package,
+                focus_paths,
             },
             auto_exit_tui,
         )
@@ -671,6 +688,8 @@ async fn cmd_run(
             workspace_path,
             target_ring,
             apply_on_extract: apply,
+            target_package,
+            focus_paths,
         })
         .await?;
 

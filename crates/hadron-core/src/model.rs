@@ -309,16 +309,18 @@ impl Particle {
         matches!(self.status, ParticleStatus::Fissioned { .. })
     }
 
-    /// Returns `<stem>` if this `Matter` particle owns an anchor `src/<stem>.rs` eligible for
-    /// Stage-1 Subtree Cytokinesis (`<stem>` not in `["lib", "main", "mod"]`).
-    pub fn primary_cytokinesis_stem(&self) -> Option<String> {
+    /// Returns `(anchor_path, subtree_dir, stem)` if this `Matter` particle owns an anchor
+    /// `[<crate_rel_dir>/]src/<stem>.rs` eligible for Stage-1 Subtree Cytokinesis
+    /// (`<stem>` not in `["lib", "main", "mod"]`).
+    pub fn primary_cytokinesis_target(&self) -> Option<(PathBuf, PathBuf, String)> {
         if self.polarity != Polarity::Matter {
             return None;
         }
         for p in &self.owned_paths {
             let comps: Vec<_> = p.components().collect();
-            if comps.len() == 2
-                && let (Component::Normal(dir), Component::Normal(file)) = (comps[0], comps[1])
+            if comps.len() >= 2
+                && let (Component::Normal(dir), Component::Normal(file)) =
+                    (comps[comps.len() - 2], comps[comps.len() - 1])
                 && dir == "src"
             {
                 let file_path = Path::new(file);
@@ -327,15 +329,23 @@ impl Particle {
                     && !matches!(stem, "lib" | "main" | "mod")
                     && is_valid_rust_ident(stem)
                 {
-                    return Some(stem.to_string());
+                    let parent_src = p.parent().unwrap_or_else(|| Path::new("src"));
+                    let subtree_dir = parent_src.join(stem);
+                    return Some((p.clone(), subtree_dir, stem.to_string()));
                 }
             }
         }
         None
     }
 
-    /// Dynamically unlocks single-depth child directory ownership `src/<stem>` (`src/<stem>/<child>.rs`)
-    /// when a compiling `Matter` particle reaches `mass >= mitosis_threshold`.
+    /// Returns `<stem>` if this `Matter` particle owns an anchor `[<crate_rel_dir>/]src/<stem>.rs`
+    /// eligible for Stage-1 Subtree Cytokinesis (`<stem>` not in `["lib", "main", "mod"]`).
+    pub fn primary_cytokinesis_stem(&self) -> Option<String> {
+        self.primary_cytokinesis_target().map(|(_, _, stem)| stem)
+    }
+
+    /// Dynamically unlocks single-depth child directory ownership `[<crate_rel_dir>/]src/<stem>`
+    /// (`.../<stem>/<child>.rs`) when a compiling `Matter` particle reaches `mass >= mitosis_threshold`.
     pub fn try_unlock_cytokinesis(&mut self, mitosis_threshold: f32) -> Option<String> {
         if self.polarity != Polarity::Matter
             || self.energy.kinetic < 1.0
@@ -343,8 +353,7 @@ impl Particle {
         {
             return None;
         }
-        let stem = self.primary_cytokinesis_stem()?;
-        let subtree_dir = PathBuf::from("src").join(&stem);
+        let (_, subtree_dir, stem) = self.primary_cytokinesis_target()?;
         if !self.owned_paths.contains(&subtree_dir) {
             self.owned_paths.push(subtree_dir);
         }
@@ -544,6 +553,74 @@ pub enum BetrayalKind {
     LinterGagging,
     ForbiddenUnsafe,
     ContractTampering,
+    /// Brownfield `D16` guard: deleted or hid a pre-existing `HEAD` public symbol, `mod`
+    /// declaration, file, or baseline assertion in an existing workspace crate.
+    AmbientSymbolDeletion,
+}
+
+/// Per-file `HEAD` baseline captured by `RfqIndexer` before `Linac` Orbit 1 (`D16`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadFileBaseline {
+    pub rel_path: PathBuf,
+    pub loc: usize,
+    pub total_fn_count: usize,
+    pub stub_fn_count: usize,
+    pub assertion_count: usize,
+    pub ignore_count: usize,
+    /// Deterministic `pub` item markers (`fn foo`, `struct Bar`, `trait Baz`, `enum Qux`, etc.) at `HEAD`.
+    pub pub_symbols: Vec<String>,
+    /// Deterministic `mod <ident>` declarations (both `pub mod` and private `mod`) at `HEAD`.
+    pub mod_declarations: Vec<String>,
+    /// Body-stripped `pub` / `pub(crate)` signature stub rendered into `RepoSkeleton`.
+    pub signature_stub: String,
+}
+
+/// Deterministic zero-token brownfield workspace index produced by `RfqIndexer` (`< 100 ms`, `D16`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSkeleton {
+    pub workspace_root: PathBuf,
+    pub target_package: String,
+    pub crate_rel_dir: PathBuf,
+    pub is_brownfield: bool,
+    pub is_multi_crate_workspace: bool,
+    pub entry_rel_path: PathBuf,
+    pub manifest_rel_path: PathBuf,
+    pub head_files: BTreeMap<PathBuf, HeadFileBaseline>,
+    pub focus_files: Vec<PathBuf>,
+    pub rendered_summary: String,
+}
+
+impl RepoSkeleton {
+    pub fn src_root(&self) -> PathBuf {
+        if self.crate_rel_dir.as_os_str().is_empty() {
+            PathBuf::from("src")
+        } else {
+            self.crate_rel_dir.join("src")
+        }
+    }
+
+    pub fn tests_root(&self) -> PathBuf {
+        if self.crate_rel_dir.as_os_str().is_empty() {
+            PathBuf::from("tests")
+        } else {
+            self.crate_rel_dir.join("tests")
+        }
+    }
+
+    /// Normalizes a model-emitted crate-relative path (`src/foo.rs`, `tests/foo_adv.rs`) into a
+    /// workspace-relative path (`crates/<pkg>/src/foo.rs`) when `crate_rel_dir` is non-empty.
+    pub fn normalize_crate_rel_path(&self, candidate: &Path) -> PathBuf {
+        if self.crate_rel_dir.as_os_str().is_empty() || candidate.starts_with(&self.crate_rel_dir) {
+            candidate.to_path_buf()
+        } else if candidate.starts_with("src")
+            || candidate.starts_with("tests")
+            || candidate == Path::new("Cargo.toml")
+        {
+            self.crate_rel_dir.join(candidate)
+        } else {
+            candidate.to_path_buf()
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

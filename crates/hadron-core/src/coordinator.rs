@@ -7,13 +7,14 @@ use crate::immune::{
 use crate::model::{
     Bunch, BunchPlan, CollimatorReport, DetectorReport, DumpReason, EnergyVector, FileMutation,
     HadronEvent, MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule,
-    Polarity, RingKind, RunStateSnapshot, StructuredDiagnostic, SubContract,
-    validate_particle_mutation_path,
+    Polarity, RepoSkeleton, RingKind, RunStateSnapshot, StructuredDiagnostic, SubContract,
+    sanitize_clean_relative_path, validate_particle_mutation_path,
 };
 use crate::morphogen::{OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 use crate::ports::{
     BunchWorktrees, CerebroMemoryType, CoherenceRequest, EventSink, LlmPort, MemoryPort,
-    MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPort,
+    MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
+    SandboxPackageScope, SandboxPort,
 };
 use crate::vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, CycleCheckOutcome,
@@ -34,6 +35,10 @@ pub struct RunRequest {
     pub workspace_path: PathBuf,
     pub target_ring: RingKind,
     pub apply_on_extract: bool,
+    #[serde(default)]
+    pub target_package: Option<String>,
+    #[serde(default)]
+    pub focus_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,14 +195,70 @@ impl OrganismCoordinator {
                         detail: "Cognitive bootstrap primed".to_string(),
                     });
                 }
-                self.sandbox
-                    .prepare_bunch_worktrees(&req.workspace_path, run_id, bunch_id)
-                    .await
+                let skeleton = self
+                    .sandbox
+                    .index_workspace(
+                        &req.workspace_path,
+                        &req.task,
+                        req.target_package.as_deref(),
+                        &req.focus_paths,
+                    )
+                    .await?;
+                let effective_root = if skeleton.workspace_root.as_os_str().is_empty() {
+                    req.workspace_path.clone()
+                } else {
+                    skeleton.workspace_root.clone()
+                };
+                if skeleton.is_brownfield || skeleton.is_multi_crate_workspace {
+                    self.emit(HadronEvent::CerebroActivity {
+                        run_id,
+                        op: "rfq_index".to_string(),
+                        scope_label: format!(
+                            "rfq:{}",
+                            if skeleton.target_package.is_empty() {
+                                "root"
+                            } else {
+                                &skeleton.target_package
+                            }
+                        ),
+                        count: skeleton.head_files.len(),
+                        has_champion: false,
+                        detail: format!(
+                            "RFQ indexed `{}` (brownfield={}, head_files={}, focus={})",
+                            if skeleton.target_package.is_empty() {
+                                "root"
+                            } else {
+                                &skeleton.target_package
+                            },
+                            skeleton.is_brownfield,
+                            skeleton.head_files.len(),
+                            skeleton.focus_files.len()
+                        ),
+                    });
+                }
+                let wt = self
+                    .sandbox
+                    .prepare_bunch_worktrees(&effective_root, run_id, bunch_id)
+                    .await?;
+                let pkg_scope = SandboxPackageScope::from_skeleton(&skeleton);
+                if skeleton.is_brownfield
+                    && let Err(e) = self
+                        .sandbox
+                        .verify_baseline_package(&wt.matter_dir, &wt.shared_target_dir, &pkg_scope)
+                        .await
+                {
+                    let _ = self
+                        .sandbox
+                        .cleanup_bunch_worktrees(&effective_root, &wt)
+                        .await;
+                    return Err(e);
+                }
+                Ok((wt, skeleton, pkg_scope, effective_root))
             } => res,
         };
 
-        let worktrees = match boot_res {
-            Ok(wt) => wt,
+        let (worktrees, skeleton, pkg_scope, effective_ws_root) = match boot_res {
+            Ok(quad) => quad,
             Err(err) => {
                 self.finalize_aborted_or_failed_run(&req, run_id, &err)
                     .await;
@@ -205,12 +266,22 @@ impl OrganismCoordinator {
             }
         };
 
+        let mut req_resolved = req.clone();
+        req_resolved.workspace_path = effective_ws_root.clone();
+
         let run_res = tokio::select! {
             biased;
             _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
                 "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
             )),
-            res = self.run_rings_inner(req.clone(), run_id, bunch_id, worktrees.clone()) => res,
+            res = self.run_rings_inner(
+                req_resolved.clone(),
+                run_id,
+                bunch_id,
+                worktrees.clone(),
+                skeleton,
+                pkg_scope,
+            ) => res,
         };
 
         match run_res {
@@ -218,9 +289,9 @@ impl OrganismCoordinator {
             Err(err) => {
                 let _ = self
                     .sandbox
-                    .cleanup_bunch_worktrees(&req.workspace_path, &worktrees)
+                    .cleanup_bunch_worktrees(&effective_ws_root, &worktrees)
                     .await;
-                self.finalize_aborted_or_failed_run(&req, run_id, &err)
+                self.finalize_aborted_or_failed_run(&req_resolved, run_id, &err)
                     .await;
                 Err(err)
             }
@@ -314,12 +385,29 @@ impl OrganismCoordinator {
         run_id: Uuid,
         bunch_id: Uuid,
         worktrees: BunchWorktrees,
+        skeleton: RepoSkeleton,
+        pkg_scope: SandboxPackageScope,
     ) -> Result<RunReport> {
         let mut pid = System3PidController::new(self.config.vsm.clone());
         let mut total_orbits = 0u32;
         let mut total_tokens = 0u64;
         let mut algedonic_alerts: Vec<String> = Vec::new();
         let mut downshift_requested = false;
+
+        let src_root = skeleton.src_root();
+        let tests_root = skeleton.tests_root();
+        let src_root_str = src_root.to_string_lossy().into_owned();
+        let tests_root_str = tests_root.to_string_lossy().into_owned();
+        let entry_rel = if skeleton.entry_rel_path.as_os_str().is_empty() {
+            src_root.join("lib.rs")
+        } else {
+            skeleton.entry_rel_path.clone()
+        };
+        let manifest_rel = if skeleton.manifest_rel_path.as_os_str().is_empty() {
+            PathBuf::from("Cargo.toml")
+        } else {
+            skeleton.manifest_rel_path.clone()
+        };
 
         // -------------------------------------------------------------------
         // RING 1: LINAC (Intent -> Neutral Compiling ContractParticle + DAG)
@@ -329,7 +417,7 @@ impl OrganismCoordinator {
             run_id,
             Polarity::Neutral,
             "contract::root",
-            vec![PathBuf::from("src/lib.rs")],
+            vec![entry_rel.clone()],
             RingKind::Linac,
         );
         self.emit(HadronEvent::ParticleSpawned {
@@ -345,14 +433,23 @@ impl OrganismCoordinator {
             initial_loc: None,
         });
 
-        let readonly_manifest =
-            std::fs::read_to_string(worktrees.matter_dir.join("Cargo.toml")).ok();
+        let readonly_manifest = std::fs::read_to_string(worktrees.matter_dir.join(&manifest_rel))
+            .ok()
+            .or_else(|| std::fs::read_to_string(worktrees.matter_dir.join("Cargo.toml")).ok());
         let mut contract_files: BTreeMap<PathBuf, String> =
-            read_existing_files(&worktrees.matter_dir, &[PathBuf::from("src/lib.rs")]);
+            read_existing_files(&worktrees.matter_dir, std::slice::from_ref(&entry_rel));
         if let Some(manifest) = &readonly_manifest {
-            contract_files.insert(PathBuf::from("Cargo.toml"), manifest.clone());
+            contract_files.insert(manifest_rel.clone(), manifest.clone());
         }
-        let mut bunch_plan = default_bunch_plan(&req.task);
+        let hydrated_focus_files = if skeleton.is_brownfield && !skeleton.focus_files.is_empty() {
+            read_existing_files(&worktrees.matter_dir, &skeleton.focus_files)
+        } else {
+            BTreeMap::new()
+        };
+        let linac_base_src =
+            snapshot_managed_tree_bytes(&worktrees.matter_dir, &[src_root_str.as_str()]);
+
+        let mut bunch_plan = default_bunch_plan_scoped(&req.task, &entry_rel, &tests_root);
         let mut linac_cleared = false;
 
         for _ in 0..self.config.rings.linac.max_orbits {
@@ -362,6 +459,11 @@ impl OrganismCoordinator {
             let energy_before = contract_particle.energy;
 
             let (_, _, diff_cap) = pid.current_state();
+            let linac_diff_cap = if skeleton.is_brownfield {
+                diff_cap.max(350)
+            } else {
+                diff_cap
+            };
             let model_id = self
                 .config
                 .llm
@@ -376,14 +478,14 @@ impl OrganismCoordinator {
                 ring: RingKind::Linac,
                 octant: Octant::RfCavity,
                 orbit: contract_particle.orbit_count,
-                detail: format!("role=SpecArchitect model={model_id} diff_cap={diff_cap}"),
+                detail: format!("role=SpecArchitect model={model_id} diff_cap={linac_diff_cap}"),
             });
 
             let ctx = RfPromptContext {
                 role: ModelRole::SpecArchitect,
                 model_id,
                 temperature: self.config.llm.default_temperature,
-                diff_line_cap: diff_cap,
+                diff_line_cap: linac_diff_cap,
                 task_goal: req.task.clone(),
                 module_name: contract_particle.module_name.clone(),
                 ring: RingKind::Linac,
@@ -397,6 +499,12 @@ impl OrganismCoordinator {
                 cytokinesis_stem: None,
                 allowed_owned_paths: Vec::new(),
                 mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
+                target_package: pkg_scope.target_package.clone(),
+                crate_rel_dir: skeleton.crate_rel_dir.clone(),
+                repo_skeleton_summary: skeleton
+                    .is_brownfield
+                    .then(|| skeleton.rendered_summary.clone()),
+                focus_files: hydrated_focus_files.clone(),
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -410,21 +518,45 @@ impl OrganismCoordinator {
             };
             total_tokens += u64::from(rf.tokens_used);
 
-            if let Some(plan) = rf.bunch_plan {
+            let (norm_plan_opt, rs_only) = match normalize_and_validate_linac_delta(
+                &skeleton,
+                &entry_rel,
+                &manifest_rel,
+                rf.bunch_plan,
+                rf.files,
+            ) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    contract_particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
+                    let _ = pid.observe_orbit_wave(contract_particle.orbit_count, true, 1, 0.0);
+                    continue;
+                }
+            };
+
+            if let Some(plan) = norm_plan_opt {
                 bunch_plan = plan;
             }
-            if !rf.files.is_empty() {
-                let rs_only: Vec<_> = rf
-                    .files
-                    .into_iter()
-                    .filter(|f| f.path != Path::new("Cargo.toml"))
-                    .collect();
+            if !rs_only.is_empty() {
+                // Reset `<src_root>` to clean `HEAD` baseline before seeding this Linac orbit's
+                // `DeltaContract` so files from a rejected prior Linac orbit never linger!
+                if contract_particle.orbit_count > 1 && !linac_base_src.is_empty() {
+                    restore_managed_root_from_snapshot(
+                        &worktrees.matter_dir,
+                        &src_root,
+                        &linac_base_src,
+                    );
+                    restore_managed_root_from_snapshot(
+                        &worktrees.antimatter_dir,
+                        &src_root,
+                        &linac_base_src,
+                    );
+                }
                 self.sandbox
                     .seed_contract_files(&worktrees, &rs_only)
                     .await?;
                 contract_files.clear();
                 if let Some(manifest) = &readonly_manifest {
-                    contract_files.insert(PathBuf::from("Cargo.toml"), manifest.clone());
+                    contract_files.insert(manifest_rel.clone(), manifest.clone());
                 }
                 let mut owned_rs = Vec::new();
                 for f in &rs_only {
@@ -448,12 +580,13 @@ impl OrganismCoordinator {
             });
             let col = self
                 .sandbox
-                .run_collimator(
+                .run_collimator_scoped(
                     &worktrees.matter_dir,
                     &worktrees.shared_target_dir,
                     &contract_particle.owned_paths,
                     Polarity::Neutral,
                     0,
+                    &pkg_scope,
                 )
                 .await?;
             self.emit_collimator_event(
@@ -689,11 +822,14 @@ impl OrganismCoordinator {
             }
         }
 
-        // Seed Last-Known-Good (`LKG`) compiling snapshots from the frozen Linac worktrees (`D14`)!
-        bunch.last_green_snapshot = snapshot_managed_tree_bytes(&worktrees.matter_dir, &["src"]);
+        // Seed Last-Known-Good (`LKG`) compiling snapshots from the frozen Linac worktrees (`D14` / `D16`)!
+        bunch.last_green_snapshot =
+            snapshot_managed_tree_bytes(&worktrees.matter_dir, &[src_root_str.as_str()]);
         bunch.lkg_generation = 1;
-        let mut last_green_antimatter =
-            snapshot_managed_tree_bytes(&worktrees.antimatter_dir, &["src", "tests"]);
+        let mut last_green_antimatter = snapshot_managed_tree_bytes(
+            &worktrees.antimatter_dir,
+            &[src_root_str.as_str(), tests_root_str.as_str()],
+        );
 
         let mut ps_cleared = false;
         let mut mitosis_flags: HashMap<Uuid, bool> = HashMap::new();
@@ -800,6 +936,9 @@ impl OrganismCoordinator {
             let lkg_anti_snap = &last_green_antimatter;
             let task_goal_ref = req.task.as_str();
             let wt_ref = &worktrees;
+            let pkg_scope_ref = &pkg_scope;
+            let src_root_ref = src_root_str.as_str();
+            let tests_root_ref = tests_root_str.as_str();
 
             let wave_outcomes = futures::future::join_all(prepared_inputs.into_iter().map(|inp| {
                 let sem = sem.clone();
@@ -812,6 +951,9 @@ impl OrganismCoordinator {
                             wt_ref,
                             lkg_matter_snap,
                             lkg_anti_snap,
+                            pkg_scope_ref,
+                            src_root_ref,
+                            tests_root_ref,
                             inp,
                         )
                         .await;
@@ -885,7 +1027,9 @@ impl OrganismCoordinator {
                         parent_id: m_id,
                         children: Vec::new(),
                         mass: p.morphogens.mass,
-                        unlocked_subtree: unlocked_stem.as_ref().map(|s| format!("src/{s}/*.rs")),
+                        unlocked_subtree: unlocked_stem
+                            .as_ref()
+                            .map(|s| format!("{}/{s}/*.rs", src_root.display())),
                         max_file_loc: p.max_single_file_loc,
                     });
                 }
@@ -1025,12 +1169,13 @@ impl OrganismCoordinator {
 
             let col = self
                 .sandbox
-                .run_collimator(
+                .run_collimator_scoped(
                     &worktrees.collider_dir,
                     &worktrees.shared_target_dir,
                     &all_paths,
                     Polarity::Matter,
                     0,
+                    &pkg_scope,
                 )
                 .await?;
             self.emit_collimator_event(
@@ -1045,10 +1190,11 @@ impl OrganismCoordinator {
             let det = if col.compiled && col.ast_audit.betrayals.is_empty() {
                 let d = self
                     .sandbox
-                    .run_detector(
+                    .run_detector_scoped(
                         &worktrees.collider_dir,
                         &worktrees.shared_target_dir,
                         RingKind::Sps,
+                        &pkg_scope,
                     )
                     .await?;
                 self.emit_detector_event(run_id, RingKind::Sps, &d);
@@ -1151,7 +1297,7 @@ impl OrganismCoordinator {
                     .diagnostics
                     .iter()
                     .filter(|d| d.level == crate::model::DiagnosticLevel::Error)
-                    .all(|d| d.file.starts_with("tests")))
+                    .all(|d| d.file.starts_with(&tests_root) || d.file.starts_with("tests")))
                 || !escalated_anti_roots.is_empty();
             let target_polarity = if heal_antimatter_only {
                 Polarity::Antimatter
@@ -1204,11 +1350,17 @@ impl OrganismCoordinator {
                     }
 
                     let file_str = d.file.to_string_lossy();
+                    let src_disp = src_root.display();
+                    let tests_disp = tests_root.display();
                     let root_owners: Vec<Uuid> = active_matter
                         .iter()
                         .filter(|bp| {
                             let root = bp.module_name.split("::").next().unwrap_or(&bp.module_name);
-                            file_str.starts_with(&format!("src/{root}.rs"))
+                            file_str.starts_with(&format!("{src_disp}/{root}.rs"))
+                                || file_str.starts_with(&format!("{src_disp}/{root}/"))
+                                || file_str.starts_with(&format!("{tests_disp}/{root}_"))
+                                || file_str == format!("{tests_disp}/{root}.rs")
+                                || file_str.starts_with(&format!("src/{root}.rs"))
                                 || file_str.starts_with(&format!("src/{root}/"))
                                 || file_str.starts_with(&format!("tests/{root}_"))
                                 || file_str == format!("tests/{root}.rs")
@@ -1344,6 +1496,10 @@ impl OrganismCoordinator {
                         .flatten(),
                     allowed_owned_paths: p.owned_paths.clone(),
                     mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
+                    target_package: pkg_scope.target_package.clone(),
+                    crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
+                    repo_skeleton_summary: None,
+                    focus_files: BTreeMap::new(),
                 };
 
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -1541,16 +1697,33 @@ impl OrganismCoordinator {
             .sync_collider_worktree(&worktrees, &all_matter_paths, &all_anti_paths)
             .await?;
 
-        let col = self
+        let mut col = self
             .sandbox
-            .run_collimator(
+            .run_collimator_scoped(
                 &worktrees.collider_dir,
                 &worktrees.shared_target_dir,
                 &all_paths,
                 Polarity::Matter,
                 0,
+                &pkg_scope,
             )
             .await?;
+        if col.compiled && col.ast_audit.betrayals.is_empty() && pkg_scope.is_multi_crate_workspace
+        {
+            let ws_gate = self
+                .sandbox
+                .verify_workspace_gate(
+                    &worktrees.collider_dir,
+                    &worktrees.shared_target_dir,
+                    &pkg_scope,
+                )
+                .await?;
+            if !ws_gate.compiled {
+                col.compiled = false;
+                col.error_count += ws_gate.error_count.max(1);
+                col.diagnostics.extend(ws_gate.diagnostics);
+            }
+        }
         self.emit_collimator_event(
             run_id,
             contract_particle.id,
@@ -1563,10 +1736,11 @@ impl OrganismCoordinator {
         let det = if col.compiled && col.ast_audit.betrayals.is_empty() {
             let d = self
                 .sandbox
-                .run_detector(
+                .run_detector_scoped(
                     &worktrees.collider_dir,
                     &worktrees.shared_target_dir,
                     RingKind::Lhc,
+                    &pkg_scope,
                 )
                 .await?;
             self.emit_detector_event(run_id, RingKind::Lhc, &d);
@@ -1666,12 +1840,16 @@ impl OrganismCoordinator {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute_ps_orbit_isolated(
         &self,
         task_goal: &str,
         worktrees: &BunchWorktrees,
         lkg_matter: &BTreeMap<PathBuf, Vec<u8>>,
         lkg_antimatter: &BTreeMap<PathBuf, Vec<u8>>,
+        pkg_scope: &SandboxPackageScope,
+        src_root_str: &str,
+        tests_root_str: &str,
         inp: PsOrbitInput,
     ) -> Result<PsOrbitOutcome> {
         let particle = &inp.particle;
@@ -1759,6 +1937,10 @@ impl OrganismCoordinator {
             cytokinesis_stem: inp.cytokinesis_stem,
             allowed_owned_paths: particle.owned_paths.clone(),
             mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
+            target_package: pkg_scope.target_package.clone(),
+            crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
+            repo_skeleton_summary: None,
+            focus_files: BTreeMap::new(),
         };
 
         let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -1780,14 +1962,12 @@ impl OrganismCoordinator {
             "ps-overlay-{}-orb{}",
             particle.id, particle.orbit_count
         ));
+        let anti_roots = [src_root_str, tests_root_str];
+        let matter_roots = [src_root_str];
         let (base_wt, managed_roots, lkg_ref) = if particle.polarity == Polarity::Antimatter {
-            (
-                &worktrees.antimatter_dir,
-                &["src", "tests"][..],
-                lkg_antimatter,
-            )
+            (&worktrees.antimatter_dir, &anti_roots[..], lkg_antimatter)
         } else {
-            (&worktrees.matter_dir, &["src"][..], lkg_matter)
+            (&worktrees.matter_dir, &matter_roots[..], lkg_matter)
         };
 
         self.sandbox
@@ -1846,12 +2026,13 @@ impl OrganismCoordinator {
         });
         let col_res = self
             .sandbox
-            .run_collimator(
+            .run_collimator_scoped(
                 &overlay_dir,
                 &worktrees.shared_target_dir,
                 &particle.owned_paths,
                 particle.polarity,
                 particle.baseline_assertions,
+                pkg_scope,
             )
             .await;
         let candidate_owned_files = read_existing_files(&overlay_dir, &particle.owned_paths);
@@ -2208,11 +2389,12 @@ impl OrganismCoordinator {
             let Some(p_idx) = beam_particles.iter().position(|p| p.id == parent_id) else {
                 continue;
             };
-            let Some(stem) = beam_particles[p_idx].primary_cytokinesis_stem() else {
+            let Some((anchor_path, subtree_dir, stem)) =
+                beam_particles[p_idx].primary_cytokinesis_target()
+            else {
                 continue;
             };
 
-            let subtree_dir = PathBuf::from("src").join(&stem);
             let child_scope = vec![subtree_dir];
             let mut child_sources: BTreeMap<PathBuf, String> = BTreeMap::new();
             for (k, bytes) in &bunch.last_green_snapshot {
@@ -2249,7 +2431,6 @@ impl OrganismCoordinator {
                 continue;
             }
 
-            let anchor_path = PathBuf::from(format!("src/{stem}.rs"));
             let anchor_source = bunch
                 .last_green_snapshot
                 .get(&anchor_path)
@@ -2911,17 +3092,137 @@ fn read_existing_files(root: &Path, rel_paths: &[PathBuf]) -> BTreeMap<PathBuf, 
     out
 }
 
-fn default_bunch_plan(task: &str) -> BunchPlan {
+fn default_bunch_plan_scoped(task: &str, entry_rel: &Path, tests_root: &Path) -> BunchPlan {
     BunchPlan {
         goal_summary: task.to_string(),
-        contract_paths: vec![PathBuf::from("src/lib.rs")],
+        contract_paths: vec![entry_rel.to_path_buf()],
         modules: vec![PlannedModule {
             module_name: "core".to_string(),
-            matter_paths: vec![PathBuf::from("src/lib.rs")],
-            antimatter_paths: vec![PathBuf::from("tests/adversarial.rs")],
+            matter_paths: vec![entry_rel.to_path_buf()],
+            antimatter_paths: vec![tests_root.join("adversarial.rs")],
             depends_on: Vec::new(),
         }],
     }
+}
+
+fn restore_managed_root_from_snapshot(
+    worktree_dir: &Path,
+    managed_root: &Path,
+    snapshot: &BTreeMap<PathBuf, Vec<u8>>,
+) {
+    let target = worktree_dir.join(managed_root);
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    for (rel, bytes) in snapshot {
+        let dst = worktree_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(dst, bytes);
+    }
+}
+
+/// Enforces `D16` 3-Zone Brownfield Partitioning (`AmbientReadOnly` / `DeltaContract` / `SliceOwned`)
+/// on `Linac` `SpecArchitect` outputs and normalizes crate-relative paths to workspace-relative paths.
+fn normalize_and_validate_linac_delta(
+    skeleton: &RepoSkeleton,
+    entry_rel: &Path,
+    manifest_rel: &Path,
+    plan_opt: Option<BunchPlan>,
+    files: Vec<FileMutation>,
+) -> Result<(Option<BunchPlan>, Vec<FileMutation>)> {
+    let src_root = skeleton.src_root();
+    let tests_root = skeleton.tests_root();
+
+    let mut allowed_delta_existing = vec![entry_rel.to_path_buf()];
+    allowed_delta_existing.extend(skeleton.focus_files.iter().cloned());
+
+    let mut rs_only = Vec::new();
+    for f in files {
+        let norm = sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(&f.path))?;
+        if norm == Path::new("Cargo.toml") || norm == manifest_rel {
+            continue;
+        }
+        if !norm.starts_with(&src_root) {
+            return Err(HadronError::OwnershipViolation {
+                attempted: norm,
+                owned: vec![src_root],
+            });
+        }
+        if skeleton.is_brownfield
+            && skeleton.head_files.contains_key(&norm)
+            && !allowed_delta_existing.contains(&norm)
+        {
+            return Err(HadronError::OwnershipViolation {
+                attempted: norm,
+                owned: allowed_delta_existing,
+            });
+        }
+        rs_only.push(FileMutation {
+            path: norm,
+            content: f.content,
+        });
+    }
+
+    let normalized_plan = if let Some(mut plan) = plan_opt {
+        plan.contract_paths = plan
+            .contract_paths
+            .into_iter()
+            .map(|p| sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(&p)))
+            .collect::<Result<Vec<_>>>()?;
+
+        for pm in &mut plan.modules {
+            let mut norm_matter = Vec::with_capacity(pm.matter_paths.len());
+            for mp in &pm.matter_paths {
+                let clean = sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(mp))?;
+                if !clean.starts_with(&src_root) {
+                    return Err(HadronError::OwnershipViolation {
+                        attempted: clean,
+                        owned: vec![src_root.clone()],
+                    });
+                }
+                if skeleton.is_brownfield && skeleton.head_files.contains_key(&clean) {
+                    // Pre-existing `entry_rel` (`lib.rs`) and unlisted `AmbientReadOnly` files may
+                    // NEVER be assigned to a `PS` `Matter` particle (`SliceOwned` scope)!
+                    if clean == entry_rel || !skeleton.focus_files.contains(&clean) {
+                        return Err(HadronError::OwnershipViolation {
+                            attempted: clean,
+                            owned: skeleton.focus_files.clone(),
+                        });
+                    }
+                }
+                norm_matter.push(clean);
+            }
+            pm.matter_paths = norm_matter;
+
+            let mut norm_anti = Vec::with_capacity(pm.antimatter_paths.len());
+            for ap in &pm.antimatter_paths {
+                let clean = sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(ap))?;
+                if !clean.starts_with(&tests_root) {
+                    return Err(HadronError::OwnershipViolation {
+                        attempted: clean,
+                        owned: vec![tests_root.clone()],
+                    });
+                }
+                // `D16`: `Antimatter` particles own ONLY newly created `tests/<slice>_adversarial.rs`
+                // files — pre-existing `HEAD` `tests/*.rs` remain strictly `AmbientReadOnly`!
+                if skeleton.is_brownfield && skeleton.head_files.contains_key(&clean) {
+                    return Err(HadronError::OwnershipViolation {
+                        attempted: clean,
+                        owned: vec![tests_root.join(format!("{}_adversarial.rs", pm.module_name))],
+                    });
+                }
+                norm_anti.push(clean);
+            }
+            pm.antimatter_paths = norm_anti;
+        }
+        Some(plan)
+    } else {
+        None
+    };
+
+    Ok((normalized_plan, rs_only))
 }
 
 // ---------------------------------------------------------------------------
@@ -3343,6 +3644,8 @@ mod tests {
                 workspace_path: tmp.path().join("workspace"),
                 target_ring: RingKind::Lhc,
                 apply_on_extract: false,
+                target_package: None,
+                focus_paths: Vec::new(),
             })
             .await
             .unwrap();
@@ -3447,6 +3750,8 @@ mod tests {
                     workspace_path: ws_bg,
                     target_ring: RingKind::Lhc,
                     apply_on_extract: false,
+                    target_package: None,
+                    focus_paths: Vec::new(),
                 })
                 .await
         });
