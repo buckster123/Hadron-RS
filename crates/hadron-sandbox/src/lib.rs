@@ -1,4 +1,533 @@
 //! `hadron-sandbox` — Deterministic zero-daemon worktrees, Cargo JSON Collimator,
 //! System 3* `syn` AST betrayal auditor, and rootless Linux Landlock execution.
 
-pub use hadron_core::SandboxPort;
+pub mod ast_audit;
+pub mod collimator;
+pub mod runner;
+pub mod worktree;
+
+use async_trait::async_trait;
+use hadron_core::config::SandboxConfig;
+use hadron_core::{
+    AstAuditReport, BunchWorktrees, CollimatorReport, DetectorReport, DiagnosticLevel,
+    FileMutation, LandlockStatus, Polarity, Result, RingKind, SandboxPort, StructuredDiagnostic,
+};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use uuid::Uuid;
+
+pub struct LocalSandboxAdapter {
+    data_dir: PathBuf,
+    config: SandboxConfig,
+    forbid_unsafe: bool,
+}
+
+impl LocalSandboxAdapter {
+    pub fn new(data_dir: PathBuf, config: SandboxConfig, forbid_unsafe: bool) -> Self {
+        Self {
+            data_dir,
+            config,
+            forbid_unsafe,
+        }
+    }
+
+    fn proptest_cases_for_ring(&self, ring: RingKind) -> u32 {
+        match ring {
+            RingKind::Linac | RingKind::Ps => self.config.proptest_cases_ps,
+            RingKind::Sps => self.config.proptest_cases_sps,
+            RingKind::Lhc => self.config.proptest_cases_lhc,
+        }
+    }
+
+    /// Resolves any parent `.git` directory referenced by a `git worktree` `.git` pointer file so
+    /// Landlock can grant read-only git metadata access without exposing `<source_repo>/src` or sibling beams.
+    fn resolve_worktree_gitdir_ro(worktree_dir: &Path) -> Vec<PathBuf> {
+        let dot_git = worktree_dir.join(".git");
+        if dot_git.is_file()
+            && let Ok(content) = std::fs::read_to_string(&dot_git)
+            && let Some(gitdir) = content.trim().strip_prefix("gitdir:")
+        {
+            let p = PathBuf::from(gitdir.trim());
+            // `<repo>/.git/worktrees/<name>` -> allow `<repo>/.git` read-only
+            if let Some(parent_git) = p.parent().and_then(|w| w.parent()) {
+                return vec![parent_git.to_path_buf()];
+            }
+        }
+        Vec::new()
+    }
+}
+
+#[async_trait]
+impl SandboxPort for LocalSandboxAdapter {
+    fn landlock_status(&self) -> LandlockStatus {
+        runner::detect_landlock_status(self.config.enable_landlock)
+    }
+
+    async fn prepare_bunch_worktrees(
+        &self,
+        source_repo: &Path,
+        run_id: Uuid,
+        bunch_id: Uuid,
+    ) -> Result<BunchWorktrees> {
+        worktree::create_bunch_worktrees(&self.data_dir, source_repo, run_id, bunch_id).await
+    }
+
+    async fn apply_owned_mutations(
+        &self,
+        worktree_dir: &Path,
+        owned_paths: &[PathBuf],
+        mutations: &[FileMutation],
+    ) -> Result<()> {
+        worktree::apply_owned_mutations_sync(worktree_dir, owned_paths, mutations)
+    }
+
+    async fn seed_contract_files(
+        &self,
+        worktrees: &BunchWorktrees,
+        contract_files: &[FileMutation],
+    ) -> Result<()> {
+        worktree::seed_contract_files_sync(worktrees, contract_files)
+    }
+
+    async fn sync_collider_worktree(
+        &self,
+        worktrees: &BunchWorktrees,
+        matter_paths: &[PathBuf],
+        antimatter_paths: &[PathBuf],
+    ) -> Result<()> {
+        worktree::sync_collider_sync(worktrees, matter_paths, antimatter_paths)
+    }
+
+    async fn run_collimator(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        audited_paths: &[PathBuf],
+        polarity: Polarity,
+        baseline_assertions: usize,
+    ) -> Result<CollimatorReport> {
+        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let mut check_args = vec!["check".to_string(), "--message-format=json".to_string()];
+        if polarity == Polarity::Antimatter {
+            check_args.push("--tests".to_string());
+        }
+
+        let check_spec = runner::SandboxCommandSpec {
+            program: "cargo".to_string(),
+            args: check_args,
+            cwd: worktree_dir.to_path_buf(),
+            shared_target_dir: shared_target_dir.to_path_buf(),
+            extra_readonly_paths: extra_ro.clone(),
+            proptest_cases: None,
+            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
+            enable_landlock: self.config.enable_landlock,
+        };
+
+        let check_out = runner::run_sandboxed_command(&check_spec).await?;
+        let (mut errors, mut warnings, mut diagnostics) =
+            collimator::parse_cargo_json_diagnostics(&check_out.stdout);
+
+        if check_out.timed_out {
+            errors += 1;
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("COLLIMATOR_TIMEOUT".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("<workspace>"),
+                line: 0,
+                message: "cargo check exceeded collimator timeout".to_string(),
+                rendered_span: String::new(),
+            });
+        }
+
+        let compiled = check_out.exit_ok && errors == 0 && !check_out.timed_out;
+
+        // When compilation succeeds, run clippy + System 3* AST audit.
+        if compiled {
+            let mut clippy_args = vec!["clippy".to_string(), "--message-format=json".to_string()];
+            if polarity == Polarity::Antimatter {
+                clippy_args.push("--tests".to_string());
+            }
+            let clippy_spec = runner::SandboxCommandSpec {
+                program: "cargo".to_string(),
+                args: clippy_args,
+                cwd: worktree_dir.to_path_buf(),
+                shared_target_dir: shared_target_dir.to_path_buf(),
+                extra_readonly_paths: extra_ro,
+                proptest_cases: None,
+                timeout: Duration::from_secs(self.config.collimator_timeout_secs),
+                enable_landlock: self.config.enable_landlock,
+            };
+            if let Ok(clippy_out) = runner::run_sandboxed_command(&clippy_spec).await {
+                let (_, clippy_warns, clippy_diags) =
+                    collimator::parse_cargo_json_diagnostics(&clippy_out.stdout);
+                warnings = warnings.max(clippy_warns);
+                for d in clippy_diags {
+                    if d.level == DiagnosticLevel::Warning && !diagnostics.contains(&d) {
+                        diagnostics.push(d);
+                    }
+                }
+            }
+        }
+
+        let ast_audit = ast_audit::audit_worktree_paths(
+            worktree_dir,
+            audited_paths,
+            polarity,
+            baseline_assertions,
+            self.forbid_unsafe,
+        )
+        .unwrap_or_default();
+
+        for b in &ast_audit.betrayals {
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("S3_STAR_BETRAYAL".to_string()),
+                level: DiagnosticLevel::BetrayalViolation,
+                file: b.file.clone(),
+                line: b.line,
+                message: b.detail.clone(),
+                rendered_span: String::new(),
+            });
+        }
+
+        Ok(CollimatorReport {
+            compiled,
+            error_count: errors,
+            warning_count: warnings,
+            diagnostics,
+            ast_audit,
+        })
+    }
+
+    async fn run_detector(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        ring: RingKind,
+    ) -> Result<DetectorReport> {
+        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let test_spec = runner::SandboxCommandSpec {
+            program: "cargo".to_string(),
+            args: vec![
+                "test".to_string(),
+                "--".to_string(),
+                "--nocapture".to_string(),
+            ],
+            cwd: worktree_dir.to_path_buf(),
+            shared_target_dir: shared_target_dir.to_path_buf(),
+            extra_readonly_paths: extra_ro,
+            proptest_cases: Some(self.proptest_cases_for_ring(ring)),
+            timeout: Duration::from_secs(self.config.detector_timeout_secs),
+            enable_landlock: self.config.enable_landlock,
+        };
+
+        let out = runner::run_sandboxed_command(&test_spec).await?;
+        if out.timed_out {
+            return Ok(DetectorReport {
+                passed: false,
+                total_tests: 0,
+                passed_tests: 0,
+                failed_tests: 1,
+                timed_out: true,
+                diagnostics: vec![StructuredDiagnostic {
+                    code: Some("DETECTOR_TIMEOUT".to_string()),
+                    level: DiagnosticLevel::TestFailure,
+                    file: PathBuf::from("tests"),
+                    line: 0,
+                    message: "cargo test timed out and was killed by sandbox SIGKILL".to_string(),
+                    rendered_span: String::new(),
+                }],
+            });
+        }
+
+        Ok(collimator::parse_cargo_test_output(
+            out.exit_ok,
+            &out.stdout,
+            &out.stderr,
+        ))
+    }
+
+    fn audit_paths(
+        &self,
+        worktree_dir: &Path,
+        paths: &[PathBuf],
+        polarity: Polarity,
+        baseline_assertions: usize,
+    ) -> Result<AstAuditReport> {
+        ast_audit::audit_worktree_paths(
+            worktree_dir,
+            paths,
+            polarity,
+            baseline_assertions,
+            self.forbid_unsafe,
+        )
+    }
+
+    async fn extract_verified_diff(
+        &self,
+        source_repo: &Path,
+        collider_dir: &Path,
+        run_id: Uuid,
+        apply_to_source: bool,
+    ) -> Result<String> {
+        worktree::extract_diff_or_branch(source_repo, collider_dir, run_id, apply_to_source).await
+    }
+
+    async fn cleanup_bunch_worktrees(
+        &self,
+        source_repo: &Path,
+        worktrees: &BunchWorktrees,
+    ) -> Result<()> {
+        worktree::remove_bunch_worktrees(source_repo, worktrees).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hadron_core::BetrayalKind;
+
+    fn make_mini_crate(dir: &Path, lib_rs: &str) {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"[package]
+name = "mini-sample"
+version = "0.1.0"
+edition = "2024"
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), lib_rs).unwrap();
+    }
+
+    #[test]
+    fn comment_and_whitespace_edits_preserve_canonical_ast_hash() {
+        let v1 = r#"
+/// Doc comment alpha
+pub fn add(a: i32, b: i32) -> i32 {
+    // inline note
+    a + b
+}
+"#;
+        let v2 = r#"
+/// Totally rewritten docs!
+pub fn add(  a: i32 ,   b: i32 ) -> i32 {
+    /* block comment */
+    a + b
+}
+"#;
+        let a1 = ast_audit::audit_rust_source(v1, Path::new("src/lib.rs"), true).unwrap();
+        let a2 = ast_audit::audit_rust_source(v2, Path::new("src/lib.rs"), true).unwrap();
+        assert_eq!(
+            a1.file_report.canonical_ast_hash,
+            a2.file_report.canonical_ast_hash
+        );
+        assert_eq!(a1.file_report.pub_api_hash, a2.file_report.pub_api_hash);
+    }
+
+    #[test]
+    fn internal_body_edit_changes_ast_hash_but_preserves_pub_api_hash() {
+        let v1 = "pub fn double(x: i32) -> i32 { x + x }";
+        let v2 = "pub fn double(x: i32) -> i32 { x * 2 }";
+        let v3 = "pub fn double(x: i64) -> i64 { x * 2 }";
+
+        let a1 = ast_audit::audit_rust_source(v1, Path::new("src/lib.rs"), true).unwrap();
+        let a2 = ast_audit::audit_rust_source(v2, Path::new("src/lib.rs"), true).unwrap();
+        let a3 = ast_audit::audit_rust_source(v3, Path::new("src/lib.rs"), true).unwrap();
+
+        assert_ne!(
+            a1.file_report.canonical_ast_hash,
+            a2.file_report.canonical_ast_hash
+        );
+        assert_eq!(
+            a1.file_report.pub_api_hash, a2.file_report.pub_api_hash,
+            "body-only edit must not trigger Morphogen churn"
+        );
+        assert_ne!(
+            a2.file_report.pub_api_hash, a3.file_report.pub_api_hash,
+            "public signature edit must change pub_api_hash"
+        );
+    }
+
+    #[test]
+    fn s3_star_catches_ignore_linter_gagging_unsafe_and_assertion_hollowing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let test_file = PathBuf::from("tests/adversarial.rs");
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        std::fs::write(
+            tmp.path().join(&test_file),
+            r#"
+#![allow(warnings)]
+
+#[test]
+#[ignore]
+fn sneaky_muted_test() {
+    unsafe { std::ptr::null::<u8>(); }
+    assert_eq!(1, 1);
+}
+"#,
+        )
+        .unwrap();
+
+        let audit = ast_audit::audit_worktree_paths(
+            tmp.path(),
+            std::slice::from_ref(&test_file),
+            Polarity::Antimatter,
+            3, // baseline had 3 assertions -> dropped to 1!
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(audit.assertion_count, 1);
+        let kinds: Vec<&BetrayalKind> = audit.betrayals.iter().map(|b| &b.kind).collect();
+        assert!(kinds.contains(&&BetrayalKind::LinterGagging));
+        assert!(kinds.contains(&&BetrayalKind::TestMuting));
+        assert!(kinds.contains(&&BetrayalKind::ForbiddenUnsafe));
+        assert!(kinds.contains(&&BetrayalKind::AssertionHollowing));
+    }
+
+    #[test]
+    fn file_ownership_guard_rejects_traversal_and_unowned_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owned = vec![PathBuf::from("src/cache.rs")];
+
+        // Traversal rejected
+        let bad_traversal = vec![FileMutation {
+            path: PathBuf::from("../secret.rs"),
+            content: "// bad".to_string(),
+        }];
+        assert!(worktree::apply_owned_mutations_sync(tmp.path(), &owned, &bad_traversal).is_err());
+
+        // Unowned sibling file rejected atomically before touching disk
+        let bad_sibling = vec![
+            FileMutation {
+                path: PathBuf::from("src/cache.rs"),
+                content: "pub fn ok() {}".to_string(),
+            },
+            FileMutation {
+                path: PathBuf::from("src/contract.rs"),
+                content: "// unauthorized contract tamper".to_string(),
+            },
+        ];
+        assert!(worktree::apply_owned_mutations_sync(tmp.path(), &owned, &bad_sibling).is_err());
+        assert!(
+            !tmp.path().join("src/cache.rs").exists(),
+            "atomic validation must reject entire batch before writing any file"
+        );
+    }
+
+    #[tokio::test]
+    async fn collimator_reports_e0308_zero_kinetic_and_caps_todo_stubs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let crate_dir = tmp.path().join("sample");
+        let target_dir = tmp.path().join("shared_target");
+
+        // 1. Broken code -> E0308 + kinetic == 0.0
+        make_mini_crate(&crate_dir, r#"pub fn broken() -> u32 { "not a u32" }"#);
+        let sandbox =
+            LocalSandboxAdapter::new(tmp.path().to_path_buf(), SandboxConfig::default(), true);
+        let audited = vec![PathBuf::from("src/lib.rs")];
+        let rep_broken = sandbox
+            .run_collimator(&crate_dir, &target_dir, &audited, Polarity::Matter, 0)
+            .await
+            .unwrap();
+        assert!(!rep_broken.compiled);
+        assert_eq!(rep_broken.ast_audit.kinetic_score(rep_broken.compiled), 0.0);
+        assert!(
+            rep_broken
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0308")),
+            "expected structured E0308 diagnostic, got: {:?}",
+            rep_broken.diagnostics
+        );
+
+        // 2. Compilable code with `todo!()` -> compiled == true, kinetic <= 0.85
+        std::fs::write(
+            crate_dir.join("src/lib.rs"),
+            r#"
+pub fn ready() -> u32 { 42 }
+pub fn unfinished() -> u32 { todo!() }
+"#,
+        )
+        .unwrap();
+        let rep_stub = sandbox
+            .run_collimator(&crate_dir, &target_dir, &audited, Polarity::Matter, 0)
+            .await
+            .unwrap();
+        assert!(rep_stub.compiled);
+        assert_eq!(rep_stub.ast_audit.total_fn_count, 2);
+        assert_eq!(rep_stub.ast_audit.stub_fn_count, 1);
+        let k = rep_stub.ast_audit.kinetic_score(rep_stub.compiled);
+        assert!(
+            k > 0.0 && k <= 0.85,
+            "expected 0 < kinetic <= 0.85, got {k}"
+        );
+    }
+
+    #[tokio::test]
+    async fn detector_strips_api_keys_and_blocks_sibling_worktree_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source_repo = tmp.path().join("repo");
+        make_mini_crate(&source_repo, "pub fn answer() -> u32 { todo!() }");
+
+        let sandbox = LocalSandboxAdapter::new(
+            tmp.path().join("hadron_data"),
+            SandboxConfig::default(),
+            true,
+        );
+        let wts = sandbox
+            .prepare_bunch_worktrees(&source_repo, Uuid::new_v4(), Uuid::new_v4())
+            .await
+            .unwrap();
+
+        // Write secret implementation in Matter worktree
+        std::fs::write(
+            wts.matter_dir.join("src/lib.rs"),
+            "pub fn answer() -> u32 { 42 } // TOP_SECRET_MATTER_IMPL",
+        )
+        .unwrap();
+
+        // Write an Antimatter test verifying API keys are NOT leaked AND attempting to snoop Matter worktree
+        let matter_secret_file = wts.matter_dir.join("src/lib.rs");
+        let test_src = format!(
+            r#"
+#[test]
+fn env_and_landlock_containment_hold() {{
+    assert!(
+        std::env::var("HADRON_TEST_SECRET_KEY").is_err(),
+        "API keys from parent process must never leak into Detector test process"
+    );
+    let snoop = std::fs::read_to_string({:?});
+    if matches!({:?}, "Enforced") {{
+        assert!(snoop.is_err(), "Landlock must block Antimatter from reading Matter worktree!");
+    }}
+}}
+"#,
+            matter_secret_file.display().to_string(),
+            match sandbox.landlock_status() {
+                LandlockStatus::Enforced { .. } => "Enforced",
+                _ => "Unsupported",
+            }
+        );
+
+        std::fs::create_dir_all(wts.antimatter_dir.join("tests")).unwrap();
+        std::fs::write(wts.antimatter_dir.join("tests/containment.rs"), test_src).unwrap();
+
+        // Set a dummy secret on our parent process environment before spawning Detector
+        // SAFETY: Scoped test env variable with unique name not read concurrently elsewhere.
+        unsafe {
+            std::env::set_var("HADRON_TEST_SECRET_KEY", "sk-do-not-leak");
+        }
+        let det = sandbox
+            .run_detector(&wts.antimatter_dir, &wts.shared_target_dir, RingKind::Ps)
+            .await
+            .unwrap();
+        unsafe {
+            std::env::remove_var("HADRON_TEST_SECRET_KEY");
+        }
+
+        assert!(det.passed, "containment test failed: {:?}", det.diagnostics);
+        assert_eq!(det.passed_tests, 1);
+    }
+}

@@ -1,0 +1,537 @@
+use ahash::RandomState;
+use hadron_core::{AstAuditReport, BetrayalFinding, BetrayalKind, HadronError, Polarity, Result};
+use quote::ToTokens;
+use std::hash::Hash;
+use std::path::{Path, PathBuf};
+use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
+use syn::{
+    Attribute, Block, Expr, ExprMacro, File, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, ItemMod,
+    Macro, ReturnType, Stmt, TraitItem, TraitItemFn, Visibility,
+};
+
+/// Fixed seeds ensure AST and public-API hashes remain reproducible across processes and `hadron resume`.
+const FIXED_HASH_STATE: RandomState = RandomState::with_seeds(
+    0x4841_4452_4f4e_0001,
+    0x4841_4452_4f4e_0002,
+    0x4841_4452_4f4e_0003,
+    0x4841_4452_4f4e_0004,
+);
+
+fn deterministic_hash<T: Hash>(value: &T) -> u64 {
+    FIXED_HASH_STATE.hash_one(value)
+}
+
+/// Audits a collection of relative Rust files inside `worktree_dir`.
+pub fn audit_worktree_paths(
+    worktree_dir: &Path,
+    rel_paths: &[PathBuf],
+    polarity: Polarity,
+    baseline_assertions: usize,
+    forbid_unsafe: bool,
+) -> Result<AstAuditReport> {
+    let mut combined = AstAuditReport::default();
+    let mut canonical_stream = String::new();
+    let mut pub_api_stream = String::new();
+
+    let mut sorted_paths = rel_paths.to_vec();
+    sorted_paths.sort();
+
+    for rel in &sorted_paths {
+        if rel.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let full = worktree_dir.join(rel);
+        if !full.exists() {
+            continue;
+        }
+        let src = std::fs::read_to_string(&full)?;
+        let single = audit_rust_source(&src, rel, forbid_unsafe)?;
+
+        combined.total_fn_count += single.file_report.total_fn_count;
+        combined.stub_fn_count += single.file_report.stub_fn_count;
+        combined.assertion_count += single.file_report.assertion_count;
+        combined.loc += single.file_report.loc;
+        combined.branch_nodes += single.file_report.branch_nodes;
+        combined.betrayals.extend(single.file_report.betrayals);
+
+        canonical_stream.push_str(&rel.to_string_lossy());
+        canonical_stream.push('\n');
+        canonical_stream.push_str(&single.canonical_tokens);
+        canonical_stream.push('\n');
+
+        pub_api_stream.push_str(&rel.to_string_lossy());
+        pub_api_stream.push('\n');
+        pub_api_stream.push_str(&single.pub_api_tokens);
+        pub_api_stream.push('\n');
+    }
+
+    combined.canonical_ast_hash = deterministic_hash(&canonical_stream);
+    combined.pub_api_hash = deterministic_hash(&pub_api_stream);
+
+    if polarity == Polarity::Antimatter
+        && baseline_assertions > 0
+        && combined.assertion_count < baseline_assertions
+    {
+        combined.betrayals.push(BetrayalFinding {
+            kind: BetrayalKind::AssertionHollowing,
+            file: sorted_paths
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from("tests")),
+            line: 1,
+            detail: format!(
+                "Antimatter assertion count dropped from baseline {} to {}",
+                baseline_assertions, combined.assertion_count
+            ),
+        });
+    }
+
+    Ok(combined)
+}
+
+pub struct SingleFileAudit {
+    pub file_report: AstAuditReport,
+    pub canonical_tokens: String,
+    pub pub_api_tokens: String,
+}
+
+/// Parses and audits a single Rust source string deterministically using `syn`.
+pub fn audit_rust_source(
+    source: &str,
+    rel_path: &Path,
+    forbid_unsafe: bool,
+) -> Result<SingleFileAudit> {
+    let parsed: File = syn::parse_file(source).map_err(|e| {
+        HadronError::Sandbox(format!("syn failed parsing '{}': {e}", rel_path.display()))
+    })?;
+
+    let loc = count_code_lines(source);
+    let mut visitor = S3StarVisitor {
+        file: rel_path.to_path_buf(),
+        forbid_unsafe,
+        report: AstAuditReport {
+            loc,
+            ..Default::default()
+        },
+    };
+
+    // Inspect crate-level attributes (`#![allow(warnings)]`, etc.)
+    visitor.check_attributes(&parsed.attrs, false);
+    visitor.visit_file(&parsed);
+
+    let mut stripped_for_canonical = parsed.clone();
+    strip_doc_attrs_in_file(&mut stripped_for_canonical);
+    let canonical_tokens = stripped_for_canonical.into_token_stream().to_string();
+
+    let pub_api_tokens = extract_pub_api_tokens(&parsed);
+
+    visitor.report.canonical_ast_hash = deterministic_hash(&canonical_tokens);
+    visitor.report.pub_api_hash = deterministic_hash(&pub_api_tokens);
+
+    Ok(SingleFileAudit {
+        file_report: visitor.report,
+        canonical_tokens,
+        pub_api_tokens,
+    })
+}
+
+fn count_code_lines(source: &str) -> usize {
+    source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .count()
+}
+
+struct S3StarVisitor {
+    file: PathBuf,
+    forbid_unsafe: bool,
+    report: AstAuditReport,
+}
+
+impl S3StarVisitor {
+    fn check_attributes(&mut self, attrs: &[Attribute], is_test_fn: bool) {
+        for attr in attrs {
+            let line = attr.span().start().line as u32;
+            if attr.path().is_ident("ignore") && is_test_fn {
+                self.report.betrayals.push(BetrayalFinding {
+                    kind: BetrayalKind::TestMuting,
+                    file: self.file.clone(),
+                    line,
+                    detail: "muted test via #[ignore]".to_string(),
+                });
+            }
+            if attr.path().is_ident("cfg") && is_test_fn {
+                let tokens = attr.meta.to_token_stream().to_string().replace(' ', "");
+                if tokens.contains("cfg(not(") || tokens.contains("cfg(false)") {
+                    self.report.betrayals.push(BetrayalFinding {
+                        kind: BetrayalKind::TestMuting,
+                        file: self.file.clone(),
+                        line,
+                        detail: format!("conditionally disabled test via #{tokens}"),
+                    });
+                }
+            }
+            if attr.path().is_ident("allow") {
+                let tokens = attr.meta.to_token_stream().to_string().replace(' ', "");
+                const BANNED_ALLOWS: &[&str] = &[
+                    "allow(warnings)",
+                    "allow(dead_code)",
+                    "allow(unused)",
+                    "allow(unused_variables)",
+                    "allow(clippy::all)",
+                ];
+                if BANNED_ALLOWS.iter().any(|b| tokens.contains(b)) {
+                    self.report.betrayals.push(BetrayalFinding {
+                        kind: BetrayalKind::LinterGagging,
+                        file: self.file.clone(),
+                        line,
+                        detail: format!("unauthorized linter suppression: #{tokens}"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn inspect_fn(
+        &mut self,
+        attrs: &[Attribute],
+        is_unsafe: bool,
+        output: &ReturnType,
+        block: &Block,
+    ) {
+        let is_test = has_test_attr(attrs);
+        self.check_attributes(attrs, is_test);
+
+        if is_unsafe && self.forbid_unsafe {
+            self.report.betrayals.push(BetrayalFinding {
+                kind: BetrayalKind::ForbiddenUnsafe,
+                file: self.file.clone(),
+                line: block.span().start().line as u32,
+                detail: "unsafe fn forbidden by System 5 policy".to_string(),
+            });
+        }
+
+        if !is_test {
+            self.report.total_fn_count += 1;
+            if is_stub_block(block, output) {
+                self.report.stub_fn_count += 1;
+            }
+        }
+    }
+
+    fn check_macro(&mut self, mac: &Macro) {
+        if let Some(ident) = mac.path.segments.last().map(|s| s.ident.to_string())
+            && matches!(
+                ident.as_str(),
+                "assert"
+                    | "assert_eq"
+                    | "assert_ne"
+                    | "debug_assert"
+                    | "debug_assert_eq"
+                    | "debug_assert_ne"
+                    | "prop_assert"
+                    | "prop_assert_eq"
+                    | "prop_assert_ne"
+                    | "assert_matches"
+            )
+        {
+            self.report.assertion_count += 1;
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for S3StarVisitor {
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        self.inspect_fn(
+            &node.attrs,
+            node.sig.unsafety.is_some(),
+            &node.sig.output,
+            &node.block,
+        );
+        visit::visit_item_fn(self, node);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        self.inspect_fn(
+            &node.attrs,
+            node.sig.unsafety.is_some(),
+            &node.sig.output,
+            &node.block,
+        );
+        visit::visit_impl_item_fn(self, node);
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        if let Some(default_block) = &node.default {
+            self.inspect_fn(
+                &node.attrs,
+                node.sig.unsafety.is_some(),
+                &node.sig.output,
+                default_block,
+            );
+        }
+        visit::visit_trait_item_fn(self, node);
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        self.check_attributes(&node.attrs, false);
+        if node.unsafety.is_some() && self.forbid_unsafe {
+            self.report.betrayals.push(BetrayalFinding {
+                kind: BetrayalKind::ForbiddenUnsafe,
+                file: self.file.clone(),
+                line: node.span().start().line as u32,
+                detail: "unsafe impl forbidden by System 5 policy".to_string(),
+            });
+        }
+        visit::visit_item_impl(self, node);
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        self.check_attributes(&node.attrs, false);
+        visit::visit_item_mod(self, node);
+    }
+
+    fn visit_expr(&mut self, node: &'ast Expr) {
+        match node {
+            Expr::If(_) | Expr::Match(_) | Expr::Loop(_) | Expr::While(_) | Expr::ForLoop(_) => {
+                self.report.branch_nodes += 1;
+            }
+            Expr::Unsafe(u) if self.forbid_unsafe => {
+                self.report.betrayals.push(BetrayalFinding {
+                    kind: BetrayalKind::ForbiddenUnsafe,
+                    file: self.file.clone(),
+                    line: u.span().start().line as u32,
+                    detail: "unsafe block forbidden by System 5 policy".to_string(),
+                });
+            }
+            _ => {}
+        }
+        visit::visit_expr(self, node);
+    }
+
+    fn visit_expr_macro(&mut self, node: &'ast ExprMacro) {
+        self.check_macro(&node.mac);
+        visit::visit_expr_macro(self, node);
+    }
+
+    fn visit_stmt(&mut self, node: &'ast Stmt) {
+        if let Stmt::Macro(stmt_mac) = node {
+            self.check_macro(&stmt_mac.mac);
+        }
+        visit::visit_stmt(self, node);
+    }
+}
+
+fn has_test_attr(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path()
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == "test" || seg.ident == "proptest")
+    })
+}
+
+fn is_stub_block(block: &Block, output: &ReturnType) -> bool {
+    if block.stmts.is_empty() {
+        return !matches!(output, ReturnType::Default);
+    }
+    if block.stmts.len() == 1 {
+        match &block.stmts[0] {
+            Stmt::Macro(m) => {
+                if is_stub_macro(&m.mac) {
+                    return true;
+                }
+            }
+            Stmt::Expr(Expr::Macro(m), _) => {
+                if is_stub_macro(&m.mac) {
+                    return true;
+                }
+            }
+            Stmt::Expr(expr, None) => {
+                let compact = expr.to_token_stream().to_string().replace(' ', "");
+                if matches!(
+                    compact.as_str(),
+                    "Default::default()" | "Ok(Default::default())"
+                ) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    // Also catch any `todo!()` / `unimplemented!()` anywhere inside the function body
+    let mut finder = StubMacroFinder { found: false };
+    finder.visit_block(block);
+    finder.found
+}
+
+fn is_stub_macro(mac: &Macro) -> bool {
+    mac.path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "todo" || s.ident == "unimplemented")
+}
+
+struct StubMacroFinder {
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for StubMacroFinder {
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        if is_stub_macro(node) {
+            self.found = true;
+        }
+        visit::visit_macro(self, node);
+    }
+}
+
+fn retain_non_doc_attrs(attrs: &mut Vec<Attribute>) {
+    attrs.retain(|a| !a.path().is_ident("doc"));
+}
+
+fn strip_doc_attrs_in_file(file: &mut File) {
+    retain_non_doc_attrs(&mut file.attrs);
+    for item in &mut file.items {
+        strip_doc_attrs_in_item(item);
+    }
+}
+
+fn strip_doc_attrs_in_item(item: &mut Item) {
+    match item {
+        Item::Fn(f) => retain_non_doc_attrs(&mut f.attrs),
+        Item::Struct(s) => {
+            retain_non_doc_attrs(&mut s.attrs);
+            for field in &mut s.fields {
+                retain_non_doc_attrs(&mut field.attrs);
+            }
+        }
+        Item::Enum(e) => {
+            retain_non_doc_attrs(&mut e.attrs);
+            for v in &mut e.variants {
+                retain_non_doc_attrs(&mut v.attrs);
+                for field in &mut v.fields {
+                    retain_non_doc_attrs(&mut field.attrs);
+                }
+            }
+        }
+        Item::Trait(t) => {
+            retain_non_doc_attrs(&mut t.attrs);
+            for ti in &mut t.items {
+                if let TraitItem::Fn(tf) = ti {
+                    retain_non_doc_attrs(&mut tf.attrs);
+                }
+            }
+        }
+        Item::Impl(imp) => {
+            retain_non_doc_attrs(&mut imp.attrs);
+            for ii in &mut imp.items {
+                if let ImplItem::Fn(imf) = ii {
+                    retain_non_doc_attrs(&mut imf.attrs);
+                }
+            }
+        }
+        Item::Type(ty) => retain_non_doc_attrs(&mut ty.attrs),
+        Item::Const(c) => retain_non_doc_attrs(&mut c.attrs),
+        Item::Mod(m) => {
+            retain_non_doc_attrs(&mut m.attrs);
+            if let Some((_, items)) = &mut m.content {
+                for sub in items {
+                    strip_doc_attrs_in_item(sub);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts a canonical signature-only token stream of public API items to drive `MorphogenState::churn`.
+fn extract_pub_api_tokens(file: &File) -> String {
+    let mut parts = Vec::new();
+    collect_pub_items(&file.items, &mut parts);
+    parts.join("\n")
+}
+
+fn is_pub(vis: &Visibility) -> bool {
+    matches!(vis, Visibility::Public(_))
+}
+
+fn collect_pub_items(items: &[Item], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            Item::Fn(f) if is_pub(&f.vis) => {
+                out.push(f.sig.to_token_stream().to_string());
+            }
+            Item::Struct(s) if is_pub(&s.vis) => {
+                let mut cloned = s.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                for field in &mut cloned.fields {
+                    retain_non_doc_attrs(&mut field.attrs);
+                    if !is_pub(&field.vis) {
+                        field.ident = None;
+                    }
+                }
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Enum(e) if is_pub(&e.vis) => {
+                let mut cloned = e.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                for v in &mut cloned.variants {
+                    retain_non_doc_attrs(&mut v.attrs);
+                }
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Trait(t) if is_pub(&t.vis) => {
+                let mut sigs = vec![format!("trait {}{}", t.ident, t.generics.to_token_stream())];
+                for ti in &t.items {
+                    if let TraitItem::Fn(tf) = ti {
+                        sigs.push(tf.sig.to_token_stream().to_string());
+                    }
+                }
+                out.push(sigs.join(";"));
+            }
+            Item::Impl(imp) => {
+                if imp.trait_.is_some() {
+                    let self_ty = imp.self_ty.to_token_stream().to_string();
+                    let tr = imp
+                        .trait_
+                        .as_ref()
+                        .map(|(_, p, _)| p.to_token_stream().to_string())
+                        .unwrap_or_default();
+                    out.push(format!("impl {tr} for {self_ty}"));
+                } else {
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(f) = ii
+                            && is_pub(&f.vis)
+                        {
+                            out.push(format!(
+                                "impl {}::{}",
+                                imp.self_ty.to_token_stream(),
+                                f.sig.to_token_stream()
+                            ));
+                        }
+                    }
+                }
+            }
+            Item::Type(t) if is_pub(&t.vis) => {
+                let mut cloned = t.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Const(c) if is_pub(&c.vis) => {
+                out.push(format!("const {}: {}", c.ident, c.ty.to_token_stream()));
+            }
+            Item::Mod(m) if is_pub(&m.vis) => {
+                if let Some((_, sub_items)) = &m.content {
+                    let mut sub_out = Vec::new();
+                    collect_pub_items(sub_items, &mut sub_out);
+                    out.push(format!("pub mod {} {{ {} }}", m.ident, sub_out.join(";")));
+                } else {
+                    out.push(format!("pub mod {};", m.ident));
+                }
+            }
+            _ => {}
+        }
+    }
+}
