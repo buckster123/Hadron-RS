@@ -798,6 +798,8 @@ pub enum HadronEvent {
     },
     DetectorCompleted {
         run_id: Uuid,
+        #[serde(default)]
+        bunch_id: Option<Uuid>,
         ring: RingKind,
         passed: bool,
         passed_tests: u32,

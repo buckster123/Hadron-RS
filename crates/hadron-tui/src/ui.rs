@@ -1,6 +1,6 @@
 use hadron_core::{
     ActiveBeamStation, ElementTier, HudFeedKind, HudParticleRow, HudRunPhase, HudState, Octant,
-    Polarity, RingKind,
+    Polarity, RingKind, short_package_badge,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -59,6 +59,7 @@ pub struct HudViewState {
     pub source_label: String,
     pub focused: FocusedPane,
     pub selected_particle: usize,
+    pub package_filter: Option<String>,
     pub feed_scroll_from_bottom: usize,
     pub tick: u64,
     pub replay: Option<ReplayUiInfo>,
@@ -71,17 +72,66 @@ impl HudViewState {
             source_label: source_label.into(),
             focused: FocusedPane::Particles,
             selected_particle: 0,
+            package_filter: None,
             feed_scroll_from_bottom: 0,
             tick: 0,
             replay: None,
         }
     }
 
-    pub fn clamp_selections(&mut self, state: &HudState) {
-        if state.particles.is_empty() {
+    pub fn visible_particles<'a>(&self, state: &'a HudState) -> Vec<&'a HudParticleRow> {
+        match &self.package_filter {
+            Some(pkg) => state
+                .particles
+                .iter()
+                .filter(|p| p.package_name.as_deref() == Some(pkg.as_str()))
+                .collect(),
+            None => state.particles.iter().collect(),
+        }
+    }
+
+    /// Cycles the active multi-bunch package filter (`ALL -> pkg_0 -> ... -> pkg_n -> ALL`) via `[` / `]`.
+    pub fn cycle_package_filter(&mut self, state: &HudState, forward: bool) {
+        let pkgs = state.distinct_packages();
+        if pkgs.len() <= 1 {
+            self.package_filter = None;
             self.selected_particle = 0;
-        } else if self.selected_particle >= state.particles.len() {
-            self.selected_particle = state.particles.len() - 1;
+            return;
+        }
+        let cur_pos = match &self.package_filter {
+            None => 0usize,
+            Some(cur) => pkgs
+                .iter()
+                .position(|p| p == cur)
+                .map(|i| i + 1)
+                .unwrap_or(0),
+        };
+        let slot_count = pkgs.len() + 1;
+        let next_pos = if forward {
+            (cur_pos + 1) % slot_count
+        } else {
+            (cur_pos + slot_count - 1) % slot_count
+        };
+        self.package_filter = if next_pos == 0 {
+            None
+        } else {
+            Some(pkgs[next_pos - 1].clone())
+        };
+        self.selected_particle = 0;
+        self.clamp_selections(state);
+    }
+
+    pub fn clamp_selections(&mut self, state: &HudState) {
+        if let Some(pkg) = &self.package_filter
+            && !state.distinct_packages().contains(pkg)
+        {
+            self.package_filter = None;
+        }
+        let visible_len = self.visible_particles(state).len();
+        if visible_len == 0 {
+            self.selected_particle = 0;
+        } else if self.selected_particle >= visible_len {
+            self.selected_particle = visible_len - 1;
         }
         let max_scroll = state.feed.len().saturating_sub(1);
         if self.feed_scroll_from_bottom > max_scroll {
@@ -101,15 +151,16 @@ impl HudViewState {
 /// Pure deterministic frame renderer for the 4-pane Hadron-RS Synchrotron HUD.
 pub fn render_hud(frame: &mut Frame, state: &HudState, view: &HudViewState) {
     let area = frame.area();
+    let beamline_height = if state.is_multi_crate() { 7 } else { 6 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Header & 4-Ring Pipeline
-            Constraint::Length(6), // Pane 1: Collider Beamline & Octants
-            Constraint::Min(8),    // Pane 2: Particle Bunch Table + Inspector
-            Constraint::Length(5), // Pane 3: VSM S3 Homeostat + Sparkline
-            Constraint::Min(7),    // Pane 4: Detector, Collimator & Cerebro Feed
-            Constraint::Length(1), // Footer Controls
+            Constraint::Length(3),               // Header & 4-Ring Pipeline
+            Constraint::Length(beamline_height), // Pane 1: Collider Beamline, Octants & TT10 Wavefronts
+            Constraint::Min(8),                  // Pane 2: Particle Bunch Table + Inspector
+            Constraint::Length(5),               // Pane 3: VSM S3 Homeostat + Sparkline
+            Constraint::Min(7),                  // Pane 4: Detector, Collimator & Cerebro Feed
+            Constraint::Length(1),               // Footer Controls
         ])
         .split(area);
 
@@ -383,9 +434,106 @@ fn render_beamline_pane(frame: &mut Frame, area: Rect, state: &HudState, view: &
         .title(" 1 · COLLIDER BEAMLINE & OCTANTS ")
         .borders(Borders::ALL)
         .border_style(pane_border_style(view.focused == FocusedPane::Beamline));
-    let para =
-        Paragraph::new(vec![Line::from(st_spans), matter_line, anti_line, s2_line]).block(block);
+    let mut lines = vec![Line::from(st_spans)];
+    if state.is_multi_crate() {
+        lines.push(build_tt10_wavefront_line(state));
+    }
+    lines.extend([matter_line, anti_line, s2_line]);
+    let para = Paragraph::new(lines).block(block);
     frame.render_widget(para, area);
+}
+
+fn build_tt10_wavefront_line(state: &HudState) -> Line<'static> {
+    let wfs: Vec<Vec<String>> = if !state.wavefronts.is_empty() {
+        state.wavefronts.clone()
+    } else {
+        vec![state.distinct_packages()]
+    };
+    let total_w = state.total_wavefronts.max(wfs.len()).max(1);
+    let display_idx = (state.active_wavefront_idx + 1).min(total_w);
+    let at_super_lhc = state.phase == HudRunPhase::Extracted || state.current_ring == RingKind::Lhc;
+
+    let mut spans = vec![Span::styled(
+        format!("  Wavefronts [{display_idx}/{total_w}]: "),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )];
+
+    for (wf_idx, pkgs) in wfs.iter().enumerate() {
+        if wf_idx > 0 {
+            spans.push(Span::styled(
+                " ══TT10══▶ ",
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        let level_done = state.phase == HudRunPhase::Extracted
+            || at_super_lhc
+            || wf_idx < state.active_wavefront_idx;
+        let level_active = !level_done
+            && wf_idx == state.active_wavefront_idx
+            && state.phase == HudRunPhase::Circulating;
+        let marker = if level_done {
+            "✓"
+        } else if level_active {
+            "◉"
+        } else {
+            "○"
+        };
+        let style = if level_done {
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD)
+        } else if level_active {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        let inner = pkgs
+            .iter()
+            .map(|p| format!("{marker} {p}"))
+            .collect::<Vec<_>>()
+            .join(" │ ");
+        spans.push(Span::styled(format!("[{inner}]"), style));
+    }
+
+    spans.push(Span::styled(" ══▶ ", Style::default().fg(Color::DarkGray)));
+    let (slhc_marker, slhc_style) = if state.phase == HudRunPhase::Extracted {
+        (
+            "✓",
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else if state.current_ring == RingKind::Lhc && state.phase == HudRunPhase::Circulating {
+        (
+            "◉",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("○", Style::default().fg(Color::Gray))
+    };
+    spans.push(Span::styled(
+        format!("[{slhc_marker} SUPER-LHC]"),
+        slhc_style,
+    ));
+
+    if state.cross_crate_backtracks > 0 {
+        spans.push(Span::styled(
+            format!("  ↺{}", state.cross_crate_backtracks),
+            Style::default()
+                .fg(Color::LightMagenta)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    Line::from(spans)
 }
 
 fn format_beam_station_line(
@@ -432,21 +580,40 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
         .constraints([Constraint::Min(5), Constraint::Length(2)])
         .split(area);
 
-    let header_cells = [
-        "POL",
-        "ELEM",
-        "MODULE",
-        "RING",
-        "STN",
-        "ORB",
-        "E_COMP",
-        "K / F / L / C",
-        "MASS CHRN INFL",
-        "LOC(max/tot)",
-        "CYTOKINESIS / SCOPE",
-    ]
-    .into_iter()
-    .map(|h| {
+    let multi_crate = state.is_multi_crate();
+    let visible = view.visible_particles(state);
+
+    let header_labels: Vec<&'static str> = if multi_crate {
+        vec![
+            "POL",
+            "ELEM",
+            "PKG",
+            "MODULE",
+            "RING",
+            "STN",
+            "ORB",
+            "E_COMP",
+            "K / F / L / C",
+            "MASS CHRN INFL",
+            "LOC(max/tot)",
+            "CYTOKINESIS / SCOPE",
+        ]
+    } else {
+        vec![
+            "POL",
+            "ELEM",
+            "MODULE",
+            "RING",
+            "STN",
+            "ORB",
+            "E_COMP",
+            "K / F / L / C",
+            "MASS CHRN INFL",
+            "LOC(max/tot)",
+            "CYTOKINESIS / SCOPE",
+        ]
+    };
+    let header_cells = header_labels.into_iter().map(|h| {
         Cell::from(h).style(
             Style::default()
                 .fg(Color::Cyan)
@@ -455,37 +622,63 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
     });
     let header = Row::new(header_cells).height(1);
 
-    let rows: Vec<Row> = state
-        .particles
+    let rows: Vec<Row> = visible
         .iter()
-        .map(|p| build_particle_table_row(p))
+        .map(|p| build_particle_table_row(p, multi_crate))
         .collect();
 
-    let widths = [
-        Constraint::Length(6),
-        Constraint::Length(5),
-        Constraint::Length(15),
-        Constraint::Length(6),
-        Constraint::Length(6),
-        Constraint::Length(4),
-        Constraint::Length(14),
-        Constraint::Length(19),
-        Constraint::Length(15),
-        Constraint::Length(12),
-        Constraint::Min(18),
-    ];
+    let widths: Vec<Constraint> = if multi_crate {
+        vec![
+            Constraint::Length(6),
+            Constraint::Length(5),
+            Constraint::Length(6),
+            Constraint::Length(15),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(4),
+            Constraint::Length(14),
+            Constraint::Length(19),
+            Constraint::Length(15),
+            Constraint::Length(12),
+            Constraint::Min(16),
+        ]
+    } else {
+        vec![
+            Constraint::Length(6),
+            Constraint::Length(5),
+            Constraint::Length(15),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(4),
+            Constraint::Length(14),
+            Constraint::Length(19),
+            Constraint::Length(15),
+            Constraint::Length(12),
+            Constraint::Min(18),
+        ]
+    };
 
-    let block = Block::default()
-        .title(format!(
+    let title = if multi_crate {
+        let filter_label = view.package_filter.as_deref().unwrap_or("ALL");
+        format!(
+            " 2 · PARTICLE BUNCH ({}/{} particles · pkg:{filter_label} — [/] filter · j/k inspect) ",
+            visible.len(),
+            state.particles.len()
+        )
+    } else {
+        format!(
             " 2 · PARTICLE BUNCH ({} particles — j/k inspect) ",
             state.particles.len()
-        ))
+        )
+    };
+    let block = Block::default()
+        .title(title)
         .borders(Borders::ALL)
         .border_style(pane_border_style(view.focused == FocusedPane::Particles));
 
     let mut table_state = TableState::default();
-    if !state.particles.is_empty() {
-        table_state.select(Some(view.selected_particle.min(state.particles.len() - 1)));
+    if !visible.is_empty() {
+        table_state.select(Some(view.selected_particle.min(visible.len() - 1)));
     }
 
     let table = Table::new(rows, widths)
@@ -501,7 +694,7 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
     frame.render_stateful_widget(table, sections[0], &mut table_state);
 
     // Selected Particle Inspector Strip
-    let inspector_lines = if let Some(sel) = state.particles.get(view.selected_particle) {
+    let inspector_lines = if let Some(sel) = visible.get(view.selected_particle).copied() {
         let paths_str = sel
             .owned_paths
             .iter()
@@ -523,11 +716,16 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
             (Some(t), false) => format!(" · {}", t.symbol()),
             (None, _) => String::new(),
         };
+        let pkg_note = sel
+            .package_name
+            .as_deref()
+            .map(|pkg| format!(" · {pkg}"))
+            .unwrap_or_default();
         vec![
             Line::from(vec![
                 Span::styled(
                     format!(
-                        "  Inspector `{}` ({}{elem_note}): ",
+                        "  Inspector `{}` ({}{pkg_note}{elem_note}): ",
                         sel.module_name,
                         sel.polarity.as_str()
                     ),
@@ -557,7 +755,7 @@ fn render_particles_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
     frame.render_widget(Paragraph::new(inspector_lines), sections[1]);
 }
 
-fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
+fn build_particle_table_row(p: &HudParticleRow, multi_crate: bool) -> Row<'static> {
     let (pol_txt, pol_color) = match p.polarity {
         Polarity::Neutral => ("○ NEU", Color::Gray),
         Polarity::Matter => ("↻ MAT", Color::Cyan),
@@ -625,7 +823,7 @@ fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
         Cell::from(first_path).style(Style::default().fg(Color::Gray))
     };
 
-    Row::new(vec![
+    let mut cells = vec![
         Cell::from(pol_txt).style(Style::default().fg(pol_color).add_modifier(Modifier::BOLD)),
         Cell::from(elem_txt).style(if p.coulomb_active {
             Style::default()
@@ -634,6 +832,16 @@ fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
         } else {
             Style::default().fg(elem_color).add_modifier(Modifier::BOLD)
         }),
+    ];
+    if multi_crate {
+        let pkg_badge = p
+            .package_name
+            .as_deref()
+            .map(short_package_badge)
+            .unwrap_or_else(|| "—".to_string());
+        cells.push(Cell::from(pkg_badge).style(Style::default().fg(Color::LightCyan)));
+    }
+    cells.extend([
         Cell::from(p.module_name.clone()).style(Style::default().fg(Color::White)),
         Cell::from(p.ring.as_str().to_uppercase()).style(Style::default().fg(Color::Gray)),
         Cell::from(p.station_badge.clone())
@@ -651,7 +859,8 @@ fn build_particle_table_row(p: &HudParticleRow) -> Row<'static> {
         .style(Style::default().fg(mass_color)),
         Cell::from(format!("{}/{}", p.max_file_loc, p.loc)),
         scope_cell,
-    ])
+    ]);
+    Row::new(cells)
 }
 
 fn render_s3_homeostat_pane(frame: &mut Frame, area: Rect, state: &HudState, view: &HudViewState) {
@@ -826,15 +1035,24 @@ fn render_live_feed_pane(frame: &mut Frame, area: Rect, state: &HudState, view: 
     frame.render_widget(para, area);
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, _state: &HudState, view: &HudViewState) {
-    let text = match view.mode {
-        HudModeKind::Replay => {
+fn render_footer(frame: &mut Frame, area: Rect, state: &HudState, view: &HudViewState) {
+    let text = match (view.mode, state.is_multi_crate()) {
+        (HudModeKind::Replay, true) => {
+            " q: quit │ Space: pause/play │ n/→: +1 │ p/←: -1 │ +/-: speed │ [/]: pkg filter │ r: restart │ e: end │ Tab: pane │ j/k: inspect "
+        }
+        (HudModeKind::Replay, false) => {
             " q: quit  │  Space: pause/play  │  n/→: step +1  │  p/←: step -1 (time-travel)  │  +/-: speed  │  r: restart  │  e: jump end  │  Tab: pane  │  j/k: inspect "
         }
-        HudModeKind::LiveAttach => {
+        (HudModeKind::LiveAttach, true) => {
+            " q: detach safely │ [/]: pkg filter │ Tab: focus pane │ j/k or ↑/↓: select particle / scroll feed │ PgUp/PgDn: scroll feed │ End: snap live "
+        }
+        (HudModeKind::LiveAttach, false) => {
             " q: detach safely (run keeps circulating)  │  Tab: focus pane  │  j/k or ↑/↓: select particle / scroll feed  │  PgUp/PgDn: scroll feed  │  End: snap live "
         }
-        HudModeKind::InlineRun => {
+        (HudModeKind::InlineRun, true) => {
+            " Ctrl+C: VSM S5 Algedonic abort │ [/]: pkg filter │ q: exit (once finished) │ Tab: focus pane │ j/k or ↑/↓: select particle / scroll feed "
+        }
+        (HudModeKind::InlineRun, false) => {
             " Ctrl+C: VSM S5 Algedonic abort  │  q: exit (once finished)  │  Tab: focus pane  │  j/k or ↑/↓: select particle / scroll feed  │  PgUp/PgDn: scroll feed "
         }
     };

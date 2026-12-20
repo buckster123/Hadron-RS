@@ -29,7 +29,8 @@ pub use coordinator::{
 };
 pub use dossier::{
     CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ElementCrossSection,
-    ParticleSummary, RingBreakdown, RingMetrics, RunDossier, S3HomeostatSummary, build_run_dossier,
+    PackageWavefrontEntry, ParticleSummary, RingBreakdown, RingMetrics, RunDossier,
+    S3HomeostatSummary, build_run_dossier,
 };
 pub use error::{HadronError, Result};
 pub use flight::{
@@ -37,7 +38,8 @@ pub use flight::{
     read_flight_events_since, resolve_flight_jsonl_path,
 };
 pub use hud::{
-    ActiveBeamStation, HudFeedEntry, HudFeedKind, HudParticleRow, HudRunPhase, HudState,
+    ActiveBeamStation, HudBunchAssignment, HudFeedEntry, HudFeedKind, HudParticleRow, HudRunPhase,
+    HudState,
 };
 pub use model::{
     AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,

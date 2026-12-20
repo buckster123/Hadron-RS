@@ -9,6 +9,7 @@ use crate::model::{
     RunStateSnapshot,
 };
 use crate::topology::ElementTier;
+use crate::wavefront::CrateTargetKind;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -87,9 +88,25 @@ pub struct ActiveBeamStation {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HudBunchAssignment {
+    pub bunch_id: Uuid,
+    pub package_name: String,
+    pub target_kind: CrateTargetKind,
+    pub wavefront_idx: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HudParticleRow {
     pub id: Uuid,
+    #[serde(default)]
+    pub bunch_id: Option<Uuid>,
+    #[serde(default)]
+    pub package_name: Option<String>,
+    #[serde(default)]
+    pub target_kind: Option<CrateTargetKind>,
+    #[serde(default)]
+    pub wavefront_idx: Option<usize>,
     pub module_name: String,
     pub polarity: Polarity,
     pub ring: RingKind,
@@ -127,6 +144,18 @@ pub struct HudState {
     pub reaction: Option<String>,
     #[serde(default)]
     pub coulomb_ignitions: u32,
+    #[serde(default)]
+    pub wavefronts: Vec<Vec<String>>,
+    #[serde(default)]
+    pub wavefront_edges: Vec<(String, String)>,
+    #[serde(default)]
+    pub active_wavefront_idx: usize,
+    #[serde(default)]
+    pub total_wavefronts: usize,
+    #[serde(default)]
+    pub cross_crate_backtracks: u32,
+    #[serde(default)]
+    pub bunch_assignments: Vec<HudBunchAssignment>,
     pub current_ring: RingKind,
     pub target_ring: RingKind,
     pub phase: HudRunPhase,
@@ -182,6 +211,12 @@ impl HudState {
             workspace_path: None,
             reaction: None,
             coulomb_ignitions: 0,
+            wavefronts: Vec::new(),
+            wavefront_edges: Vec::new(),
+            active_wavefront_idx: 0,
+            total_wavefronts: 0,
+            cross_crate_backtracks: 0,
+            bunch_assignments: Vec::new(),
             current_ring: RingKind::Linac,
             target_ring: RingKind::Lhc,
             phase: HudRunPhase::Waiting,
@@ -287,8 +322,24 @@ impl HudState {
                 .first()
                 .map(|d| format!("{}:{} {}", d.file.display(), d.line, d.message));
 
+            let inferred_pkg = p.owned_paths.iter().find_map(|op| {
+                let mut comps = op.components();
+                if comps.next().map(|c| c.as_os_str()) == Some(std::ffi::OsStr::new("crates")) {
+                    comps
+                        .next()
+                        .and_then(|c| c.as_os_str().to_str())
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            });
+
             st.particles.push(HudParticleRow {
                 id: p.id,
+                bunch_id: Some(p.bunch_id),
+                package_name: inferred_pkg,
+                target_kind: None,
+                wavefront_idx: None,
                 module_name: p.module_name.clone(),
                 polarity: p.polarity,
                 ring: st.current_ring,
@@ -343,6 +394,37 @@ impl HudState {
         st.total_orbits = orbits_sum;
         st.last_seq = seq;
         st
+    }
+
+    pub fn is_multi_crate(&self) -> bool {
+        self.wavefronts.len() > 1
+            || self.wavefronts.first().is_some_and(|w| w.len() > 1)
+            || self.distinct_packages().len() > 1
+    }
+
+    pub fn distinct_packages(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for wf in &self.wavefronts {
+            for pkg in wf {
+                if !out.contains(pkg) {
+                    out.push(pkg.clone());
+                }
+            }
+        }
+        for a in &self.bunch_assignments {
+            if !a.package_name.is_empty() && !out.contains(&a.package_name) {
+                out.push(a.package_name.clone());
+            }
+        }
+        for p in &self.particles {
+            if let Some(pkg) = &p.package_name
+                && !pkg.is_empty()
+                && !out.contains(pkg)
+            {
+                out.push(pkg.clone());
+            }
+        }
+        out
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -404,6 +486,7 @@ impl HudState {
                 );
             }
             HadronEvent::ParticleSpawned {
+                bunch_id,
                 particle_id,
                 module_name,
                 polarity,
@@ -414,6 +497,11 @@ impl HudState {
                 initial_loc,
                 ..
             } => {
+                let assignment = self
+                    .bunch_assignments
+                    .iter()
+                    .find(|a| a.bunch_id == *bunch_id)
+                    .cloned();
                 let row = self.ensure_particle(
                     *particle_id,
                     module_name,
@@ -421,6 +509,12 @@ impl HudState {
                     *ring,
                     owned_paths.clone(),
                 );
+                row.bunch_id = Some(*bunch_id);
+                if let Some(a) = assignment {
+                    row.package_name = Some(a.package_name);
+                    row.target_kind = Some(a.target_kind);
+                    row.wavefront_idx = Some(a.wavefront_idx);
+                }
                 if let Some(e) = initial_energy {
                     row.energy = *e;
                     row.composite = e.composite(*ring);
@@ -596,6 +690,7 @@ impl HudState {
                 );
             }
             HadronEvent::DetectorCompleted {
+                bunch_id,
                 ring,
                 passed,
                 passed_tests,
@@ -616,7 +711,13 @@ impl HudState {
                         (*passed_tests as f32 / *total_tests as f32).clamp(0.0, 1.0)
                     };
                     for p in &mut self.particles {
-                        if p.polarity != Polarity::Neutral && !p.fissioned && !p.apoptosed {
+                        let matches_bunch =
+                            bunch_id.is_none() || p.bunch_id.is_none() || p.bunch_id == *bunch_id;
+                        if matches_bunch
+                            && p.polarity != Polarity::Neutral
+                            && !p.fissioned
+                            && !p.apoptosed
+                        {
                             p.energy.luminosity = p.energy.luminosity.max(det_lum);
                             p.composite = p.energy.composite(p.ring);
                         }
@@ -665,14 +766,23 @@ impl HudState {
                     ),
                 );
             }
-            HadronEvent::RingTransition { from, to, .. } => {
+            HadronEvent::RingTransition {
+                bunch_id, from, to, ..
+            } => {
                 self.current_ring = *to;
                 self.active_neutral = None;
                 self.active_matter = None;
                 self.active_antimatter = None;
                 self.phase_locked_ids.clear();
+                let pkg_prefix = self
+                    .bunch_assignments
+                    .iter()
+                    .find(|a| a.bunch_id == *bunch_id)
+                    .map(|a| format!("[{}] ", a.package_name))
+                    .unwrap_or_default();
                 for p in &mut self.particles {
-                    if p.polarity != Polarity::Neutral && !p.fissioned {
+                    let matches_bunch = p.bunch_id.is_none() || p.bunch_id == Some(*bunch_id);
+                    if matches_bunch && p.polarity != Polarity::Neutral && !p.fissioned {
                         p.ring = *to;
                         p.phase_locked = false;
                         if !p.extracted && !p.apoptosed {
@@ -689,13 +799,14 @@ impl HudState {
                     HudFeedKind::Ring,
                     true,
                     format!(
-                        "Ring transition: {} ──▶ {}",
+                        "{pkg_prefix}Ring transition: {} ──▶ {}",
                         from.as_str().to_uppercase(),
                         to.as_str().to_uppercase()
                     ),
                 );
             }
             HadronEvent::OrbitCompleted {
+                bunch_id,
                 particle_id,
                 module_name,
                 polarity,
@@ -707,7 +818,22 @@ impl HudState {
                 ..
             } => {
                 self.total_orbits = self.total_orbits.saturating_add(1);
+                let assignment = self
+                    .bunch_assignments
+                    .iter()
+                    .find(|a| a.bunch_id == *bunch_id)
+                    .cloned();
                 let row = self.ensure_particle(*particle_id, module_name, *polarity, *ring, vec![]);
+                if row.bunch_id.is_none() {
+                    row.bunch_id = Some(*bunch_id);
+                }
+                if row.package_name.is_none()
+                    && let Some(a) = assignment
+                {
+                    row.package_name = Some(a.package_name);
+                    row.target_kind = Some(a.target_kind);
+                    row.wavefront_idx = Some(a.wavefront_idx);
+                }
                 row.ring = *ring;
                 row.orbit = *orbit;
                 row.octant = Octant::Quadrupole;
@@ -931,7 +1057,12 @@ impl HudState {
                     row.coulomb_active = *coulomb_ignited;
                 }
             }
-            HadronEvent::SuperBunchPlanned { wavefronts, .. } => {
+            HadronEvent::SuperBunchPlanned {
+                wavefronts, edges, ..
+            } => {
+                self.wavefronts = wavefronts.clone();
+                self.wavefront_edges = edges.clone();
+                self.total_wavefronts = wavefronts.len();
                 let summary: Vec<String> = wavefronts
                     .iter()
                     .enumerate()
@@ -941,7 +1072,7 @@ impl HudState {
                     env,
                     HudFeedKind::Ring,
                     true,
-                    format!("Super-Bunch DAG planned: {}", summary.join(" ──▶ ")),
+                    format!("Super-Bunch DAG planned: {}", summary.join(" ══TT10══▶ ")),
                 );
             }
             HadronEvent::WavefrontTransition {
@@ -950,6 +1081,8 @@ impl HudState {
                 packages,
                 ..
             } => {
+                self.active_wavefront_idx = *wavefront_idx;
+                self.total_wavefronts = *total_wavefronts;
                 self.push_feed(
                     env,
                     HudFeedKind::Ring,
@@ -962,13 +1095,46 @@ impl HudState {
                     ),
                 );
             }
-            HadronEvent::BunchWavefrontAssigned { .. } => {}
+            HadronEvent::BunchWavefrontAssigned {
+                bunch_id,
+                package_name,
+                target_kind,
+                wavefront_idx,
+                total_wavefronts,
+                ..
+            } => {
+                self.total_wavefronts = self.total_wavefronts.max(*total_wavefronts);
+                if let Some(existing) = self
+                    .bunch_assignments
+                    .iter_mut()
+                    .find(|a| a.bunch_id == *bunch_id)
+                {
+                    existing.package_name = package_name.clone();
+                    existing.target_kind = target_kind.clone();
+                    existing.wavefront_idx = *wavefront_idx;
+                } else {
+                    self.bunch_assignments.push(HudBunchAssignment {
+                        bunch_id: *bunch_id,
+                        package_name: package_name.clone(),
+                        target_kind: target_kind.clone(),
+                        wavefront_idx: *wavefront_idx,
+                    });
+                }
+                for p in &mut self.particles {
+                    if p.bunch_id == Some(*bunch_id) {
+                        p.package_name = Some(package_name.clone());
+                        p.target_kind = Some(target_kind.clone());
+                        p.wavefront_idx = Some(*wavefront_idx);
+                    }
+                }
+            }
             HadronEvent::CrossCrateBacktrack {
                 from_package,
                 upstream_package,
                 summary,
                 ..
             } => {
+                self.cross_crate_backtracks = self.cross_crate_backtracks.saturating_add(1);
                 self.push_feed(
                     env,
                     HudFeedKind::Ring,
@@ -1084,6 +1250,10 @@ impl HudState {
         }
         self.particles.push(HudParticleRow {
             id,
+            bunch_id: None,
+            package_name: None,
+            target_kind: None,
+            wavefront_idx: None,
             module_name: module_name.to_string(),
             polarity,
             ring,
@@ -1221,6 +1391,7 @@ mod tests {
             },
             HadronEvent::DetectorCompleted {
                 run_id,
+                bunch_id: None,
                 ring: RingKind::Lhc,
                 passed: true,
                 passed_tests: 16,
@@ -1373,6 +1544,7 @@ mod tests {
             },
             HadronEvent::DetectorCompleted {
                 run_id,
+                bunch_id: Some(bunch_id),
                 ring: RingKind::Sps,
                 passed: true,
                 passed_tests: 8,
@@ -1514,5 +1686,147 @@ mod tests {
             },
         });
         assert!(!hud.particles[0].coulomb_active);
+    }
+
+    #[test]
+    fn d19_hud_folds_multi_bunch_wavefronts_isolates_ring_transitions_and_tracks_backtracks() {
+        let run_id = Uuid::new_v4();
+        let bunch_core = Uuid::new_v4();
+        let bunch_cli = Uuid::new_v4();
+        let p_core = Uuid::new_v4();
+        let p_cli = Uuid::new_v4();
+        let now = Utc::now();
+
+        let events = vec![
+            HadronEvent::RunStarted {
+                run_id,
+                task: "Multi-crate wavefront HUD check".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+                reaction: Some("oxygen".into()),
+            },
+            HadronEvent::SuperBunchPlanned {
+                run_id,
+                wavefronts: vec![
+                    vec!["hadron-core".into()],
+                    vec!["hadron-cli".into(), "hadron-mcp".into()],
+                ],
+                edges: vec![
+                    ("hadron-core".into(), "hadron-cli".into()),
+                    ("hadron-core".into(), "hadron-mcp".into()),
+                ],
+            },
+            HadronEvent::WavefrontTransition {
+                run_id,
+                wavefront_idx: 0,
+                total_wavefronts: 2,
+                packages: vec!["hadron-core".into()],
+            },
+            HadronEvent::BunchWavefrontAssigned {
+                run_id,
+                bunch_id: bunch_core,
+                package_name: "hadron-core".into(),
+                target_kind: CrateTargetKind::Lib {
+                    bin_names: Vec::new(),
+                },
+                wavefront_idx: 0,
+                total_wavefronts: 2,
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id: bunch_core,
+                particle_id: p_core,
+                module_name: "leaderboard".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("crates/hadron-core/src/leaderboard.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
+            },
+            HadronEvent::RingTransition {
+                run_id,
+                bunch_id: bunch_core,
+                from: RingKind::Ps,
+                to: RingKind::Sps,
+            },
+            HadronEvent::WavefrontTransition {
+                run_id,
+                wavefront_idx: 1,
+                total_wavefronts: 2,
+                packages: vec!["hadron-cli".into(), "hadron-mcp".into()],
+            },
+            HadronEvent::BunchWavefrontAssigned {
+                run_id,
+                bunch_id: bunch_cli,
+                package_name: "hadron-cli".into(),
+                target_kind: CrateTargetKind::BinOnly {
+                    bin_names: vec!["hadron".into()],
+                },
+                wavefront_idx: 1,
+                total_wavefronts: 2,
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id: bunch_cli,
+                particle_id: p_cli,
+                module_name: "leaderboard_cmd".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Linac,
+                owned_paths: vec![PathBuf::from("crates/hadron-cli/src/leaderboard_cmd.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
+            },
+            HadronEvent::RingTransition {
+                run_id,
+                bunch_id: bunch_cli,
+                from: RingKind::Linac,
+                to: RingKind::Ps,
+            },
+            HadronEvent::CrossCrateBacktrack {
+                run_id,
+                from_package: "hadron-cli".into(),
+                upstream_package: "hadron-core".into(),
+                added_symbols: vec!["format_row".into()],
+                summary: "Added format_row helper".into(),
+            },
+        ];
+
+        let mut hud = HudState::new();
+        for (i, ev) in events.into_iter().enumerate() {
+            hud.apply_envelope(&FlightRecordEnvelope {
+                seq: (i + 1) as u64,
+                timestamp: now,
+                run_id,
+                event: ev,
+            });
+        }
+
+        assert!(hud.is_multi_crate());
+        assert_eq!(hud.active_wavefront_idx, 1);
+        assert_eq!(hud.total_wavefronts, 2);
+        assert_eq!(hud.cross_crate_backtracks, 1);
+        assert_eq!(
+            hud.distinct_packages(),
+            vec![
+                "hadron-core".to_string(),
+                "hadron-cli".to_string(),
+                "hadron-mcp".to_string()
+            ]
+        );
+
+        let core_row = hud.particles.iter().find(|p| p.id == p_core).unwrap();
+        let cli_row = hud.particles.iter().find(|p| p.id == p_cli).unwrap();
+        assert_eq!(core_row.package_name.as_deref(), Some("hadron-core"));
+        assert_eq!(core_row.wavefront_idx, Some(0));
+        assert_eq!(
+            core_row.ring,
+            RingKind::Sps,
+            "Wavefront 0 `hadron-core` particle must stay in SPS when Wavefront 1 `hadron-cli` transitions Linac->Ps!"
+        );
+        assert_eq!(cli_row.package_name.as_deref(), Some("hadron-cli"));
+        assert_eq!(cli_row.wavefront_idx, Some(1));
+        assert_eq!(cli_row.ring, RingKind::Ps);
     }
 }

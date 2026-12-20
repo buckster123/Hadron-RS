@@ -750,6 +750,8 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
         .map(|p| {
             json!({
                 "id": p.id,
+                "package_name": p.package_name,
+                "wavefront_idx": p.wavefront_idx,
                 "module_name": p.module_name,
                 "polarity": p.polarity,
                 "ring": p.ring,
@@ -812,6 +814,9 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
             "has_more_events": has_more_events,
             "total_orbits": hud.total_orbits,
             "total_tokens": hud.total_tokens,
+            "wavefronts": hud.wavefronts,
+            "active_wavefront_idx": hud.active_wavefront_idx,
+            "cross_crate_backtracks": hud.cross_crate_backtracks,
             "extracted_branch": hud.extracted_branch,
             "energy_summary": {
                 "mean_energy": mean_energy,
