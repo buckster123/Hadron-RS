@@ -14,6 +14,7 @@ pub mod immune;
 pub mod leaderboard;
 pub mod model;
 pub mod morphogen;
+pub mod observatory;
 pub mod ports;
 pub mod topology;
 pub mod vsm;
@@ -54,6 +55,13 @@ pub use model::{
     validate_particle_deletion_path, validate_particle_mutation_path,
 };
 pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, compute_mass, tick_morphogens};
+pub use observatory::{
+    BunchDeck3D, CameraPose, CollisionShockwave3D, CoulombFlare3D, DECK_ELEVATION_STEP,
+    ElementVisualPalette, OctantStation3D, ParticleBody3D, ProjectedPoint, RING_RADII, RingTrack3D,
+    SIBLING_DECK_OFFSET, SUPER_LHC_RADIUS, SceneSnapshot, SuperLhcTorus, TransferConduit3D, Vec3,
+    element_visual_palette, octant_polar_angle, project_hud_scene, render_scene_svg,
+    ring_track_radius,
+};
 pub use ports::{
     BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
     CrossCrateAmendmentPetition, CrossCrateSystem4Request, CrossCrateSystem4Response,
