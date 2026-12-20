@@ -257,6 +257,8 @@ pub struct VsmConfig {
     pub ast_hash_window: usize,
     pub max_healer_attempts: u32,
     pub max_s4_amendments: u32,
+    pub max_wavefront_crates: usize,
+    pub max_wavefront_backtracks: u32,
     pub pid: PidConfig,
 }
 
@@ -272,6 +274,8 @@ impl Default for VsmConfig {
             ast_hash_window: 8,
             max_healer_attempts: 3,
             max_s4_amendments: 2,
+            max_wavefront_crates: 4,
+            max_wavefront_backtracks: 1,
             pid: PidConfig::default(),
         }
     }

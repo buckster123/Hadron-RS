@@ -184,7 +184,22 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 - **Wire Event Extensions (`HadronEvent`)**:
   - `RunStarted` adds `#[serde(default)] reaction: Option<String>`.
   - `CoulombBarrierIgnited { run_id, bunch_id, particle_id, module_name, polarity, ring, orbit, from_tier, to_tier, model_id, trigger }`.
-  - `RfImpulseCompleted { run_id, ring, role, particle_id, module_name, polarity, model_id, element_tier, coulomb_ignited, tokens_used }` (enabling lossless per-element cross-section accounting across `Linac`, `PS`, `SPS`, `System 4`, and `LHC` in `HudState` and `RunDossier`).
+  - `RfImpulseCompleted { run_id, ring, role, particle_id, module_name, polarity, model_id, element_tier, coulomb_ignited, tokens_used }` (enabling lossless per-element cross-section accounting across `Linac`, `PS`, `SPS`, `System 4`, and `LHC` in `HudState`, `RunDossier`, and `RunComparison`).
+
+---
+
+## 4.8 `v0.7` Multi-Bunch Cross-Crate Wavefronts & `BinOnly` Target Contract (`D19`)
+
+- **CLI / MCP / `RunRequest` Multi-Crate Extensions**:
+  - `target_packages: Vec<String>` (`hadron run --packages <p1>,<p2>` / repeatable `--package`, MCP `target_packages?: string[]`)
+  - `wavefront_auto: bool` (`hadron run --wavefront auto`, MCP `wavefront?: "auto"`, bounded by `vsm.max_wavefront_crates = 4`)
+- **Kahn Topological Level-Sets (`crates/hadron-core/src/wavefront.rs`)**:
+  - Partitions selected workspace packages over normal/build workspace dependencies (`cargo metadata --no-deps`) into `Wavefront 0..W-1` (`CrateTargetKind::Lib` vs. `CrateTargetKind::BinOnly { bin_names }`).
+- **Wire Event Extensions (`HadronEvent`, all backward-compatible via `#[serde(default)]`)**:
+  - `ParticleSpawned` & `RingTransition` add `#[serde(default)] package_name: Option<String>` and `#[serde(default)] wavefront_idx: Option<usize>`.
+  - `SuperBunchPlanned { run_id, wavefronts: Vec<Vec<String>>, edges: Vec<(String, String)> }`.
+  - `WavefrontTransition { run_id, wavefront_idx: usize, total_wavefronts: usize, packages: Vec<String> }`.
+  - `CrossCrateBacktrack { run_id, from_package: String, upstream_package: String, added_symbols: Vec<String>, summary: String }` (capped at `vsm.max_wavefront_backtracks = 1`, guarded by `S3*` additive signature monotonicity).
 
 ---
 

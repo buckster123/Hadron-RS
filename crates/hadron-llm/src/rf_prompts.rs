@@ -27,10 +27,33 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         format!("{}/tests", ctx.crate_rel_dir.display())
     };
     let lib_path = format!("{src_prefix}/lib.rs");
+    let main_path = format!("{src_prefix}/main.rs");
+    let is_bin_only = ctx.target_kind.is_bin_only();
+    let primary_bin = ctx
+        .target_kind
+        .primary_bin_name()
+        .or(ctx.target_package.as_deref())
+        .unwrap_or("app");
 
     let system = match ctx.role {
         ModelRole::SpecArchitect => {
-            if ctx.repo_skeleton_summary.is_some() {
+            if is_bin_only {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Binary-Only Crate Mode `CrateTargetKind::BinOnly`, D19). \
+                     Target package `{}` is a BINARY-ONLY crate (`{main_path}`, binaries: {:?}) with NO library target — \
+                     NEVER create `{lib_path}`! CRITICAL S3* INVARIANT (`AmbientSymbolDeletion`): NEVER delete, rename, or \
+                     remove any pre-existing function, struct, enum, CLI subcommand enum variant, MCP tool handler, or `mod` \
+                     declaration in `{main_path}`! Keep 100% of existing behavior in `{main_path}` intact, add `mod <slice>;` \
+                     plus the thin CLI subcommand / JSON-RPC tool dispatch arm in `{main_path}` (`contract_paths: [\"{main_path}\"]`) \
+                     delegating to compiling `pub` function/struct `todo!()` stubs (prefix unused parameters with `_`) in a NEW \
+                     `{src_prefix}/<slice>.rs` (`matter_paths: [\"{src_prefix}/<slice>.rs\"]`), and assign a NEW integration test \
+                     `{tests_prefix}/<slice>_adversarial.rs` (`antimatter_paths: [\"{tests_prefix}/<slice>_adversarial.rs\"]`). \
+                     Include BOTH the updated `{main_path}` AND the new `{src_prefix}/<slice>.rs` stub file in `files` so `cargo check` \
+                     passes on Orbit 1. Never touch `Cargo.toml` or pre-existing `{tests_prefix}/*.rs`. Respond ONLY with a single valid JSON object.",
+                    ctx.target_package.as_deref().unwrap_or(primary_bin),
+                    ctx.target_kind.bin_names()
+                )
+            } else if ctx.repo_skeleton_summary.is_some() {
                 format!(
                     "You are Hadron-RS SpecAgent (Ring 1: LINAC — Brownfield RFQ Injector Mode, D16). You are injecting a \
                      new cohesive feature slice into an EXISTING Rust crate (`{}`). CRITICAL S3* INVARIANT \
@@ -68,22 +91,41 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             ctx.diff_line_cap
         ),
         ModelRole::AntimatterFalsifier => {
-            let import_hint = ctx
-                .target_package
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|p| format!(" (`use {}::...;`)", p.replace('-', "_")))
-                .unwrap_or_default();
-            format!(
-                "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
-                 implementation code. Write focused, high-signal adversarial Rust unit and `proptest` property tests \
-                 (~120–240 lines per test file) strictly inside your `owned_files` (`{tests_prefix}/*`) targeting edge cases and \
-                 invariants declared in `contract_files`. Import the crate using the exact `[package] name` in `Cargo.toml` \
-                 (replacing `-` with `_`){import_hint}. Only rely on `dev-dependencies` present in `Cargo.toml` (fall back to \
-                 deterministic `std` property/table tests if `proptest` is not listed in `Cargo.toml`). Ensure zero unused \
-                 imports or compiler warnings. Never add `#[ignore]` and never decrease assertion density. \
-                 Respond ONLY with a single valid JSON object."
-            )
+            if is_bin_only {
+                format!(
+                    "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter — Binary-Only Crate Mode, D19). \
+                     You NEVER see Matter's implementation code. Target package `{}` is `CrateTargetKind::BinOnly` (no library \
+                     target exists!), so NEVER write `use {}::...;` (causes `rustc E0432`!). Instead, write focused, hermetic \
+                     black-box integration tests (~100–220 lines) strictly inside your `owned_files` (`{tests_prefix}/*`) invoking \
+                     the compiled binary via `std::process::Command::new(env!(\"CARGO_BIN_EXE_{primary_bin}\"))` against isolated \
+                     temporary directories/files (`std::env::temp_dir()` or `tempfile` if listed in `Cargo.toml`) to verify CLI flags, \
+                     exit codes, stdout/JSON formatting, or newline-delimited stdio JSON-RPC behavior specified in `contract_files` \
+                     (`{main_path}` and `{src_prefix}/*.rs` contract signatures). Never make network calls, never add `#[ignore]`, \
+                     and ensure zero compiler/clippy warnings. Respond ONLY with a single valid JSON object.",
+                    ctx.target_package.as_deref().unwrap_or(primary_bin),
+                    ctx.target_package
+                        .as_deref()
+                        .unwrap_or(primary_bin)
+                        .replace('-', "_")
+                )
+            } else {
+                let import_hint = ctx
+                    .target_package
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|p| format!(" (`use {}::...;`)", p.replace('-', "_")))
+                    .unwrap_or_default();
+                format!(
+                    "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter). You NEVER see Matter's \
+                     implementation code. Write focused, high-signal adversarial Rust unit and `proptest` property tests \
+                     (~120–240 lines per test file) strictly inside your `owned_files` (`{tests_prefix}/*`) targeting edge cases and \
+                     invariants declared in `contract_files`. Import the crate using the exact `[package] name` in `Cargo.toml` \
+                     (replacing `-` with `_`){import_hint}. Only rely on `dev-dependencies` present in `Cargo.toml` (fall back to \
+                     deterministic `std` property/table tests if `proptest` is not listed in `Cargo.toml`). Ensure zero unused \
+                     imports or compiler warnings. Never add `#[ignore]` and never decrease assertion density. \
+                     Respond ONLY with a single valid JSON object."
+                )
+            }
         }
         ModelRole::Healer => {
             if ctx.polarity == Polarity::Antimatter {
@@ -160,7 +202,16 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         }
     }
 
-    // 0. Optional Brownfield RFQ Workspace Skeleton & Focus Files (`D16`)
+    // 0. Optional Brownfield RFQ Workspace Skeleton, Upstream Wavefront Deltas & Focus Files (`D16` / `D19`)
+    if let Some(up_md) = &ctx.upstream_delta_skeletons
+        && !up_md.trim().is_empty()
+    {
+        user.push_str(
+            "\n## Upstream Wavefront Delta Skeletons (Newly Promoted Sibling Crate APIs — D19)\n",
+        );
+        user.push_str(up_md);
+        user.push('\n');
+    }
     if let Some(skel_md) = &ctx.repo_skeleton_summary
         && !skel_md.trim().is_empty()
     {

@@ -5,6 +5,7 @@ use crate::model::{
     HeadFileBaseline, MorphogenState, Polarity, RepoSkeleton, RingKind, StructuredDiagnostic,
 };
 use crate::vsm::{AmendmentPetition, System4ArbitrationResponse, System4Verdict};
+use crate::wavefront::{CrateTargetKind, WorkspaceDag};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -142,6 +143,8 @@ pub struct BunchWorktrees {
 pub struct SandboxPackageScope {
     pub target_package: Option<String>,
     pub crate_rel_dir: PathBuf,
+    #[serde(default)]
+    pub target_kind: CrateTargetKind,
     pub is_brownfield: bool,
     pub is_multi_crate_workspace: bool,
     pub head_files: BTreeMap<PathBuf, HeadFileBaseline>,
@@ -152,6 +155,7 @@ impl SandboxPackageScope {
         Self {
             target_package: (!skel.target_package.is_empty()).then(|| skel.target_package.clone()),
             crate_rel_dir: skel.crate_rel_dir.clone(),
+            target_kind: skel.target_kind.clone(),
             is_brownfield: skel.is_brownfield,
             is_multi_crate_workspace: skel.is_multi_crate_workspace,
             head_files: skel.head_files.clone(),
@@ -262,6 +266,7 @@ pub trait SandboxPort: Send + Sync {
             workspace_root: workspace_path.to_path_buf(),
             target_package: target_package.unwrap_or_default().to_string(),
             crate_rel_dir: PathBuf::new(),
+            target_kind: CrateTargetKind::default(),
             is_brownfield: false,
             is_multi_crate_workspace: false,
             entry_rel_path: PathBuf::from("src/lib.rs"),
@@ -269,6 +274,14 @@ pub trait SandboxPort: Send + Sync {
             head_files: BTreeMap::new(),
             focus_files: focus_paths.to_vec(),
             rendered_summary: String::new(),
+        })
+    }
+
+    /// Deterministic Cargo workspace member DAG discovery (`cargo metadata --no-deps`, `D19`).
+    async fn index_workspace_dag(&self, workspace_path: &Path) -> Result<WorkspaceDag> {
+        Ok(WorkspaceDag {
+            workspace_root: workspace_path.to_path_buf(),
+            packages: Vec::new(),
         })
     }
 
@@ -439,7 +452,11 @@ pub struct RfPromptContext {
     #[serde(default)]
     pub crate_rel_dir: PathBuf,
     #[serde(default)]
+    pub target_kind: CrateTargetKind,
+    #[serde(default)]
     pub repo_skeleton_summary: Option<String>,
+    #[serde(default)]
+    pub upstream_delta_skeletons: Option<String>,
     #[serde(default)]
     pub focus_files: BTreeMap<PathBuf, String>,
     #[serde(default)]

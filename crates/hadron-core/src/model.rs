@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::config::ModelRole;
 use crate::error::{HadronError, Result};
 use crate::topology::ElementTier;
+use crate::wavefront::CrateTargetKind;
 
 /// Beam polarity modeled after CERN TI 2 / TI 8 counter-rotating injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -615,6 +616,8 @@ pub struct RepoSkeleton {
     pub workspace_root: PathBuf,
     pub target_package: String,
     pub crate_rel_dir: PathBuf,
+    #[serde(default)]
+    pub target_kind: CrateTargetKind,
     pub is_brownfield: bool,
     pub is_multi_crate_workspace: bool,
     pub entry_rel_path: PathBuf,
@@ -901,6 +904,33 @@ pub enum HadronEvent {
         coulomb_ignited: bool,
         tokens_used: u32,
     },
+    SuperBunchPlanned {
+        run_id: Uuid,
+        wavefronts: Vec<Vec<String>>,
+        edges: Vec<(String, String)>,
+    },
+    WavefrontTransition {
+        run_id: Uuid,
+        wavefront_idx: usize,
+        total_wavefronts: usize,
+        packages: Vec<String>,
+    },
+    BunchWavefrontAssigned {
+        run_id: Uuid,
+        bunch_id: Uuid,
+        package_name: String,
+        target_kind: CrateTargetKind,
+        wavefront_idx: usize,
+        total_wavefronts: usize,
+    },
+    CrossCrateBacktrack {
+        run_id: Uuid,
+        from_package: String,
+        upstream_package: String,
+        #[serde(default)]
+        added_symbols: Vec<String>,
+        summary: String,
+    },
     RunCompleted {
         run_id: Uuid,
         extracted: bool,
@@ -934,6 +964,10 @@ impl HadronEvent {
             | Self::ContractAmended { run_id, .. }
             | Self::CoulombBarrierIgnited { run_id, .. }
             | Self::RfImpulseCompleted { run_id, .. }
+            | Self::SuperBunchPlanned { run_id, .. }
+            | Self::WavefrontTransition { run_id, .. }
+            | Self::BunchWavefrontAssigned { run_id, .. }
+            | Self::CrossCrateBacktrack { run_id, .. }
             | Self::RunCompleted { run_id, .. } => *run_id,
         }
     }

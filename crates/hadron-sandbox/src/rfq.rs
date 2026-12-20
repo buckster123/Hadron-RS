@@ -6,9 +6,12 @@
 
 use crate::ast_audit;
 use crate::runner::{SandboxCommandSpec, run_sandboxed_command};
-use hadron_core::{HadronError, HeadFileBaseline, RepoSkeleton, Result};
+use hadron_core::{
+    CrateTargetKind, HadronError, HeadFileBaseline, RepoSkeleton, Result, WorkspaceDag,
+    WorkspacePackageMeta,
+};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -29,14 +32,27 @@ struct CargoPackage {
     name: String,
     manifest_path: String,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
     targets: Vec<CargoTarget>,
+    #[serde(default)]
+    dependencies: Vec<CargoDependency>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CargoTarget {
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     kind: Vec<String>,
     src_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CargoDependency {
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 pub async fn index_workspace(
@@ -129,11 +145,13 @@ pub async fn index_workspace(
         });
 
     let entry_rel_path = resolve_entry_rel_path(selected_pkg, &ws_root, &crate_rel_dir);
+    let target_kind = classify_target_kind(selected_pkg);
 
     let mut skel = RepoSkeleton {
         workspace_root: ws_root.clone(),
         target_package: selected_pkg.name.clone(),
         crate_rel_dir,
+        target_kind,
         is_brownfield: false,
         is_multi_crate_workspace,
         entry_rel_path,
@@ -145,6 +163,111 @@ pub async fn index_workspace(
 
     populate_skeleton_from_disk(&mut skel, task, focus_paths);
     Ok(skel)
+}
+
+/// Discovers the full Cargo workspace member dependency DAG (`cargo metadata --no-deps`, `D19`),
+/// recording only normal & build dependencies between workspace members (excluding `dev-dependencies`).
+pub async fn index_workspace_dag(
+    workspace_path: &Path,
+    shared_target_dir: &Path,
+    enable_landlock: bool,
+) -> Result<WorkspaceDag> {
+    if !workspace_path.exists() {
+        return Err(HadronError::Sandbox(format!(
+            "workspace_path '{}' does not exist",
+            workspace_path.display()
+        )));
+    }
+    let discovered_root = discover_outermost_cargo_root(workspace_path);
+    let spec = SandboxCommandSpec {
+        program: "cargo".to_string(),
+        args: vec![
+            "metadata".to_string(),
+            "--no-deps".to_string(),
+            "--format-version".to_string(),
+            "1".to_string(),
+        ],
+        cwd: discovered_root.clone(),
+        shared_target_dir: shared_target_dir.to_path_buf(),
+        extra_readonly_paths: Vec::new(),
+        proptest_cases: None,
+        timeout: Duration::from_secs(20),
+        enable_landlock,
+    };
+
+    let out = run_sandboxed_command(&spec).await?;
+    if !out.exit_ok {
+        return Err(HadronError::Sandbox(format!(
+            "`cargo metadata --no-deps` failed in '{}': {}",
+            discovered_root.display(),
+            out.stderr.trim()
+        )));
+    }
+    let meta: CargoMetadata = serde_json::from_str(&out.stdout)
+        .map_err(|e| HadronError::Sandbox(format!("failed parsing `cargo metadata` JSON: {e}")))?;
+
+    let ws_root = PathBuf::from(&meta.workspace_root);
+    let member_set: HashSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
+    let member_pkgs: Vec<&CargoPackage> = if member_set.is_empty() {
+        meta.packages.iter().collect()
+    } else {
+        meta.packages
+            .iter()
+            .filter(|p| member_set.contains(p.id.as_str()))
+            .collect()
+    };
+
+    let member_names: BTreeSet<String> = member_pkgs.iter().map(|p| p.name.clone()).collect();
+    let mut packages = Vec::with_capacity(member_pkgs.len());
+    for pkg in member_pkgs {
+        let manifest_abs = PathBuf::from(&pkg.manifest_path);
+        let crate_abs_dir = manifest_abs
+            .parent()
+            .unwrap_or(ws_root.as_path())
+            .to_path_buf();
+        let crate_rel_dir = crate_abs_dir
+            .strip_prefix(&ws_root)
+            .unwrap_or_else(|_| Path::new(""))
+            .to_path_buf();
+        let manifest_rel_path = manifest_abs
+            .strip_prefix(&ws_root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| {
+                if crate_rel_dir.as_os_str().is_empty() {
+                    PathBuf::from("Cargo.toml")
+                } else {
+                    crate_rel_dir.join("Cargo.toml")
+                }
+            });
+        let entry_rel_path = resolve_entry_rel_path(pkg, &ws_root, &crate_rel_dir);
+        let target_kind = classify_target_kind(pkg);
+
+        let mut workspace_deps: Vec<String> = pkg
+            .dependencies
+            .iter()
+            .filter(|d| d.kind.as_deref() != Some("dev"))
+            .filter(|d| member_names.contains(&d.name) && d.name != pkg.name)
+            .map(|d| d.name.clone())
+            .collect();
+        workspace_deps.sort();
+        workspace_deps.dedup();
+
+        packages.push(WorkspacePackageMeta {
+            name: pkg.name.clone(),
+            manifest_rel_path,
+            crate_rel_dir,
+            entry_rel_path,
+            target_kind,
+            description: pkg.description.clone(),
+            workspace_deps,
+        });
+    }
+    packages.sort_by(|a, b| a.name.cmp(&b.name));
+
+    Ok(WorkspaceDag {
+        workspace_root: ws_root,
+        packages,
+    })
 }
 
 fn discover_outermost_cargo_root(start: &Path) -> PathBuf {
@@ -264,11 +387,45 @@ fn has_lib_target(pkg: &CargoPackage) -> bool {
     })
 }
 
+fn classify_target_kind(pkg: &CargoPackage) -> CrateTargetKind {
+    let mut bin_names: Vec<String> = pkg
+        .targets
+        .iter()
+        .filter(|t| t.kind.iter().any(|k| k == "bin"))
+        .map(|t| {
+            if t.name.trim().is_empty() {
+                pkg.name.clone()
+            } else {
+                t.name.clone()
+            }
+        })
+        .collect();
+    bin_names.sort();
+    bin_names.dedup();
+
+    if has_lib_target(pkg) {
+        CrateTargetKind::Lib { bin_names }
+    } else if !bin_names.is_empty() {
+        CrateTargetKind::BinOnly { bin_names }
+    } else {
+        CrateTargetKind::Lib {
+            bin_names: Vec::new(),
+        }
+    }
+}
+
 fn resolve_entry_rel_path(pkg: &CargoPackage, ws_root: &Path, crate_rel_dir: &Path) -> PathBuf {
     for t in &pkg.targets {
         if t.kind
             .iter()
             .any(|k| k == "lib" || k == "rlib" || k == "proc-macro")
+            && let Ok(rel) = Path::new(&t.src_path).strip_prefix(ws_root)
+        {
+            return rel.to_path_buf();
+        }
+    }
+    for t in &pkg.targets {
+        if t.kind.iter().any(|k| k == "bin")
             && let Ok(rel) = Path::new(&t.src_path).strip_prefix(ws_root)
         {
             return rel.to_path_buf();
@@ -308,13 +465,31 @@ fn build_fallback_single_crate_skeleton(
         })
         .unwrap_or_default();
 
+    let has_lib = ws_root.join("src/lib.rs").is_file();
+    let has_main = ws_root.join("src/main.rs").is_file();
+    let (entry_rel_path, target_kind) = if !has_lib && has_main {
+        (
+            PathBuf::from("src/main.rs"),
+            CrateTargetKind::BinOnly {
+                bin_names: vec![if pkg_name.is_empty() {
+                    "app".to_string()
+                } else {
+                    pkg_name.clone()
+                }],
+            },
+        )
+    } else {
+        (PathBuf::from("src/lib.rs"), CrateTargetKind::default())
+    };
+
     let mut skel = RepoSkeleton {
         workspace_root: ws_root.to_path_buf(),
         target_package: pkg_name,
         crate_rel_dir: PathBuf::new(),
+        target_kind,
         is_brownfield: false,
         is_multi_crate_workspace: false,
-        entry_rel_path: PathBuf::from("src/lib.rs"),
+        entry_rel_path,
         manifest_rel_path: PathBuf::from("Cargo.toml"),
         head_files: BTreeMap::new(),
         focus_files: Vec::new(),

@@ -743,15 +743,33 @@ pub fn extract_head_file_baseline(source: &str, rel_path: &Path) -> Result<HeadF
         .filter(|b| b.kind == BetrayalKind::TestMuting)
         .count();
 
+    let is_main_entry = rel_path.file_name().and_then(|n| n.to_str()) == Some("main.rs");
     let mut pub_symbols = Vec::new();
     let mut mod_declarations = Vec::new();
-    collect_ambient_symbols(&parsed.items, "", &mut pub_symbols, &mut mod_declarations);
+    collect_ambient_symbols(
+        &parsed.items,
+        "",
+        is_main_entry,
+        &mut pub_symbols,
+        &mut mod_declarations,
+    );
     pub_symbols.sort();
     pub_symbols.dedup();
     mod_declarations.sort();
     mod_declarations.dedup();
 
-    let signature_stub = extract_subcontract_stub(source, rel_path).unwrap_or_default();
+    let mut signature_stub = extract_subcontract_stub(source, rel_path).unwrap_or_default();
+    if is_main_entry {
+        let bin_stub = extract_bin_entry_stub(&parsed.items);
+        if !bin_stub.is_empty() {
+            if signature_stub.is_empty() {
+                signature_stub = bin_stub;
+            } else {
+                signature_stub.push('\n');
+                signature_stub.push_str(&bin_stub);
+            }
+        }
+    }
 
     Ok(HeadFileBaseline {
         rel_path: rel_path.to_path_buf(),
@@ -769,6 +787,7 @@ pub fn extract_head_file_baseline(source: &str, rel_path: &Path) -> Result<HeadF
 fn collect_ambient_symbols(
     items: &[Item],
     prefix: &str,
+    include_top_level_private: bool,
     pub_symbols: &mut Vec<String>,
     mod_declarations: &mut Vec<String>,
 ) {
@@ -779,28 +798,41 @@ fn collect_ambient_symbols(
             format!("{kind} {prefix}::{ident}")
         }
     };
+    let should_keep = |vis: &Visibility| -> bool {
+        include_top_level_private || matches!(vis, Visibility::Public(_))
+    };
 
     for item in items {
         match item {
-            Item::Fn(f) if matches!(f.vis, Visibility::Public(_)) => {
+            Item::Fn(f) if should_keep(&f.vis) => {
                 pub_symbols.push(qualify("fn", &f.sig.ident));
             }
-            Item::Struct(s) if matches!(s.vis, Visibility::Public(_)) => {
+            Item::Struct(s) if should_keep(&s.vis) => {
                 pub_symbols.push(qualify("struct", &s.ident));
             }
-            Item::Enum(e) if matches!(e.vis, Visibility::Public(_)) => {
+            Item::Enum(e) if should_keep(&e.vis) => {
                 pub_symbols.push(qualify("enum", &e.ident));
+                if include_top_level_private {
+                    let enum_prefix = if prefix.is_empty() {
+                        e.ident.to_string()
+                    } else {
+                        format!("{prefix}::{}", e.ident)
+                    };
+                    for v in &e.variants {
+                        pub_symbols.push(format!("variant {enum_prefix}::{}", v.ident));
+                    }
+                }
             }
-            Item::Trait(t) if matches!(t.vis, Visibility::Public(_)) => {
+            Item::Trait(t) if should_keep(&t.vis) => {
                 pub_symbols.push(qualify("trait", &t.ident));
             }
-            Item::Type(t) if matches!(t.vis, Visibility::Public(_)) => {
+            Item::Type(t) if should_keep(&t.vis) => {
                 pub_symbols.push(qualify("type", &t.ident));
             }
-            Item::Const(c) if matches!(c.vis, Visibility::Public(_)) => {
+            Item::Const(c) if should_keep(&c.vis) => {
                 pub_symbols.push(qualify("const", &c.ident));
             }
-            Item::Static(st) if matches!(st.vis, Visibility::Public(_)) => {
+            Item::Static(st) if should_keep(&st.vis) => {
                 pub_symbols.push(qualify("static", &st.ident));
             }
             Item::Macro(m)
@@ -822,6 +854,7 @@ fn collect_ambient_symbols(
                         collect_ambient_symbols(
                             sub_items,
                             &mod_name,
+                            false,
                             pub_symbols,
                             mod_declarations,
                         );
@@ -831,6 +864,40 @@ fn collect_ambient_symbols(
             _ => {}
         }
     }
+}
+
+/// Extracts body-stripped top-level private item stubs for `src/main.rs` binary entry points (`D19`)
+/// so `RepoSkeleton` surfaces CLI `Commands` enums and handler signatures without leaking function bodies.
+fn extract_bin_entry_stub(items: &[Item]) -> String {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Item::Mod(m) if !is_subcontract_visible(&m.vis) && m.content.is_none() => {
+                out.push(format!("mod {};", m.ident));
+            }
+            Item::Struct(s) if !is_subcontract_visible(&s.vis) => {
+                let mut cloned = s.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                for field in &mut cloned.fields {
+                    retain_non_doc_attrs(&mut field.attrs);
+                }
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Enum(e) if !is_subcontract_visible(&e.vis) => {
+                let mut cloned = e.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                for v in &mut cloned.variants {
+                    retain_non_doc_attrs(&mut v.attrs);
+                }
+                out.push(cloned.to_token_stream().to_string());
+            }
+            Item::Fn(f) if !is_subcontract_visible(&f.vis) => {
+                out.push(format!("{};", f.sig.to_token_stream()));
+            }
+            _ => {}
+        }
+    }
+    out.join("\n")
 }
 
 /// Diffs any touched `HEAD` files against `head_files` and emits `BetrayalKind::AmbientSymbolDeletion`
@@ -933,4 +1000,145 @@ pub fn audit_ambient_preservation(
         }
     }
     findings
+}
+
+/// `S3*` Monotonicity Guard for Cross-Crate `System 4` Backtracking (`D19`):
+/// Verifies that every `pub` function signature, trait method signature, public struct field,
+/// enum variant, type alias, constant, and module declaration in `before_src` survives intact in
+/// `after_src` (allowing strictly additive items, new trait derives, or new `#[serde(default)]` fields).
+pub fn verify_additive_signature_preservation(
+    before_src: &str,
+    after_src: &str,
+    rel_path: &Path,
+) -> Result<Vec<BetrayalFinding>> {
+    let before_file: File = syn::parse_file(before_src).map_err(|e| {
+        HadronError::Sandbox(format!(
+            "syn failed parsing baseline upstream '{}': {e}",
+            rel_path.display()
+        ))
+    })?;
+    let after_file: File = syn::parse_file(after_src).map_err(|e| {
+        HadronError::Sandbox(format!(
+            "syn failed parsing amended upstream '{}': {e}",
+            rel_path.display()
+        ))
+    })?;
+
+    let mut before_sigs = std::collections::BTreeSet::new();
+    let mut after_sigs = std::collections::BTreeSet::new();
+    collect_monotonic_pub_signatures(&before_file.items, "", &mut before_sigs);
+    collect_monotonic_pub_signatures(&after_file.items, "", &mut after_sigs);
+
+    let mut findings = Vec::new();
+    for sig in &before_sigs {
+        if !after_sigs.contains(sig) {
+            findings.push(BetrayalFinding {
+                kind: BetrayalKind::AmbientSymbolDeletion,
+                file: rel_path.to_path_buf(),
+                line: 1,
+                detail: format!(
+                    "cross-crate S4 monotonicity violation: mutated or removed existing upstream signature `{sig}` in '{}'",
+                    rel_path.display()
+                ),
+            });
+        }
+    }
+    Ok(findings)
+}
+
+fn collect_monotonic_pub_signatures(
+    items: &[Item],
+    prefix: &str,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    let qual = |name: &str| -> String {
+        if prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{prefix}::{name}")
+        }
+    };
+    for item in items {
+        match item {
+            Item::Fn(f) if is_pub(&f.vis) => {
+                let mut sig = f.sig.clone();
+                for arg in &mut sig.inputs {
+                    if let syn::FnArg::Typed(pat_ty) = arg {
+                        *pat_ty.pat = syn::Pat::Wild(syn::PatWild {
+                            attrs: Vec::new(),
+                            underscore_token: Default::default(),
+                        });
+                    }
+                }
+                out.insert(format!("pub {}", qual(&sig.to_token_stream().to_string())));
+            }
+            Item::Struct(s) if is_pub(&s.vis) => {
+                let s_name = qual(&s.ident.to_string());
+                out.insert(format!("pub struct {s_name}"));
+                for (idx, field) in s.fields.iter().enumerate() {
+                    if is_pub(&field.vis) {
+                        let fname = field
+                            .ident
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| idx.to_string());
+                        out.insert(format!(
+                            "pub field {s_name}.{fname}: {}",
+                            field.ty.to_token_stream()
+                        ));
+                    }
+                }
+            }
+            Item::Enum(e) if is_pub(&e.vis) => {
+                let e_name = qual(&e.ident.to_string());
+                out.insert(format!("pub enum {e_name}"));
+                for v in &e.variants {
+                    out.insert(format!(
+                        "pub variant {e_name}::{}{}",
+                        v.ident,
+                        v.fields.to_token_stream()
+                    ));
+                }
+            }
+            Item::Trait(t) if is_pub(&t.vis) => {
+                let t_name = qual(&t.ident.to_string());
+                out.insert(format!("pub trait {t_name}"));
+                for ti in &t.items {
+                    if let TraitItem::Fn(tf) = ti {
+                        out.insert(format!(
+                            "pub trait_fn {t_name}::{}",
+                            tf.sig.to_token_stream()
+                        ));
+                    }
+                }
+            }
+            Item::Type(t) if is_pub(&t.vis) => {
+                out.insert(format!(
+                    "pub type {} = {}",
+                    qual(&t.ident.to_string()),
+                    t.ty.to_token_stream()
+                ));
+            }
+            Item::Const(c) if is_pub(&c.vis) => {
+                out.insert(format!(
+                    "pub const {}: {}",
+                    qual(&c.ident.to_string()),
+                    c.ty.to_token_stream()
+                ));
+            }
+            Item::Mod(m) if is_pub(&m.vis) => {
+                let m_name = qual(&m.ident.to_string());
+                out.insert(format!("pub mod {m_name}"));
+                if let Some((_, sub)) = &m.content {
+                    collect_monotonic_pub_signatures(sub, &m_name, out);
+                }
+            }
+            Item::Use(u) if is_pub(&u.vis) => {
+                let mut cloned = u.clone();
+                retain_non_doc_attrs(&mut cloned.attrs);
+                out.insert(cloned.to_token_stream().to_string());
+            }
+            _ => {}
+        }
+    }
 }

@@ -1578,3 +1578,283 @@ edition = "2024"
         hud.feed
     );
 }
+
+#[tokio::test]
+async fn real_rustc_binonly_crate_wires_main_dispatches_slice_and_runs_landlock_cargo_bin_exe_tests()
+ {
+    use async_trait::async_trait;
+    use hadron_core::{
+        BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, LlmPort, ModelDescriptor,
+        ModelRole, PlannedModule, ProviderKind, RfImpulseResponse, RfPromptContext,
+    };
+    use std::path::PathBuf;
+    use std::process::Command as StdCommand;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir = tmp.path().join("binonly_ws");
+    std::fs::create_dir_all(ws_dir.join("crates/core-lib/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("crates/cli-tool/src")).unwrap();
+
+    std::fs::write(
+        ws_dir.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"crates/core-lib\", \"crates/cli-tool\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/core-lib/Cargo.toml"),
+        "[package]\nname = \"core-lib\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/core-lib/src/lib.rs"),
+        "pub fn double(x: u32) -> u32 { x * 2 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/cli-tool/Cargo.toml"),
+        "[package]\nname = \"cli-tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ncore-lib = { path = \"../core-lib\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/cli-tool/src/main.rs"),
+        r#"enum Cmd {
+    Ping,
+}
+
+fn parse_cmd(arg: &str) -> Option<Cmd> {
+    match arg {
+        "ping" => Some(Cmd::Ping),
+        _ => None,
+    }
+}
+
+fn main() {
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    match parse_cmd(&arg) {
+        Some(Cmd::Ping) => println!("pong"),
+        None => std::process::exit(2),
+    }
+}
+"#,
+    )
+    .unwrap();
+    for args in [
+        &["init"][..],
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-m",
+            "init binonly workspace",
+        ][..],
+    ] {
+        assert!(
+            StdCommand::new("git")
+                .args(args)
+                .current_dir(&ws_dir)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    struct BinOnlyLlm {
+        linac_calls: AtomicU32,
+    }
+
+    #[async_trait]
+    impl LlmPort for BinOnlyLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<ModelDescriptor>> {
+            Ok(vec![ModelDescriptor {
+                id: "mock-binonly".into(),
+                display_name: None,
+                provider: ProviderKind::OpenAiCompat,
+                owned_by: Some("hadron-mock".into()),
+            }])
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &RfPromptContext,
+        ) -> hadron_core::Result<RfImpulseResponse> {
+            assert!(
+                ctx.target_kind.is_bin_only(),
+                "cli-tool must be detected as CrateTargetKind::BinOnly"
+            );
+            match ctx.role {
+                ModelRole::SpecArchitect => {
+                    let call = self.linac_calls.fetch_add(1, Ordering::SeqCst);
+                    let main_src = if call == 0 {
+                        // Orbit 1: accidentally deletes `Cmd::Ping` -> must be caught by main.rs S3* guard!
+                        r#"mod stats;
+enum Cmd {
+    Stats(u32),
+}
+fn main() {
+    println!("{}", stats::format_double(4));
+}
+"#
+                    } else {
+                        // Orbit 2: preserves `Cmd::Ping` & `parse_cmd` and wires `Cmd::Stats` -> `stats::format_double`!
+                        r#"mod stats;
+
+enum Cmd {
+    Ping,
+    Stats(u32),
+}
+
+fn parse_cmd(arg: &str, val: Option<&str>) -> Option<Cmd> {
+    match arg {
+        "ping" => Some(Cmd::Ping),
+        "stats" => val.and_then(|v| v.parse().ok()).map(Cmd::Stats),
+        _ => None,
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let first = args.next().unwrap_or_default();
+    let second = args.next();
+    match parse_cmd(&first, second.as_deref()) {
+        Some(Cmd::Ping) => println!("pong"),
+        Some(Cmd::Stats(n)) => println!("{}", stats::format_double(n)),
+        None => std::process::exit(2),
+    }
+}
+"#
+                    };
+                    Ok(RfImpulseResponse {
+                        summary: "Wire stats subcommand into cli-tool main.rs".into(),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("crates/cli-tool/src/main.rs"),
+                                content: main_src.into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("crates/cli-tool/src/stats.rs"),
+                                content:
+                                    "pub fn format_double(_n: u32) -> String { todo!() }\n".into(),
+                            },
+                        ],
+                        delete_files: Vec::new(),
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "Add stats subcommand".into(),
+                            contract_paths: vec![
+                                PathBuf::from("crates/cli-tool/src/main.rs"),
+                                PathBuf::from("crates/cli-tool/src/stats.rs"),
+                            ],
+                            modules: vec![PlannedModule {
+                                module_name: "stats".into(),
+                                matter_paths: vec![PathBuf::from("crates/cli-tool/src/stats.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "crates/cli-tool/tests/stats_adversarial.rs",
+                                )],
+                                depends_on: Vec::new(),
+                            }],
+                        }),
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 200,
+                    })
+                }
+                ModelRole::MatterCoder => Ok(RfImpulseResponse {
+                    summary: "Implement stats::format_double using core_lib::double".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/cli-tool/src/stats.rs"),
+                        content: "pub fn format_double(n: u32) -> String {\n    format!(\"double={}\", core_lib::double(n))\n}\n".into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 180,
+                }),
+                ModelRole::AntimatterFalsifier => Ok(RfImpulseResponse {
+                    summary: "Black-box CARGO_BIN_EXE_cli-tool tests under Landlock".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/cli-tool/tests/stats_adversarial.rs"),
+                        content: r#"use std::process::Command;
+
+#[test]
+fn cli_tool_preserves_ping_and_executes_stats_binary_under_landlock() {
+    let bin = env!("CARGO_BIN_EXE_cli-tool");
+    let ping = Command::new(bin).arg("ping").output().expect("exec ping");
+    assert!(ping.status.success());
+    assert_eq!(String::from_utf8_lossy(&ping.stdout).trim(), "pong");
+
+    let stats = Command::new(bin).args(["stats", "21"]).output().expect("exec stats");
+    assert!(stats.status.success());
+    assert_eq!(String::from_utf8_lossy(&stats.stdout).trim(), "double=42");
+}
+"#
+                        .into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 190,
+                }),
+                other => panic!("unexpected role in BinOnly E2E test: {other:?}"),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &CoherenceRequest,
+        ) -> hadron_core::Result<CoherenceVerdict> {
+            Ok(CoherenceVerdict {
+                coherence_score: 0.98,
+                rationale: "Verified BinOnly CLI subcommand".into(),
+                tokens_used: 80,
+            })
+        }
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(BinOnlyLlm {
+        linac_calls: AtomicU32::new(0),
+    });
+    let bus = Arc::new(BroadcastEventBus::default());
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Add `stats <n>` CLI subcommand printing double=<2n>".into(),
+            workspace_path: ws_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: Some("cli-tool".into()),
+            focus_paths: Vec::new(),
+            reaction: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(report.extracted);
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(
+        llm.linac_calls.load(Ordering::SeqCst),
+        2,
+        "Linac Orbit 1 deleting private `Cmd::Ping` in main.rs must be rejected by S3* AmbientSymbolDeletion"
+    );
+    assert!(ws_dir.join("crates/cli-tool/src/stats.rs").is_file());
+    assert!(
+        !ws_dir.join("crates/cli-tool/src/lib.rs").exists(),
+        "BinOnly extraction must never synthesize a spurious src/lib.rs"
+    );
+}

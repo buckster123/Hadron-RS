@@ -17,7 +17,8 @@ pub use rf_prompts::{
 mod tests {
     use super::*;
     use hadron_core::{
-        HadronError, ModelRole, MorphogenState, Polarity, ProviderKind, RfPromptContext, RingKind,
+        CrateTargetKind, HadronError, ModelRole, MorphogenState, Polarity, ProviderKind,
+        RfPromptContext, RingKind,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -168,7 +169,9 @@ Here is the bounded RF mutation:
             mass_ceiling_loc: 600,
             target_package: Some("hadron-tui".into()),
             crate_rel_dir: PathBuf::from("crates/hadron-tui"),
+            target_kind: CrateTargetKind::default(),
             repo_skeleton_summary: None,
+            upstream_delta_skeletons: None,
             focus_files,
             s4_binding_ruling: Some("Return 0 on empty input".into()),
         };
@@ -304,5 +307,69 @@ Here is the bounded RF mutation:
         let (j_text, j_tok) = parse_gemini_sse_or_json_body(single_json).unwrap();
         assert_eq!(j_text, r#"{"ok":true}"#);
         assert_eq!(j_tok, 512);
+    }
+
+    #[test]
+    fn bin_only_prompts_instruct_cargo_bin_exe_and_forbid_lib_rs_creation() {
+        let mut ctx = RfPromptContext {
+            role: ModelRole::SpecArchitect,
+            model_id: "gemini-4-carbon".into(),
+            temperature: 0.2,
+            diff_line_cap: 350,
+            task_goal: "Add hadron leaderboard CLI subcommand".into(),
+            module_name: "contract::root".into(),
+            ring: RingKind::Linac,
+            polarity: Polarity::Neutral,
+            contract_files: BTreeMap::new(),
+            owned_files: BTreeMap::new(),
+            active_diagnostics: vec![],
+            recalled_memories: vec![],
+            morphogens: MorphogenState::default(),
+            request_mitosis: false,
+            cytokinesis_stem: None,
+            allowed_owned_paths: vec![],
+            mass_ceiling_loc: 600,
+            target_package: Some("hadron-cli".into()),
+            crate_rel_dir: PathBuf::from("crates/hadron-cli"),
+            target_kind: CrateTargetKind::BinOnly {
+                bin_names: vec!["hadron".into()],
+            },
+            repo_skeleton_summary: Some("enum Commands { Doctor, Dossier }".into()),
+            upstream_delta_skeletons: Some(
+                "### `hadron-core` (`crates/hadron-core/src/leaderboard.rs`)\n```rust\npub fn build_leaderboard() -> String;\n```"
+                    .into(),
+            ),
+            focus_files: BTreeMap::new(),
+            s4_binding_ruling: None,
+        };
+
+        let linac_prompt = build_rf_cavity_prompt(&ctx);
+        assert!(linac_prompt.system.contains("BINARY-ONLY"));
+        assert!(
+            linac_prompt
+                .system
+                .contains("crates/hadron-cli/src/main.rs")
+        );
+        assert!(
+            linac_prompt
+                .system
+                .contains("NEVER create `crates/hadron-cli/src/lib.rs`")
+        );
+        assert!(
+            linac_prompt
+                .user
+                .contains("Upstream Wavefront Delta Skeletons")
+        );
+        assert!(linac_prompt.user.contains("pub fn build_leaderboard()"));
+
+        ctx.role = ModelRole::AntimatterFalsifier;
+        ctx.polarity = Polarity::Antimatter;
+        let anti_prompt = build_rf_cavity_prompt(&ctx);
+        assert!(anti_prompt.system.contains("CARGO_BIN_EXE_hadron"));
+        assert!(
+            anti_prompt
+                .system
+                .contains("NEVER write `use hadron_cli::...;`")
+        );
     }
 }

@@ -16,6 +16,7 @@ pub mod morphogen;
 pub mod ports;
 pub mod topology;
 pub mod vsm;
+pub mod wavefront;
 
 pub use compare::{
     ElementCrossSectionDelta, RingComparisonBreakdown, RingMetricsDelta, RunComparison,
@@ -64,4 +65,8 @@ pub use vsm::{
     System4GateTracker, System4Verdict, is_contract_boundary_error,
     record_ast_hash_and_check_cycle, sanitize_amendment_petition, schedule_bunch_particles,
     source_references_any_symbol,
+};
+pub use wavefront::{
+    CrateTargetKind, SuperBunchPlan, WavefrontLevel, WorkspaceDag, WorkspacePackageMeta,
+    plan_kahn_wavefronts, short_package_badge,
 };
