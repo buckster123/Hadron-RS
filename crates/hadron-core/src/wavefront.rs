@@ -544,12 +544,30 @@ pub fn select_wavefront_packages_bm25(
     candidates.truncate(cap);
 
     let mut selected: BTreeSet<String> = candidates.into_iter().collect();
-    let mut structural_required: BTreeSet<String> = pinned_packages.clone();
+    let mut bridge_required: BTreeSet<String> = BTreeSet::new();
 
-    // 2. Shared upstream library closure (`score >= 0.20 * max_score` when `>= 2` selected crates depend on it).
+    // 2. Shared upstream library closure (`score >= 0.20 * max_score` when `>= 2` selected crates
+    //    depend on an upstream `Lib` AND `selected` does not already include a shared upstream `Lib`).
     let shared_floor = SHARED_UPSTREAM_RATIO * max_score;
     let snapshot_selected: Vec<String> = selected.iter().cloned().collect();
-    if snapshot_selected.len() >= 2 {
+    let already_has_shared_upstream = dag
+        .packages
+        .iter()
+        .filter(|pkg| !pkg.target_kind.is_bin_only() && selected.contains(&pkg.name))
+        .any(|pkg| {
+            snapshot_selected
+                .iter()
+                .filter(|down| {
+                    *down != &pkg.name
+                        && reachable_map
+                            .get(*down)
+                            .is_some_and(|ups| ups.contains(&pkg.name))
+                })
+                .count()
+                >= 2
+        });
+
+    if snapshot_selected.len() >= 2 && !already_has_shared_upstream && selected.len() < cap {
         let mut shared_upstreams: Vec<String> = dag
             .packages
             .iter()
@@ -573,9 +591,8 @@ pub fn select_wavefront_packages_bm25(
             let sb = raw_scores.get(b).copied().unwrap_or(0.0);
             sb.total_cmp(&sa).then_with(|| a.cmp(b))
         });
-        for up in shared_upstreams {
-            structural_required.insert(up.clone());
-            selected.insert(up);
+        if let Some(best_up) = shared_upstreams.into_iter().next() {
+            selected.insert(best_up);
         }
     }
 
@@ -599,14 +616,15 @@ pub fn select_wavefront_packages_bm25(
             }
             if let Some(bridges) = find_best_bridge_chain(down, up, &direct_deps, &raw_scores) {
                 for b in bridges {
-                    structural_required.insert(b.clone());
+                    bridge_required.insert(b.clone());
                     selected.insert(b);
                 }
             }
         }
     }
 
-    // 4. Enforce `max_crates` ceiling while prioritizing `--focus`-pinned & structural upstream/bridge crates.
+    // 4. Enforce `max_crates` ceiling while strictly preserving `--focus` pins & explicit package mentions
+    //    ahead of bridge closure and lower-scoring candidates.
     if selected.len() > cap {
         let mut ordered: Vec<String> = selected.into_iter().collect();
         ordered.sort_by(|a, b| {
@@ -614,9 +632,14 @@ pub fn select_wavefront_packages_bm25(
                 .contains(b)
                 .cmp(&pinned_packages.contains(a))
                 .then_with(|| {
-                    structural_required
+                    explicit_mentions
                         .contains(b)
-                        .cmp(&structural_required.contains(a))
+                        .cmp(&explicit_mentions.contains(a))
+                })
+                .then_with(|| {
+                    bridge_required
+                        .contains(b)
+                        .cmp(&bridge_required.contains(a))
                 })
                 .then_with(|| {
                     let sa = raw_scores.get(a).copied().unwrap_or(0.0);
