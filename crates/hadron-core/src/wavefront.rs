@@ -449,14 +449,15 @@ pub fn select_wavefront_packages_bm25(
     let task_lower = task.to_ascii_lowercase();
 
     let mut raw_scores: BTreeMap<String, f64> = BTreeMap::new();
+    let mut explicit_mentions: BTreeSet<String> = BTreeSet::new();
     let mut max_score = 0.0f64;
 
     for (idx, pkg) in dag.packages.iter().enumerate() {
-        let exact_pkg_idf = if contains_exact_package_mention(&task_lower, &pkg.name) {
-            unique_pkg_idf
-        } else {
-            0.0
-        };
+        let is_mentioned = contains_exact_package_mention(&task_lower, &pkg.name);
+        if is_mentioned {
+            explicit_mentions.insert(pkg.name.clone());
+        }
+        let exact_pkg_idf = if is_mentioned { unique_pkg_idf } else { 0.0 };
         let pkg_identity_score = slug_scores[idx].max(exact_pkg_idf);
         let mut total = WEIGHT_PKG_IDENTITY * pkg_identity_score
             + WEIGHT_EXPORTED_SYMBOLS * symbol_scores[idx]
@@ -509,14 +510,22 @@ pub fn select_wavefront_packages_bm25(
         })
         .collect();
 
-    // 1. Primary knee threshold (`score >= 0.35 * max_score`) + `--focus` pins.
-    let knee_floor = KNEE_THRESHOLD_RATIO * max_score;
+    // 1. Primary knee threshold (`0.35 * max_score`; tightened to `0.55 * max_score` for unmentioned
+    //    tangent crates when the prompt explicitly names target packages) + `--focus` pins.
+    let base_knee_floor = KNEE_THRESHOLD_RATIO * max_score;
+    let unmentioned_knee_floor = if explicit_mentions.is_empty() {
+        base_knee_floor
+    } else {
+        0.55 * max_score
+    };
     let mut candidates: Vec<String> = dag
         .packages
         .iter()
         .filter(|p| {
+            let sc = raw_scores.get(&p.name).copied().unwrap_or(0.0);
             pinned_packages.contains(&p.name)
-                || raw_scores.get(&p.name).copied().unwrap_or(0.0) >= knee_floor
+                || (explicit_mentions.contains(&p.name) && sc >= base_knee_floor)
+                || sc >= unmentioned_knee_floor
         })
         .map(|p| p.name.clone())
         .collect();
