@@ -328,7 +328,7 @@ impl SandboxPort for LocalSandboxAdapter {
                 clippy_args.push(pkg.to_string());
             }
             if include_tests {
-                clippy_args.push("--tests".to_string());
+                clippy_args.push("--all-targets".to_string());
             }
             let clippy_spec = runner::SandboxCommandSpec {
                 program: "cargo".to_string(),

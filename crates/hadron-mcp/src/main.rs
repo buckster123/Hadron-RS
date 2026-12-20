@@ -1,3 +1,5 @@
+mod leaderboard_tool;
+
 use anyhow::Result;
 use chrono::Utc;
 use hadron_cerebro::build_memory_adapter;
@@ -190,7 +192,7 @@ async fn write_frame(stdout_tx: &Mutex<tokio::io::Stdout>, val: &Value) -> Resul
     Ok(())
 }
 
-fn tool_ok(id: &Value, payload: Value) -> Value {
+pub(crate) fn tool_ok(id: &Value, payload: Value) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -204,7 +206,7 @@ fn tool_ok(id: &Value, payload: Value) -> Value {
     })
 }
 
-fn tool_err(id: &Value, message: impl Into<String>) -> Value {
+pub(crate) fn tool_err(id: &Value, message: impl Into<String>) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -936,6 +938,10 @@ async fn handle_abort(state: &ServerState, id: &Value, args: &Value) -> Value {
 }
 
 fn handle_status(state: &ServerState, id: &Value, args: &Value) -> Value {
+    if args["leaderboard"].as_bool().unwrap_or(false) {
+        return leaderboard_tool::handle_leaderboard_status(&state.config.data_dir, id, args);
+    }
+
     if let Some(run_str) = args["run_id"]
         .as_str()
         .or_else(|| args["bunch_id"].as_str())
@@ -1175,11 +1181,14 @@ fn advertised_tools() -> Value {
         },
         {
             "name": "hadron_status",
-            "description": "Inspect active or most recent Hadron accelerator run, rings, EnergyVectors, Morphogens, and VSM S3 PID state.",
+            "description": "Inspect active or most recent Hadron accelerator run, rings, EnergyVectors, Morphogens, VSM S3 PID state, or deterministic multi-run leaderboard.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "run_id": { "type": "string", "description": "Optional UUID of specific run" }
+                    "run_id": { "type": "string", "description": "Optional UUID of specific run" },
+                    "leaderboard": { "type": "boolean", "description": "When true, return deterministic multi-run leaderboard across recorded flight logs" },
+                    "limit": { "type": "integer", "description": "Optional top-N row truncation limit when leaderboard is true" },
+                    "workspace_path": { "type": "string", "description": "Optional workspace path whose `.hadron/runs` flight logs are merged and preferred on run_id collision" }
                 }
             }
         },

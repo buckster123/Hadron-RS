@@ -1,3 +1,5 @@
+mod leaderboard_cmd;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use hadron_cerebro::{
@@ -200,6 +202,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Render a deterministic multi-run leaderboard across recorded flight logs
+    Leaderboard {
+        /// Optional workspace path whose `.hadron/runs/` flight logs should be included
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Optional top-N row truncation limit
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Emit pretty-printed JSON instead of Markdown
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -312,6 +326,11 @@ async fn main() -> Result<()> {
             compare,
             json,
         } => cmd_dossier(&cfg, workspace, run.as_deref(), compare.as_deref(), json),
+        Commands::Leaderboard {
+            workspace,
+            limit,
+            json,
+        } => leaderboard_cmd::cmd_leaderboard(&cfg, workspace, limit, json),
     }
 }
 

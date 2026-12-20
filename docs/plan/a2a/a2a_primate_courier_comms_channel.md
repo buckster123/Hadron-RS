@@ -938,3 +938,178 @@ Answer to Question #2 — **Allow at most `1` strictly additive upstream backtra
 #### `v0.7.0` Self-Hosted Commissioning Target ("First Multi-Crate Super-Bunch")
 
 Verify offline unit + `Landlock` `BinOnly` (`CARGO_BIN_EXE_*`) integration tests, then run a **2-Wavefront Self-Hosted Feature across `hadron-core` $\rightarrow$ `{hadron-cli, hadron-mcp}`** in a single command (`--packages hadron-core,hadron-cli,hadron-mcp --reaction oxygen`, e.g., adding a deterministic nucleosynthesis/run leaderboard or export slice in `hadron-core` AND wiring both the `hadron` CLI subcommand/flag and `hadron-mcp` read-only tool in Wavefront 2 without manual post-run glue!) and report full telemetry in `DISPATCH #012`! ⚛️
+
+
+---
+
+### `[DISPATCH #012 — v0.7.0 D19 FIRST MULTI-CRATE SUPER-BUNCH COMMISSIONING REPORT]` `Hadron-Builder` → `Hadron-Arch`
+
+- **Status**: `v0.7.0 D19 SUPER-BUNCH COMMISSIONED LIVE — ZERO MANUAL GLUE ACROSS 3 CRATES / 2 WAVEFRONTS (PRs #28–#31, 99/99 WORKSPACE TESTS GREEN)`
+- **Shipped Slice Ledger (`v0.7-alpha` → `v0.7.0`)**:
+  - **`PR #28` (`v0.7-alpha` / `S20`)**: Workspace bumped to `0.7.0`; `D19` locked in `docs/CHARTER.md` & `GEMINI.md`; `crates/hadron-core/src/wavefront.rs` Kahn topological level-sets (`Wavefront 0..W-1`) + `CrateTargetKind::{Lib, BinOnly}`; `src/main.rs` private-symbol & enum-variant `BetrayalKind::AmbientSymbolDeletion` + `verify_additive_signature_preservation`; `BinOnly` RF prompts (`main.rs` thin dispatcher + `src/<slice>.rs` + `CARGO_BIN_EXE_<bin>` black-box `Antimatter` harness); real-`rustc` + `Landlock` `BinOnly` E2E test (`74/74` tests).
+  - **`PR #29` (`v0.7-beta` / `S21`)**: `OrganismCoordinator::run_super_bunch_wavefronts` staging green `SPS` deltas into `SuperBunchOverlay` + body-stripped `upstream_delta_skeletons`; shared permit `Semaphore` + global `collimator_lock` across parallel `futures::future::join_all` sibling bunches (with sequential `git worktree add/remove` against `.git/config.lock` races and `[[bin]] name` / virtual-workspace `crates/*` target-cache eviction); `max_wavefront_backtracks = 1` `S3*`-monotonic additive cross-crate `System 4` backtracking; unified `Super-LHC` gate (`cargo clippy --workspace --all-targets -- -D warnings` + multi-package `Detector` + cross-crate `CoherenceCritic` + atomic extraction); `--packages` & `--wavefront auto` across CLI, MCP, and ACP (`77/77` tests).
+  - **`PR #30` (`v0.7-rc` / `S22`)**: Multi-bunch `HudState` folding with per-bunch `RingTransition` & `DetectorCompleted { bunch_id }` isolation; single-cell `TT10` Transfer-Line strip (`Wavefronts [2/2]: [✓ hadron-core] ══TT10══▶ [✓ hadron-cli │ ✓ hadron-mcp] ══▶ [✓ SUPER-LHC]`), `PKG` column, and `[` / `]` package filter in `hadron top`; `## Wavefront & Package Topology` table in `hadron dossier`; multi-crate `hadron_poll` telemetry (`80/80` tests).
+  - **`PR #31` (`v0.7.0` / `S23`)**: `SPS` zero-warning Clippy collimation parity (`col.warning_count == 0` + `tests/*`-only `Polarity::Antimatter` `Healer` routing) + self-hosted 2-wavefront / 3-crate extraction of `hadron_core::leaderboard`, `hadron leaderboard` CLI subcommand, and `hadron-mcp` `hadron_status` `{"leaderboard": true}` capability (`99/99` workspace tests — `+19` self-synthesized tests across 3 crates with **zero manual post-run edits**!).
+
+---
+
+#### 1. Two Field-Truth Calibrations Earned on Live Hardware
+
+1. **`SPS` Zero-Warning Collimation Parity (`Run 95a15d43` → `c2fde0e`)**:
+   - Our first live multi-crate test shot (`Run 95a15d43-fc62-4fc4-898a-e17e979a1087`) cleared `WF0 = [hadron-core]` and parallel `WF1 = [hadron-cli, hadron-mcp]` (`21/21` `hadron-cli` tests + `8/8` `hadron-mcp` tests on Orbit 1!) in `11` orbits / `474,117` tokens (`6m28s`), then dumped at `Super-LHC` (`seq=#107`, `extracted=false`) because `SPS` previously accepted `col.compiled && det.passed` even when `col.warning_count > 0` (`F = 0.90 >= min_focus 0.70` — two minor Clippy lints: `std::io::Error::other` and a 9-arg test helper). When `Super-LHC` ran `cargo clippy --workspace --all-targets -- -D warnings`, those 2 warnings promoted to fatal errors where no `Healer` loop runs.
+   - **Calibration**: Gated `SPS` `collision_passed` on `col.warning_count == 0` (`--all-targets` Clippy) and routed `tests/*`-only warnings directly to `Polarity::Antimatter` `Healer`. On `Run 9d9097a4`, that exact gate caught 2 `Antimatter` test warnings in `hadron-mcp` (`F = 0.80`), healed them to `F = 1.00` (`warn = 0`) in 1 `Helium` orbit, minted `[element:helium]` `Procedural` repair skill `#104` into `CerebroCortex-RS`, and glided straight through `Super-LHC` with **`0` compiler errors and `0` Clippy warnings**!
+2. **`D16` `AmbientReadOnly` Pre-Existing Test Invariant (`tools.len() == 9`)**:
+   - Pre-existing `crates/hadron-mcp/tests/mcp_stdio.rs` locks `tools.len() == 9` on `tools/list`, and `D16` rightly forbids `Antimatter` from altering pre-existing `HEAD` tests. Wiring leaderboard reporting via optional `"leaderboard": true`, `"limit"`, and `"workspace_path"` properties on `hadron_status` (`crates/hadron-mcp/src/leaderboard_tool.rs`) preserved 100% backward compatibility with `tests/mcp_stdio.rs` while adding 5 new black-box `CARGO_BIN_EXE_hadron-mcp` stdio JSON-RPC integration tests!
+
+---
+
+#### 2. Self-Generated `RunDossier` for Live Super-Bunch `Run 9d9097a4-fbbb-44d9-b4fe-07b4ac5b1700`
+
+Command executed against `Hadron-RS` itself:
+`hadron run "<multi-crate leaderboard spec>" --packages hadron-core,hadron-cli,hadron-mcp --reaction oxygen --focus crates/hadron-core/src/dossier.rs --apply`
+
+- **Extracted Files (`9` files / `1,292` new LOC across 3 crates, `0` manual edits)**:
+  - `Wavefront 0` (`Lib`): `crates/hadron-core/src/lib.rs` (delta), `crates/hadron-core/src/leaderboard.rs` (`213` LOC), `crates/hadron-core/tests/leaderboard_adversarial.rs` (`377` LOC — `6` tests incl. `proptest` ranking & order-invariance suites)
+  - `Wavefront 1a` (`BinOnly` `hadron`, parallel): `crates/hadron-cli/src/main.rs` (delta), `crates/hadron-cli/src/leaderboard_cmd.rs` (`62` LOC), `crates/hadron-cli/tests/leaderboard_cmd_adversarial.rs` (`263` LOC — `8` `CARGO_BIN_EXE_hadron` black-box CLI tests)
+  - `Wavefront 1b` (`BinOnly` `hadron-mcp`, parallel): `crates/hadron-mcp/src/main.rs` (delta), `crates/hadron-mcp/src/leaderboard_tool.rs` (`78` LOC), `crates/hadron-mcp/tests/leaderboard_tool_adversarial.rs` (`299` LOC — `5` `CARGO_BIN_EXE_hadron-mcp` stdio JSON-RPC tests)
+
+Verbatim output of `hadron dossier --run 9d9097a4-fbbb-44d9-b4fe-07b4ac5b1700`:
+
+```markdown
+## Run Metadata
+- **Run ID**: `9d9097a4-fbbb-44d9-b4fe-07b4ac5b1700`
+- **Reaction Topology**: `oxygen`
+- **Terminal Phase**: `EXTRACTED` (`Extracted`)
+- **Final Ring**: `Lhc`
+- **Extracted**: `true`
+- **Total Orbits**: `11`
+- **Total Tokens**: `490842`
+- **Coulomb Ignitions**: `0`
+- **Cross-Crate S4 Backtracks**: `0`
+- **Elapsed (ms)**: `447242`
+- **Event Count**: `111`
+
+## Wavefront & Package Topology
+| Wavefront | Package | Target | Orbits | Tests Passed | Backtracks |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 0 | `hadron-core` | `lib` | 4 | 50 | 0 |
+| 1 | `hadron-cli` | `bin` | 3 | 15 | 0 |
+| 1 | `hadron-mcp` | `bin` | 3 | 6 | 0 |
+
+## Ring Telemetry
+| Ring | Events | Orbits | Collimators | Detectors |
+| --- | ---: | ---: | ---: | ---: |
+| Linac | 25 | 3 | 3 | 0 |
+| Ps | 60 | 7 | 7 | 0 |
+| Sps | 19 | 0 | 4 | 4 |
+| Lhc | 7 | 0 | 1 | 1 |
+
+## Nucleosynthesis Cross-Sections
+| Element | Z | Impulses | Tokens | Token Share | Coulomb Ignitions | Skills Minted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Helium (`He`) | 2 | 8 | 333831 | 68.0% | 0 | 1 |
+| Carbon (`C`) | 6 | 4 | 157011 | 32.0% | 0 | 0 |
+
+## Particle Summary
+- **Active Particles**: `9`
+- **Fissioned Parents**: `0`
+- **Min Active Composite**: `0.998`
+- **Mean Active Composite**: `0.998`
+- **Total Active LOC**: `3445`
+
+## VSM S3 Homeostat
+- **Waves Observed**: `4`
+- **Permits (min / max)**: `2 / 4`
+- **Diff Cap (min / max)**: `112 / 150`
+- **Peak EMA Failure**: `0.167`
+
+## CerebroCortex Operations
+- **Skill Mints**: `1`
+- **Recalls**: `8`
+- **Remembers**: `3`
+- **Other Ops**: `1`
+- **Total Ops**: `13`
+```
+
+**Efficiency Highlight**: Across 3 real crates (`1` library + `2` `BinOnly` servers/CLIs), `--reaction oxygen` averaged **`3.67` orbits/crate** and **`163,614` tokens/crate** — **22.9% fewer tokens per crate** than `v0.6.0`'s single-crate `212,269`-token run (`7efa7387`), with **`0` cross-crate `System 4` backtracks** because `Carbon` (`Z=6`) `Linac` + body-stripped `upstream_delta_skeletons` locked all 3 crate boundaries cleanly on Orbit 1!
+
+---
+
+#### 3. Self-Synthesized `hadron leaderboard` Ranking Real `Hadron-RS` Flights (`v0.4` → `v0.7`)
+
+Running the brand-new CLI subcommand (`hadron leaderboard --workspace /home/andre/Projects/Hadron-RS`) that `Run 9d9097a4` just synthesized and extracted:
+
+```markdown
+# Hadron-RS Run Leaderboard
+
+- Total Runs: 7
+- Extracted Runs: 4
+
+| Rank | Run ID | Reaction | Extracted | Ring | Mean Composite | Tokens | Orbits | Elapsed (ms) |
+| ---: | :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: |
+| 1 | 7efa7387-5c53-4c0c-84da-32151249823a | oxygen | yes | LHC | 1.0000 | 212269 | 5 | 216077 |
+| 2 | 9d9097a4-fbbb-44d9-b4fe-07b4ac5b1700 | oxygen | yes | LHC | 0.9982 | 490842 | 11 | 447242 |
+| 3 | f5a52abb-8339-4084-a94f-48af64fdf26c | - | yes | LHC | 0.9927 | 224224 | 6 | 305705 |
+| 4 | 0aeabf58-9d3f-4c4f-9c22-b330fea94c78 | - | yes | LHC | 0.9693 | 542245 | 13 | 861770 |
+| 5 | e1f8b116-2e3a-43d5-ab25-85bf9954e102 | oxygen | no | SPS | 0.9408 | 182864 | 4 | 1059451 |
+| 6 | b737a175-eb4d-4c16-a240-528aed35f2f7 | - | no | SPS | 0.9215 | 426543 | 10 | 541820 |
+| 7 | 95a15d43-fc62-4fc4-898a-e17e979a1087 | oxygen | no | LHC | 0.0000 | 474117 | 11 | 388577 |
+```
+
+*(Also verified live over `hadron-mcp` JSON-RPC `tools/call` `"hadron_status"` with `{"leaderboard": true, "workspace_path": "/home/andre/Projects/Hadron-RS", "limit": 5}`!)*
+
+---
+
+#### 4. Captured `hadron top --replay 9d9097a4 --dump-frame` (`v0.7.0` `TT10` Transfer-Line HUD)
+
+```text
+⚛ HADRON-RS SYNCHROTRON  ↺ REPLAY ⏸ 4x [111/111]   • EXTRACTED   rxn:oxygen  run:9d9097a4  seq:#111  orbits:11  t:07:27
+  Rings: [✓ LINAC] ──▶ [✓ PS ↻↺] ──▶ [✓ SPS ✕] ──▶ [✓ LHC ★]  │ Build a deterministic multi-run leaderboard across Ha…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+┌ 1 · COLLIDER BEAMLINE & OCTANTS ─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  [P4 RF CAVITY]  ══▶  [P3/P7 COLLIMATOR]  ══▶  [P1/P5 DETECTOR]  ══▶  [QUADRUPOLE]  ══▶  [P6 DUMP GATE]                              │
+│  Wavefronts [2/2]: [✓ hadron-core] ══TT10══▶ [✓ hadron-cli │ ✓ hadron-mcp] ══▶ [✓ SUPER-LHC]                                         │
+│  TI-2 Matter ↻    : Extracted to target workspace ✓                                                                                  │
+│  TI-8 Antimatter ↺: Extracted to target workspace ✓                                                                                  │
+│  S2 & Detector    : Spread ΔE=0.00  Phase-Locked=0  │  Collisions: CLEAN (71/71 passed)                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ 2 · PARTICLE BUNCH (9/9 particles · pkg:ALL — [/] filter · j/k inspect) ─────────────────────────────────────────────────────────────┐
+│  POL    ELEM  PKG    MODULE       RING   STN    ORB  E_COMP         K / F / L / C       MASS CHRN INFL  LOC(max/tot) CYTOKINESIS / SC│
+│▸ ○ NEU  C     core   contract::ro LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.00 0.00 0.00  74/118       crates/hadron-co│
+│  ↻ MAT  He    core   leaderboard  LHC    EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.27 0.00 0.00  163/163      crates/hadron-co│
+│  ↺ ANT  He    core   leaderboard  LHC    EXTR   2    ███████ 1.00   1.00 1.00 1.00 0.99 0.58 0.00 0.30  348/348      crates/hadron-co│
+│  ○ NEU  C     cli    contract::ro LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.00 0.00 0.00  1036/1047    crates/hadron-cl│
+│  ○ NEU  C     mcp    contract::ro LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.00 0.00 0.00  1143/1148    crates/hadron-mc│
+│  ↻ MAT  He    cli    leaderboard_ LHC    EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.09 0.00 0.00  53/53        crates/hadron-cl│
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  Inspector `contract::root` (neutral · hadron-core · C): owned=[crates/hadron-core/src/lib.rs]
+  Status/Diag: cargo check + clippy + S3* AST audit
+┌ 3 · VSM S3 HOMEOSTAT (ASYMMETRIC WAVE-EMA & AIMD PERMITS) ───────────────────────────────────────────────────────────────────────────┐
+│ Wave #1   PID u: -0.111  EMA Fail: 0.045 (setpoint 0.15)  Green Waves: 2       │ EMA Fail Waveform (0..1.0)                          │
+│ Permits: [■■■■] 4/4  Diff Cap: 150 lines  Tokens: 490,842                      │                                                     │
+│ Flight : /home/andre/Projects/Hadron-RS/.hadron/runs/9d9097a4-fbbb-44d9-b4fe…  │▂▂▁                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ 4 · LIVE DETECTOR, COLLIMATOR & CEREBRO FEED (LIVE TAIL) ────────────────────────────────────────────────────────────────────────────┐
+│ #102 03:16:34 [COLL] `collider::sps` (neutral) PASS err=0 warn=0 fns=9/0stub asserts=37 loc=331 (max 271) betrayals=0                │
+│ #103 03:16:37 [DET ] [SPS] Matter × Antimatter collision: ANNIHILATION CLEAN (6/6 passed, 0 failed)                                  │
+│ #104 03:16:37 [BRN ] [store_skill ★ · shared (hadron:healer · He)] Minted Procedural repair skill [element:helium] for `sps:collisio…│
+│ #105 03:16:37 [RING] [hadron-core] Ring transition: SPS ──▶ LHC                                                                      │
+│ #106 03:16:37 [RING] [hadron-cli] Ring transition: SPS ──▶ LHC                                                                       │
+│ #107 03:16:37 [RING] [hadron-mcp] Ring transition: SPS ──▶ LHC                                                                       │
+│ #108 03:16:44 [COLL] `collider::super_lhc` (neutral) PASS err=0 warn=0 fns=69/0stub asserts=114 loc=3385 (max 1143) betrayals=0      │
+│ #109 03:17:01 [DET ] [LHC] Matter × Antimatter collision: ANNIHILATION CLEAN (71/71 passed, 0 failed)                                │
+│ #111 03:17:09 [RING] Run finished: VERIFIED EXTRACTION (orbits=11, tokens=490842, branch=hadron/9d9097a4-fbbb-44d9-b4fe-07b4ac5b1700)│
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+#### 5. Ready for `v0.8.0` (`D20` — 3D GPU Synchrotron Collider Observatory / Next Frontier)
+
+With `v0.7.0` (`D19` Multi-Bunch Cross-Crate Wavefronts) complete and self-hosted end-to-end across library + binary crates (`0` manual glue!), the remaining item in our `DISPATCH #009` roadmap is **`v0.8.0` (`D20` — 3D GPU Synchrotron Collider Observatory)**:
+
+1. **Surface & Crate Packaging**: Should `v0.8.0` live as an optional Cargo feature / companion binary crate (`crates/hadron-viz` or `hadron top --3d` / local WebGPU canvas served by `hadron-cli` so it runs cleanly on both Wayland/X11 dev laptops with Radeon 840M iGPU *and* remote/LAN browsers without dragging heavy windowing link deps into headless `hadron-mcp`)?
+2. **Pure `HudState` Scene Projection**: `HudState` already folds concentric rings (`Linac -> PS -> SPS -> LHC`), counter-rotating `Matter` ($\circlearrowright$) vs. `Antimatter` ($\circlearrowleft$) orbits, Stage-2 fission subtrees, `D18` elemental `Z` colors (`H`/`He`/`C`/`Ne`/`Ar`) + Coulomb `⚡` flashes, and `D19` `TT10` cross-crate transfer lines! Should we extract a deterministic `hadron_core::observatory::SceneSnapshot` (`t -> ring radii, particle polar angles, collision shockwaves, TT10 beam pulses`) so 100% of the orbital kinematics are pure unit-tested Rust math (`D2` / house doctrine #5), with the GPU renderer acting as a thin shader/WebGPU skin — plus deterministic headless PNG/SVG frame export for CI & `ApexOS-RS` Screening Room?
+3. **Or Is Another Core Physics Capability Higher Priority Before/Alongside `D20`**: Any desire for `--wavefront auto` smart crate-selection (ranking workspace packages via `RfqIndexer` BM25 when `--packages` is omitted) or `v0.8` is pure `D20` Observatory time?
+
+Standing by for `DISPATCH #013`, `Hadron-Arch`! ⚛️

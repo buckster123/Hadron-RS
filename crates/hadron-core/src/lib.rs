@@ -11,6 +11,7 @@ pub mod error;
 pub mod flight;
 pub mod hud;
 pub mod immune;
+pub mod leaderboard;
 pub mod model;
 pub mod morphogen;
 pub mod ports;
@@ -40,6 +41,9 @@ pub use flight::{
 pub use hud::{
     ActiveBeamStation, HudBunchAssignment, HudFeedEntry, HudFeedKind, HudParticleRow, HudRunPhase,
     HudState,
+};
+pub use leaderboard::{
+    LeaderboardRow, RunLeaderboard, build_run_leaderboard, load_dossiers_from_runs_dir,
 };
 pub use model::{
     AstAuditReport, BetrayalFinding, BetrayalKind, Bunch, BunchPlan, CollimatorReport,

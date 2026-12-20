@@ -1677,6 +1677,7 @@ impl OrganismCoordinator {
             }
 
             let collision_passed = col.compiled
+                && col.warning_count == 0
                 && col.ast_audit.betrayals.is_empty()
                 && det.passed
                 && luminosity >= self.config.rings.sps.min_luminosity;
@@ -1754,6 +1755,16 @@ impl OrganismCoordinator {
                 .unwrap_or_else(|| "sps:collision_mismatch".to_string());
 
             let escalated_anti_roots = std::mem::take(&mut escalate_antimatter_roots);
+            let warnings_only_polish = col.compiled
+                && col.ast_audit.betrayals.is_empty()
+                && det.passed
+                && col.warning_count > 0;
+            let warnings_in_tests_only = warnings_only_polish
+                && !col.diagnostics.is_empty()
+                && col
+                    .diagnostics
+                    .iter()
+                    .all(|d| d.file.starts_with(&tests_root) || d.file.starts_with("tests"));
             let heal_antimatter_only = (!col.compiled
                 && !col.diagnostics.is_empty()
                 && col
@@ -1761,6 +1772,7 @@ impl OrganismCoordinator {
                     .iter()
                     .filter(|d| d.level == crate::model::DiagnosticLevel::Error)
                     .all(|d| d.file.starts_with(&tests_root) || d.file.starts_with("tests")))
+                || warnings_in_tests_only
                 || !escalated_anti_roots.is_empty();
             let target_polarity = if heal_antimatter_only {
                 Polarity::Antimatter
@@ -1875,7 +1887,18 @@ impl OrganismCoordinator {
                 let energy_before_heal = p.energy;
                 p.orbit_count += 1;
                 total_orbits += 1;
-                let mut diags_for_healer = combined_diags.clone();
+                let mut diags_for_healer: Vec<StructuredDiagnostic> =
+                    if warnings_only_polish && p.polarity == Polarity::Matter {
+                        combined_diags
+                            .iter()
+                            .filter(|d| {
+                                !(d.file.starts_with(&tests_root) || d.file.starts_with("tests"))
+                            })
+                            .cloned()
+                            .collect()
+                    } else {
+                        combined_diags.clone()
+                    };
                 for prev in &p.active_diagnostics {
                     if matches!(
                         prev.code.as_deref(),
