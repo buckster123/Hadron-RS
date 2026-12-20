@@ -1,3 +1,4 @@
+mod digest_cmd;
 mod leaderboard_cmd;
 
 use anyhow::{Context, Result, bail};
@@ -214,6 +215,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Render a deterministic multi-run fleet and isotope digest across recorded flight logs
+    Digest {
+        /// Optional workspace path whose `.hadron/runs/` flight logs should be included
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Emit pretty-printed JSON instead of Markdown
+        #[arg(long)]
+        json: bool,
+    },
     /// Launch the 3D WebGPU/WebGL2 Synchrotron Collider Observatory (`127.0.0.1:7520`) or export headless `.svg`/`.png` frames (`D20`)
     #[cfg(feature = "viz")]
     Viz {
@@ -362,6 +372,7 @@ async fn main() -> Result<()> {
             limit,
             json,
         } => leaderboard_cmd::cmd_leaderboard(&cfg, workspace, limit, json),
+        Commands::Digest { workspace, json } => digest_cmd::cmd_digest(&cfg, workspace, json),
         #[cfg(feature = "viz")]
         Commands::Viz {
             workspace,

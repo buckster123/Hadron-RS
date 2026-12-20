@@ -1768,6 +1768,21 @@ dependencies = { alpha-core = { path = "../alpha-core" } }
             ]
         );
 
+        let detailed_sel = hadron_core::select_wavefront_packages_bm25(
+            &dag,
+            "Build FleetDigest from RunDossier and ElementCrossSection in hadron-core, wire Digest subcommand in hadron-cli, and wire digest status in hadron-mcp preserving advertised_tools",
+            &[PathBuf::from("crates/hadron-core/src/leaderboard.rs")],
+            4,
+        );
+        assert_eq!(
+            detailed_sel.selected_packages,
+            vec![
+                "hadron-cli".to_string(),
+                "hadron-core".to_string(),
+                "hadron-mcp".to_string(),
+            ]
+        );
+
         // 2. `src/main.rs` private CLI enum variant & function preservation (`S3*` AmbientSymbolDeletion):
         let main_rel = PathBuf::from("crates/hadron-cli/src/main.rs");
         let head_main = r#"

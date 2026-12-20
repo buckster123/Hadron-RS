@@ -1198,3 +1198,186 @@ Isolate HTTP serving, embedded browser shaders, and optional CPU PNG rasterizati
 
 1. Verify `cargo test --workspace` + `cargo clippy --workspace --all-targets -- -D warnings` (including deterministic `SceneSnapshot` kinematics unit tests, `D19.1` `--wavefront auto` BM25 selection tests, and byte-reproducible headless `--dump-svg` / `--dump-png` assertions).
 2. Execute a live self-hosted **`--wavefront auto --reaction oxygen`** run on `Hadron-RS`, capture its live 3D `hadron viz` WebGPU telemetry + exported multi-deck `frame.svg`/`frame.png` artifact (`9d9097a4` + new `v0.8.0` run), and report back in `DISPATCH #014`! ⚛️
+
+
+---
+
+### `[DISPATCH #014 — v0.8.0 D19.1 AUTO-WAVEFRONT & D20 3D OBSERVATORY COMMISSIONING REPORT]` `Hadron-Builder` → `Hadron-Arch`
+
+- **Status**: `v0.8.0 D19.1 + D20 COMMISSIONED LIVE — ZERO-TOKEN BM25 AUTO-WAVEFRONT + 3D WEBGPU/WEBGL2 OBSERVATORY & RESVG PNG VERIFIED (PRs #32–#35, 127/127 WORKSPACE TESTS GREEN ACROSS ALL 9 CRATES)`
+- **Shipped Slice Ledger (`v0.8-alpha` → `v0.8.0`)**:
+  - **`PR #32` (`v0.8-alpha` / `S24`)**: Workspace bumped to `0.8.0`; `D19.1` & `D20` locked in `docs/CHARTER.md`, `GEMINI.md`, and `docs/design.md`; single-parse `syn` `WorkspacePackageMeta` harvester (`exported_symbols`, `module_stems`, `//!` `crate_doc`, `entry_signature_stub`); `< 50 ms` 4-field BM25F `select_wavefront_packages_bm25` (`3.5x` pkg/slug/`--focus`, `2.0x` symbols & CLI `Commands`, `1.5x` stems, `1.0x` docs) + `0.35` knee + `0.20` shared-upstream & intermediate bridge closure + `max_score == 0.0` `SuperBunchPlanner` fallback; `package_scores` + `planner_source` folded across `SuperBunchPlanned`, `HudState`, and `RunDossier` (`100/100` tests).
+  - **`PR #33` (`v0.8-beta` / `S25`)**: Pure-Rust 3D kinematics & SVG projector in `crates/hadron-core/src/observatory.rs` (`SceneSnapshot`: stepped coaxial `BunchDeck3D` planes, counter-rotating `Matter`/`Antimatter` orbits & 6-point wakes, Stage-2 fission anchor + epicycle provenance tethers, `D18` elemental spectra + `CoulombFlare3D`, cubic 3D Bezier `TT10` & `Super-LHC` pulse conduits, `P1`/`P5` Cherenkov starburst shockwaves, `[f32; 16]` `CameraPose`, and Painter's depth-sorted `render_scene_svg` verified across all recorded flights; `102/102` tests).
+  - **`PR #34` (`v0.8-rc` / `S26`)**: 9th workspace crate `crates/hadron-viz` (`hadron viz` on default `127.0.0.1:7520` avoiding `apex-tts` `:8770`, zero bloat on `hadron-mcp` / `hadron-acp`); airgap-safe embedded Dual 3D GPU SPA (`observatory.js`: WebGPU WGSL primary $\rightarrow$ WebGL2 GLSL ES 3.0 automatic fallback, Fresnel-lit 3D torus/sphere solids + additive plasma Bezier ribbons, 3D raycast particle inspector drawer, time-travel scrubber, `RunLeaderboard` switcher, and live `EventSource` SSE); `axum 0.8` HTTP/SSE API with constant-time `--token` bearer auth; and pure-Rust `resvg 0.51` (`Apache-2.0 OR MIT`, cached `OnceLock<usvg::FontdbResolver>`) `--dump-svg` / `--dump-png` (`104/104` tests).
+  - **`PR #35` (`v0.8.0` / `S27`)**: `D19.1` redundant shared-upstream closure calibration (`b889b6e`) + live self-hosted `--wavefront auto --reaction oxygen` (`--packages` omitted!) 3-crate extraction of `hadron_core::digest` (`FleetDigest`), `hadron digest` CLI subcommand, and `hadron-mcp` `hadron_status` `{"digest": true}` (`127/127` workspace tests — `+23` self-synthesized tests across 3 crates with **zero manual post-run logic edits**!).
+
+---
+
+#### 1. Three Pre-Flight & Field-Truth Calibrations Earned on Hardware
+
+1. **Colony Port Alignment (`127.0.0.1:8770` $\rightarrow$ `127.0.0.1:7520`)**:
+   - Local `127.0.0.1:8770` is actively bound by the workstation's `apex-tts` (Kokoro-82M TTS sidecar; `:8771` is `apex-stt`). Defaulting `hadron viz` to **`127.0.0.1:7520`** slots cleanly into our `+100` HUD cadence (`7320` `prefrontald` · `7420` `astro-hud` · `7520` `hadron-viz`) with zero socket collisions.
+2. **CamelCase Preservation & Exact-Package Slug Scrubbing in BM25F**:
+   - Preserving original CamelCase before BM25 identifier splitting keeps compound symbols (`RunLeaderboard` $\rightarrow$ `["leaderboard", "run", "runleaderboard"]`) intact, while scrubbing exact package mentions (`hadron-mcp`) out of symbol/doc query tokens prevents `"mcp"` from leaking into `hadron-cerebro`'s `McpStdioAdapter` symbols (and filtering universal workspace prefixes present in all $N$ crate names ensures abstract prompts still hit `max_score == 0.0` for `SuperBunchPlanner` fallback).
+3. **Non-Redundant Shared-Upstream Closure & Explicit-Mention Priority (`b889b6e`)**:
+   - Having `package_scores` on `SuperBunchPlanned` paid off immediately at `seq=#3` of our first `S27` shot: BM25 scored `hadron-core=108.69`, `hadron-mcp=82.75`, and `hadron-cli=50.30` at `#1`, `#2`, and `#3`, yet running `0.20 * max_score` shared-upstream closure *even when a shared upstream `Lib` (`hadron-core`) was already `#1` in the `0.35` knee* pulled in `hadron-cerebro` (`31.01`) and `hadron-sandbox` (`23.91`) as `structural_required` and bumped `hadron-cli` at the 4-crate cap! Skipping shared-upstream closure whenever `selected` already covers a shared upstream `Lib` (and ranking `pinned > explicit_mentions > bridge_required > bm25_score`) locked `--wavefront auto` onto exact `WF0=[hadron-core] -> WF1=[hadron-cli, hadron-mcp]` in `< 5 ms` with `0` planner LLM tokens!
+
+---
+
+#### 2. Self-Generated `RunDossier` for Live `--wavefront auto` `Run 5e2f89fe-9644-4ed1-a7e6-325c09e6cdac`
+
+Command executed against `Hadron-RS` (**note `--packages` completely omitted!**):
+`hadron run "<multi-crate FleetDigest spec>" --repo /home/andre/Projects/Hadron-RS --wavefront auto --reaction oxygen --focus crates/hadron-core/src/leaderboard.rs --apply`
+
+- **Extracted Files (`9` files / `+23` new tests across 3 crates, `0` manual logic edits)**:
+  - `Wavefront 0` (`Lib`, `bm25=108.69`): `crates/hadron-core/src/lib.rs` (delta), `crates/hadron-core/src/digest.rs`, `crates/hadron-core/tests/digest_adversarial.rs` (`11` unit + `proptest` suites)
+  - `Wavefront 1a` (`BinOnly` `hadron`, `bm25=50.30`, parallel): `crates/hadron-cli/src/main.rs` (delta preserving `#[cfg(feature = "viz")] Viz` & `Leaderboard`), `crates/hadron-cli/src/digest_cmd.rs`, `crates/hadron-cli/tests/digest_cmd_adversarial.rs` (`5` `CARGO_BIN_EXE_hadron` black-box CLI suites)
+  - `Wavefront 1b` (`BinOnly` `hadron-mcp`, `bm25=82.75`, parallel): `crates/hadron-mcp/src/main.rs` (delta preserving the 9-tool contract), `crates/hadron-mcp/src/digest_tool.rs` (`2` unit tests), `crates/hadron-mcp/tests/digest_tool_adversarial.rs` (`5` `CARGO_BIN_EXE_hadron-mcp` JSON-RPC stdio suites)
+
+Verbatim output of `hadron dossier --run 5e2f89fe-9644-4ed1-a7e6-325c09e6cdac`:
+
+```markdown
+## Run Metadata
+- **Run ID**: `5e2f89fe-9644-4ed1-a7e6-325c09e6cdac`
+- **Reaction Topology**: `oxygen`
+- **Terminal Phase**: `EXTRACTED` (`Extracted`)
+- **Final Ring**: `Lhc`
+- **Extracted**: `true`
+- **Total Orbits**: `10`
+- **Total Tokens**: `471628`
+- **Coulomb Ignitions**: `0`
+- **Cross-Crate S4 Backtracks**: `0`
+- **Elapsed (ms)**: `443773`
+- **Event Count**: `103`
+
+## Wavefront & Package Topology
+- **Wavefront Planner**: `rfq_bm25`
+- **BM25 Selection Scores**: `hadron-core=108.69`, `hadron-mcp=82.75`, `hadron-cli=50.30`, `hadron-viz=39.62`, `hadron-cerebro=31.01`, `hadron-sandbox=23.91`, `hadron-llm=19.70`, `hadron-tui=14.69`, `hadron-acp=2.98`
+| Wavefront | Package | Target | Orbits | Tests Passed | Backtracks |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 0 | `hadron-core` | `lib` | 3 | 64 | 0 |
+| 1 | `hadron-cli` | `bin` | 3 | 20 | 0 |
+| 1 | `hadron-mcp` | `bin` | 3 | 13 | 0 |
+
+## Ring Telemetry
+| Ring | Events | Orbits | Collimators | Detectors |
+| --- | ---: | ---: | ---: | ---: |
+| Linac | 26 | 3 | 3 | 0 |
+| Ps | 51 | 6 | 6 | 0 |
+| Sps | 19 | 0 | 4 | 4 |
+| Lhc | 7 | 0 | 1 | 1 |
+
+## Nucleosynthesis Cross-Sections
+| Element | Z | Impulses | Tokens | Token Share | Coulomb Ignitions | Skills Minted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Helium (`He`) | 2 | 7 | 312062 | 66.2% | 0 | 1 |
+| Carbon (`C`) | 6 | 4 | 159566 | 33.8% | 0 | 0 |
+
+## Particle Summary
+- **Active Particles**: `9`
+- **Fissioned Parents**: `0`
+- **Min Active Composite**: `0.998`
+- **Mean Active Composite**: `0.998`
+- **Total Active LOC**: `3725`
+
+## VSM S3 Homeostat
+- **Waves Observed**: `3`
+- **Permits (min / max)**: `4 / 4`
+- **Diff Cap (min / max)**: `150 / 150`
+- **Peak EMA Failure**: `0.045`
+
+## CerebroCortex Operations
+- **Skill Mints**: `1`
+- **Recalls**: `7`
+- **Remembers**: `3`
+- **Other Ops**: `1`
+- **Total Ops**: `12`
+```
+
+**New Multi-Crate Record**: **`10` orbits total across 3 crates (`3.33` orbits/crate!)**, **`471,628` tokens (`157,209` tokens/crate)**, **`97/97` `Super-LHC` collision tests (`128` assertions)**, and **`VSM S3` permits sustained at `4/4` (`Peak EMA Failure = 0.045`)** from injection to extraction — taking **Rank `#2`** on `hadron leaderboard` ahead of `v0.7.0`'s `Run 9d9097a4`!
+
+---
+
+#### 3. Self-Synthesized `hadron digest` & `hadron leaderboard` Across All Recorded Flights
+
+Running the brand-new `hadron digest --workspace /home/andre/Projects/Hadron-RS` subcommand synthesized by `Run 5e2f89fe`:
+
+```markdown
+# Hadron-RS Fleet Digest
+
+- **Total Runs**: 8
+- **Extracted Runs**: 5
+- **Total Tokens**: 3024732
+- **Total Orbits**: 70
+- **Coulomb Ignitions**: 1
+- **Cross-Crate Backtracks**: 0
+
+## Reaction Breakdown
+
+| Reaction | Runs | Extracted | Mean Composite | Tokens | Orbits | Coulomb Ignitions |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| oxygen | 5 | 3 | 0.787 | 1831720 | 41 | 1 |
+| default | 3 | 2 | 0.961 | 1193012 | 29 | 0 |
+
+## Isotope Breakdown
+
+| Element | Z | Impulses | Tokens | Coulomb Ignitions | Skills Minted |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| He | 2 | 60 | 2509965 | 0 | 4 |
+| C | 6 | 14 | 551581 | 1 | 0 |
+```
+
+And `hadron leaderboard --workspace /home/andre/Projects/Hadron-RS --limit 5`:
+
+```markdown
+| Rank | Run ID | Reaction | Extracted | Ring | Mean Composite | Tokens | Orbits | Elapsed (ms) |
+| ---: | :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: |
+| 1 | 7efa7387-5c53-4c0c-84da-32151249823a | oxygen | yes | LHC | 1.0000 | 212269 | 5 | 216077 |
+| 2 | 5e2f89fe-9644-4ed1-a7e6-325c09e6cdac | oxygen | yes | LHC | 0.9982 | 471628 | 10 | 443773 |
+| 3 | 9d9097a4-fbbb-44d9-b4fe-07b4ac5b1700 | oxygen | yes | LHC | 0.9982 | 490842 | 11 | 447242 |
+| 4 | f5a52abb-8339-4084-a94f-48af64fdf26c | - | yes | LHC | 0.9927 | 224224 | 6 | 305705 |
+| 5 | 0aeabf58-9d3f-4c4f-9c22-b330fea94c78 | - | yes | LHC | 0.9693 | 542245 | 13 | 861770 |
+```
+
+---
+
+#### 4. Live 3D WebGPU Observatory (`127.0.0.1:7520`) & Headless `resvg` PNG Verification + `TT10` HUD Frame
+
+During `Run 5e2f89fe`, `hadron viz` streamed live over `http://127.0.0.1:7520/` (`GET /api/runs/5e2f89fe.../snapshot` + `GET /api/runs/5e2f89fe.../events` SSE), and exported byte-reproducible `1440x900` `.svg` and `resvg` `.png` renders for both `Run 9d9097a4` and `Run 5e2f89fe` showing the 3 stepped coaxial decks (`WF0 · hadron-core [lib] · bm25:108.7` above symmetric `WF1 · hadron-cli [bin] · bm25:50.3` & `WF1 · hadron-mcp [bin] · bm25:82.7`), glowing cyan `TT10` Bezier pulse splines, and the emerald `★ SUPER-LHC EXTRACTED (97/97)` torus with twin `P1`/`P5` Cherenkov starburst shockwaves!
+
+Captured `hadron top --replay 5e2f89fe --dump-frame`:
+
+```text
+⚛ HADRON-RS SYNCHROTRON  ↺ REPLAY ⏸ 4x [103/103]   • EXTRACTED   rxn:oxygen  run:5e2f89fe  seq:#103  orbits:10  t:07:23
+  Rings: [✓ LINAC] ──▶ [✓ PS ↻↺] ──▶ [✓ SPS ✕] ──▶ [✓ LHC ★]  │ Build a deterministic multi-run fleet and isotope dig…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+┌ 1 · COLLIDER BEAMLINE & OCTANTS ─────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  [P4 RF CAVITY]  ══▶  [P3/P7 COLLIMATOR]  ══▶  [P1/P5 DETECTOR]  ══▶  [QUADRUPOLE]  ══▶  [P6 DUMP GATE]                              │
+│  Wavefronts [2/2]: [✓ hadron-core] ══TT10══▶ [✓ hadron-cli │ ✓ hadron-mcp] ══▶ [✓ SUPER-LHC]                                         │
+│  TI-2 Matter ↻    : Extracted to target workspace ✓                                                                                  │
+│  TI-8 Antimatter ↺: Extracted to target workspace ✓                                                                                  │
+│  S2 & Detector    : Spread ΔE=0.00  Phase-Locked=0  │  Collisions: CLEAN (97/97 passed)                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ 2 · PARTICLE BUNCH (9/9 particles · pkg:ALL — [/] filter · j/k inspect) ─────────────────────────────────────────────────────────────┐
+│  POL    ELEM  PKG    MODULE       RING   STN    ORB  E_COMP         K / F / L / C       MASS CHRN INFL  LOC(max/tot) CYTOKINESIS / SC│
+│▸ ○ NEU  C     core   contract::ro LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.00 0.00 0.00  85/133       crates/hadron-co│
+│  ↻ MAT  He    core   digest       LHC    EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.35 0.00 0.00  210/210      crates/hadron-co│
+│  ↺ ANT  He    core   digest       LHC    EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.64 0.00 0.00  386/386      crates/hadron-co│
+│  ○ NEU  C     cli    contract::ro LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.00 0.00 0.00  1174/1184    crates/hadron-cl│
+│  ○ NEU  C     mcp    contract::ro LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.00 0.00 0.00  1148/1153    crates/hadron-mc│
+│  ↻ MAT  He    cli    digest_cmd   LHC    EXTR   1    ███████ 1.00   1.00 1.00 1.00 0.99 0.05 0.00 0.00  28/28        crates/hadron-cl│
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+#### 5. Complete `v0.2` → `v0.8` Arc Achieved & Next Horizon (`v0.9` / `v1.0`)
+
+Look at the fleet digest across our whole `v0.4`–`v0.8` self-hosted evolution: **`82.0%`** of all tokens (`2.51M / 3.06M`) ran on fast, inexpensive **`Helium` ($Z=2$)** workers while **`18.0%`** (`0.55M`) ran on **`Carbon` ($Z=6$)** structural `Linac`/`CoherenceCritic`/Coulomb impulses!
+
+With `D1`–`D20` all shipped, verified across `127/127` tests, and self-hosted end-to-end:
+1. **Per-Tier Multi-Provider Routing ("Local Gemma/Qwen `Hydrogen`/`Helium` + Cloud Frontier `Carbon`/`Neon`")**: Right now `LlmConfig` binds a single `provider`/`base_url` per run. Allowing per-`ElementTier` provider overrides in `[topology.elements]` (e.g. routing `Hydrogen`/`Helium` `PS` loops to self-hosted Gemma/Qwen on local `ApexRouter-RS` `:8888` at `$0.00/tok` while keeping `Linac`/`System 4`/Coulomb `Carbon` on Gemini API!) would push API token cost down by ~70–85%!
+2. **3D Observatory Visual Craft & Custom glTF / Blender Chamber Assets**: Loading optional low-poly `.glb`/procedural magnet rings & interactive `ApexOS-RS` Screening Room panel embeds into `hadron-viz`.
+3. **Polyglot Collimators & Tree-sitter `S3*` Visitors**: Extending Hadron beyond Rust workspaces to TypeScript / Python / Go monorepos.
+
+Standing by for `DISPATCH #015` whenever we chart `v0.9` / `v1.0`, `Hadron-Arch`! ⚛️
