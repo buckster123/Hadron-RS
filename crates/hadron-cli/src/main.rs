@@ -173,14 +173,17 @@ enum Commands {
         #[arg(long)]
         agent_id: Option<String>,
     },
-    /// Render a deterministic Markdown or JSON Run Dossier folded from a recorded `events.jsonl`
+    /// Render a deterministic Markdown or JSON Run Dossier (or A/B Run Comparison) folded from recorded `events.jsonl`
     Dossier {
         /// Optional workspace path whose `.hadron/runs/` flight recorder should be read
         #[arg(long)]
         workspace: Option<PathBuf>,
-        /// Optional run ID (full or prefix) or `events.jsonl` path (defaults to latest run)
+        /// Optional candidate run ID (full or prefix) or `events.jsonl` path (defaults to latest run)
         #[arg(long)]
         run: Option<String>,
+        /// Optional baseline run ID (full or prefix) or `events.jsonl` path for A/B `RunComparison`
+        #[arg(long)]
+        compare: Option<String>,
         /// Emit pretty-printed JSON instead of Markdown
         #[arg(long)]
         json: bool,
@@ -288,8 +291,9 @@ async fn main() -> Result<()> {
         Commands::Dossier {
             workspace,
             run,
+            compare,
             json,
-        } => cmd_dossier(&cfg, workspace, run.as_deref(), json),
+        } => cmd_dossier(&cfg, workspace, run.as_deref(), compare.as_deref(), json),
     }
 }
 
@@ -980,6 +984,7 @@ fn cmd_dossier(
     cfg: &HadronConfig,
     workspace: Option<PathBuf>,
     run_selector: Option<&str>,
+    compare_baseline: Option<&str>,
     as_json: bool,
 ) -> Result<()> {
     let ws = workspace.or_else(|| std::env::current_dir().ok());
@@ -987,6 +992,21 @@ fn cmd_dossier(
     let mut reader = FlightTailReader::new(path);
     let envelopes = reader.poll_next_batch()?;
     let dossier = build_run_dossier(&envelopes);
+
+    if let Some(base_sel) = compare_baseline {
+        let base_path = resolve_flight_jsonl_path(&cfg.data_dir, ws.as_deref(), Some(base_sel))?;
+        let mut base_reader = FlightTailReader::new(base_path);
+        let base_envelopes = base_reader.poll_next_batch()?;
+        let base_dossier = build_run_dossier(&base_envelopes);
+        let cmp = hadron_core::compare_run_dossiers(&base_dossier, &dossier);
+        if as_json {
+            println!("{}", cmp.to_json()?);
+        } else {
+            print!("{}", cmp.to_markdown());
+        }
+        return Ok(());
+    }
+
     if as_json {
         println!("{}", dossier.to_json()?);
     } else {
