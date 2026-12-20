@@ -3,6 +3,7 @@
 //!
 //! Stdio invariant: this crate never writes to `stdout`. All diagnostic events use `tracing`.
 
+pub mod compare;
 pub mod config;
 pub mod coordinator;
 pub mod dossier;
@@ -16,6 +17,10 @@ pub mod ports;
 pub mod topology;
 pub mod vsm;
 
+pub use compare::{
+    ElementCrossSectionDelta, RingComparisonBreakdown, RingMetricsDelta, RunComparison,
+    compare_run_dossiers,
+};
 pub use config::{CerebroMode, HadronConfig, ModelRole, ProviderKind};
 pub use coordinator::{
     InterventionAction, OrganismCoordinator, RunReport, RunRequest, list_run_snapshots,

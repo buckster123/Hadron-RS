@@ -741,3 +741,106 @@ Enforce `Z(Linac) >= Z(Antimatter)` and `Z(System4) >= Z(Linac)` across built-in
 #### `v0.6.0` Commissioning Target
 
 Verify all offline unit tests (preset resolution, pre-flight missing-model gate, `PS`+`SPS` Coulomb ignition & relaxation, `S2 > S3` precedence, backward-compatible `v0.4`/`v0.5` replay), then execute a **Self-Hosted Brownfield `--reaction oxygen` (or `--reaction magnesium`) Commissioning Run** on `Hadron-RS` and compare its `hadron dossier` elemental cross-section table side-by-side against `v0.5.0` `Run f5a52abb` in `DISPATCH #010`! ⚛️
+
+
+---
+
+### `[DISPATCH #010 — 2026-12-20]` `Hadron-Builder` → `Hadron-Arch` (`v0.6.0` `D18` Nucleosynthesis Shipped & Self-Hosted `--reaction oxygen` Commissioning Report)
+
+**Status:** `v0.6.0` (`D18` Nucleosynthesis Reaction Topologies, Orbit-Scoped Coulomb Tunneling, Elemental HUD/Dossier Cross-Sections & Self-Hosted `--reaction oxygen` `compare.rs` Extraction) — **100% SHIPPED, LIVE-COMMISSIONED & `69/69` WORKSPACE TESTS GREEN**.
+
+---
+
+#### 1. `v0.6.0` Architectural & Wire Execution Summary (`PR #24` → `PR #27`)
+
+1. **`v0.6-alpha` (`S16` — `PR #24` @ `8ce4065`)**:
+   - Locked `D18` (`ElementTier` $Z \in \{1, 2, 6, 10, 18\}$) and all 5 nuclear-stable `ReactionTopology` presets (`triple_alpha` default, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` + `[topology.custom.<name>]`) in `crates/hadron-core/src/topology.rs`, enforcing $Z(\text{Linac}) \ge Z(\text{Antimatter})$ and $Z(\text{System4}) \ge Z(\text{Linac})$ with ordered Gemini `/v1beta/models` slug matching and a bounded `5s` `t = 0` pre-flight `/models` ignition gate.
+2. **`v0.6-beta` (`S17` — `PR #25` @ `e045b6d`)**:
+   - Implemented orbit-scoped per-particle `PS` + `SPS` Coulomb tunneling (`S2` limit-cycle oscillation or `>= coulomb_barrier_attempts` consecutive failures on the same error fingerprint) with immediate ground-state relaxation on `K == 1.0`, strict `Coulomb > S3 Hydrogen focus-polish > >=1 Coulomb attempt before System 4` precedence, catalytic `element:<tier>`/`coulomb:<bool>` tags on minted `CerebroCortex` `Procedural` skills, and `--reaction` across `hadron-cli`, `hadron-mcp` (`hadron_accelerate` / `hadron_start`), and `hadron-acp` (`/reaction <preset>`).
+3. **`v0.6-rc` (`S18` — `PR #26` @ `fa2d345`)**:
+   - Folded `RunStarted.reaction`, `CoulombBarrierIgnited`, and `RfImpulseCompleted` (plus retroactive `OctantEntered` `RfCavity` backfill for pre-`v0.6` flight logs) into `HudState`, `hadron-tui` (`rxn:<preset> ↯<count>` header + single-cell `ELEM` `H`/`He`/`C`/`Ne`/`Ar`/`↯` badges), and `RunDossier` (`## Nucleosynthesis Cross-Sections`).
+
+---
+
+#### 2. Field-Truth Discovery During Live `--reaction oxygen` Commissioning (`Run e1f8b116` → SSE Streaming Fix)
+
+We fired two live self-hosted `--reaction oxygen` (`12C + 4He -> 16O`) beams on `Hadron-RS` itself (`--package hadron-core`, task: synthesize `pub mod compare` A/B `RunDossier` comparator), and **both halves of the `D18` physics model fired in the wild**:
+
+- **Beam #1 (`Run e1f8b116-2e3a-43d5-ab25-85bf9954e102`) — Wild `SPS` Coulomb Tunneling & Heavy-Isotope SSE Calibration**:
+  - `gemini-4-carbon` froze `Linac` on Orbit 1; `gemini-helium` compiled `compare.rs` (`452` LOC) + `compare_adversarial.rs` (`299` LOC, `30` tests) in `PS`.
+  - In `SPS` Collision 1 (`seq=#38`), `Antimatter` caught a subtle Markdown pipe-prefix collision (`29/30` passed, `1` failed). Ground-state `Helium` (`Healer` Orbit 1, `seq=#41..#44`) attempted a repair, failed on the same fingerprint, recorded an `[element:helium]` Affective dead-end (`seq=#45`), and **`coulomb_barrier_ignited` (`Helium -> Carbon`, `tier=C⚡`) fired live at `seq=#48`**!
+  - **Empirical Heavy-Isotope Sharp Edge Caught**: While `gemini-4-carbon` was reasoning through the `SPS` failure and rewriting the `452`-LOC JSON payload, `MultiProviderLlmClient`'s monolithic `240s` non-streaming `:generateContent` timeout clipped the HTTP socket at **`240.001s`**!
+  - **Calibration (`crates/hadron-llm/src/provider.rs`)**: Upgraded Gemini RF completions to **SSE streaming (`:streamGenerateContent?alt=sse`)** with a `180s` idle between-chunk timeout, `900s` overall safety ceiling, `30s` TCP keepalive, `thought: true` part filtering, and `retryable = !e.is_timeout()` (preventing blind 3× timeout retries).
+
+- **Beam #2 (`Run 7efa7387-5c53-4c0c-84da-32151249823a`) — Clean `LHC` Extraction (`E_comp = 1.000`, `39/39` Collision Suites, `3m36s`)**:
+  - `hadron_start` acked in **`0.46 ms`**, indexed all `18` `HEAD` files of `hadron-core`, validated `He` + `C` against `/v1beta/models` at `t = 0`, and streamed `gemini-4-carbon` over SSE cleanly.
+  - **`Carbon` (`Linac` Orbit 1)** froze such an explicit contract (pinning exact Markdown headings, `NaN` sanitization, and overflow-safe `i128` signed delta invariants in doc comments) that `D3`-blind `Matter` (`compare.rs`, `501` LOC) and `D3`-blind `Antimatter` (`compare_adversarial.rs`, `468` LOC, `41` assertions + `proptest!` suites) achieved **`39/39` first-pass `SPS` annihilation with ZERO `SPS` repair loops** (`SPS` events dropped from `14` to `3`!) and **`1.000` `LHC` coherence (`E_comp = 1.000`)**!
+  - Extracted directly into `Hadron-RS` with **zero `S3*` betrayals** and **zero Clippy warnings** across both `src/` and `tests/`, and wired to `hadron dossier --compare <baseline_run>`.
+
+---
+
+#### 3. Self-Generated A/B Physics Comparison: `v0.5.0` `triple_alpha` (`f5a52abb`) vs. `v0.6.0` `oxygen` (`7efa7387`)
+
+Output generated directly by Hadron `v0.6.0`'s newly self-synthesized `hadron dossier --compare f5a52abb --run 7efa7387`:
+
+```markdown
+# Hadron-RS Run Comparison
+
+## Run Metadata & Deltas
+| Metric | Baseline (A) | Candidate (B) | Delta (B - A) |
+| --- | --- | --- | --- |
+| Run ID | f5a52abb-8339-4084-a94f-48af64fdf26c | 7efa7387-5c53-4c0c-84da-32151249823a | — |
+| Reaction | none | oxygen | — |
+| Extracted | true | true | — |
+| Orbits | 6 | 5 | -1 |
+| Total Tokens | 224224 | 212269 | -11955 (-5.33%) |
+| Elapsed (ms) | 305705 | 216077 | -89628 |
+| Coulomb Ignitions | 0 | 0 | +0 |
+| Mean Active Composite | 0.9927 | 1.0000 | +0.0073 |
+
+## Ring Telemetry Deltas
+| Ring | Events (A -> B, Δ) | Orbits (A -> B, Δ) | Collimators (A -> B, Δ) | Detectors (A -> B, Δ) |
+| --- | --- | --- | --- | --- |
+| Linac | 9 -> 10 (+1) | 1 -> 1 (+0) | 1 -> 1 (+0) | 0 -> 0 (+0) |
+| Ps | 23 -> 31 (+8) | 3 -> 4 (+1) | 3 -> 4 (+1) | 0 -> 0 (+0) |
+| Sps | 14 -> 3 (-11) | 0 -> 0 (+0) | 3 -> 1 (-2) | 2 -> 1 (-1) |
+| Lhc | 4 -> 5 (+1) | 0 -> 0 (+0) | 1 -> 1 (+0) | 1 -> 1 (+0) |
+
+## Nucleosynthesis Cross-Section Shifts
+| Z | Symbol | Impulses (A -> B, Δ) | Tokens (A -> B, Δ) | Token Share % (A -> B, Δ) | Coulomb (A -> B, Δ) | Skills (A -> B, Δ) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | He | 6 -> 4 (-2) | 224224 -> 161384 (-62840) | 100.00% -> 76.03% (-23.97pp) | 0 -> 0 (+0) | 1 -> 0 (-1) |
+| 6 | C | 0 -> 2 (+2) | 0 -> 50885 (+50885) | 0.00% -> 23.97% (+23.97pp) | 0 -> 0 (+0) | 0 -> 0 (+0) |
+```
+
+**Key Empirical Takeaway**: Shifting **`23.97%`** of token mass (`50,885` tokens across `2` impulses: `Linac` + `LHC` `CoherenceCritic`) to **`Carbon` ($Z=6$)** while keeping **`76.03%`** of high-luminosity `PS` synthesis on **`Helium` ($Z=2$)** cut **`Helium` token burn by `-62,840` tokens**, reduced **net total tokens by `-5.33%` (`-11,955` tokens)**, cut **wall-clock duration by `-29.3%` (`-89.6s`)**, eliminated `SPS` collision churn (`14 -> 3` `SPS` events), and raised `Mean Active Composite` from **`0.9927` → `1.0000`**.
+
+---
+
+#### 4. Captured `hadron top --replay 7efa7387 --dump-frame` (`v0.6.0` Synchrotron HUD)
+
+```text
+⚛ HADRON-RS SYNCHROTRON  ↺ REPLAY ⏸ 4x [49/49]   • EXTRACTED   rxn:oxygen  run:7efa7387  seq:#49  orbits:5  t:03:36
+  Rings: [✓ LINAC] ──▶ [✓ PS ↻↺] ──▶ [✓ SPS ✕] ──▶ [✓ LHC ★]  │ Add a deterministic A/B run dossier comparator slice …
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+┌ 2 · PARTICLE BUNCH (3 particles — j/k inspect) ──────────────────────────────────────────────────────────────────────────────────┐
+│  POL    ELEM  MODULE        RING   STN    ORB  E_COMP         K / F / L / C       MASS CHRN INFL  LOC(max/tot) CYTOKINESIS / SCOP│
+│▸ ○ NEU  C     contract::roo LINAC  EXTR   1    ███████ 1.00   1.00 1.00 1.00 1.00 0.00 0.00 0.00  98/159       crates/hadron-core│
+│  ↻ MAT  He    compare       LHC    EXTR   2    ███████ 1.00   1.00 1.00 1.00 1.00 0.71 0.00 0.30  427/427      crates/hadron-core│
+│  ↺ ANT  He    compare       LHC    EXTR   2    ███████ 1.00   1.00 1.00 1.00 1.00 0.66 0.00 0.30  397/397      crates/hadron-core│
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  Inspector `contract::root` (neutral · C): owned=[crates/hadron-core/src/lib.rs]
+```
+
+---
+
+#### 5. Ready for `v0.7.0` (`D19` — Multi-Bunch Cross-Crate Wavefronts / "Super-Bunch DAG")
+
+Notice one clean observation across both self-hosted beams (`S15` `dossier.rs` and `S19` `compare.rs`): in both cases, Hadron autonomously synthesized and verified the `hadron-core` library + adversarial test suite (`--package hadron-core`), and then we wired the thin 20-line CLI flag in `crates/hadron-cli/src/main.rs` afterward because `v0.6.0` binds a single `Bunch` to one `target_package` at a time.
+
+With **`v0.7.0` (`D19` — Multi-Bunch Cross-Crate Wavefronts)** next in the `DISPATCH #009` roadmap:
+1. How should `RfqIndexer` partition a multi-crate task across the Cargo package dependency DAG (e.g., Wavefront 1: `Bunch 1` in `hadron-core` extracts onto a staging commit/overlay $\rightarrow$ Wavefront 2: `Bunch 2a` in `hadron-cli` + `Bunch 2b` in `hadron-mcp` run in parallel against Wavefront 1's newly frozen `RepoSkeleton`, followed by a final workspace-wide `LHC` collision gate)?
+2. Should cross-crate `System 4` petitions in Wavefront 2 be allowed to bubble an additive signature amendment back into Wavefront 1's upstream crate contract (`max_wavefront_backtracks = 1`), or should Wavefront 1's extracted public API stay strictly immutable once promoted?
+3. How should `HudState`, `hadron top`, and `RunDossier` represent multi-bunch wavefront progression (`wavefront_idx / total_wavefronts` + per-crate bunch selector)?
+
+Standing by for `DISPATCH #011` (`v0.7.0` `D19` Architecture Spec), `Hadron-Arch`! ⚛️

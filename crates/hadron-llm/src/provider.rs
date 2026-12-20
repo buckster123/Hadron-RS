@@ -31,7 +31,7 @@ impl MultiProviderLlmClient {
     pub fn new(config: LlmConfig) -> Result<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(240))
+            .tcp_keepalive(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| HadronError::Llm(format!("failed initializing reqwest client: {e}")))?;
         Ok(Self {
@@ -129,12 +129,17 @@ impl MultiProviderLlmClient {
                 if let Some(k) = &key {
                     rb = rb.bearer_auth(k);
                 }
-                let resp = rb.send().await.map_err(|e| {
-                    (
-                        HadronError::Llm(format!("OpenAI-compat request failed: {e}")),
-                        true,
-                    )
-                })?;
+                let resp = rb
+                    .timeout(std::time::Duration::from_secs(600))
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        let retryable = !e.is_timeout();
+                        (
+                            HadronError::Llm(format!("OpenAI-compat request failed: {e}")),
+                            retryable,
+                        )
+                    })?;
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
@@ -179,6 +184,7 @@ impl MultiProviderLlmClient {
                 let resp = self
                     .http
                     .post(format!("{base}/v1/messages"))
+                    .timeout(std::time::Duration::from_secs(600))
                     .header("x-api-key", k)
                     .header("anthropic-version", "2023-06-01")
                     .json(&json!({
@@ -193,9 +199,10 @@ impl MultiProviderLlmClient {
                     .send()
                     .await
                     .map_err(|e| {
+                        let retryable = !e.is_timeout();
                         (
                             HadronError::Llm(format!("Anthropic request failed: {e}")),
-                            true,
+                            retryable,
                         )
                     })?;
                 let status = resp.status();
@@ -241,8 +248,9 @@ impl MultiProviderLlmClient {
                     )
                 })?;
                 let clean_model = model_id.strip_prefix("models/").unwrap_or(model_id);
-                let url = format!("{base}/v1beta/models/{clean_model}:generateContent");
-                let resp = self
+                let url =
+                    format!("{base}/v1beta/models/{clean_model}:streamGenerateContent?alt=sse");
+                let send_fut = self
                     .http
                     .post(url)
                     .header("x-goog-api-key", k)
@@ -260,43 +268,174 @@ impl MultiProviderLlmClient {
                             "responseMimeType": "application/json",
                         }
                     }))
-                    .send()
-                    .await
-                    .map_err(|e| {
-                        (
-                            HadronError::Llm(format!("Gemini request failed: {e}")),
-                            true,
-                        )
-                    })?;
+                    .send();
+
+                let mut resp =
+                    tokio::time::timeout(std::time::Duration::from_secs(360), send_fut)
+                        .await
+                        .map_err(|_| {
+                            (
+                                HadronError::Llm(format!(
+                                    "Gemini stream initial response timed out after 360s on `{clean_model}`"
+                                )),
+                                false,
+                            )
+                        })?
+                        .map_err(|e| {
+                            let retryable = !e.is_timeout();
+                            (
+                                HadronError::Llm(format!("Gemini request failed: {e}")),
+                                retryable,
+                            )
+                        })?;
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
+                    let body = resp.text().await.unwrap_or_default();
                     let retryable = is_retryable_http_status(status);
                     return Err((
                         HadronError::Llm(format!("Gemini HTTP {status}: {body}")),
                         retryable,
                     ));
                 }
-                let val: Value = serde_json::from_str(&body)
-                    .map_err(|e| (HadronError::Llm(format!("invalid Gemini JSON: {e}")), false))?;
-                let text = val["candidates"][0]["content"]["parts"][0]["text"]
-                    .as_str()
-                    .ok_or_else(|| {
-                        (
-                            HadronError::Llm(format!("missing Gemini text in {val}")),
-                            true,
-                        )
-                    })?
-                    .to_string();
-                let tokens = val["usageMetadata"]["totalTokenCount"]
-                    .as_u64()
-                    .unwrap_or(0) as u32;
+
+                // Stream SSE chunks with a 180s idle between-chunk timeout and a 900s overall
+                // RF safety ceiling so heavy reasoning isotopes (`Carbon`/`Neon`/`Argon`) never
+                // get decapitated mid-generation at 240s!
+                let stream_deadline =
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(900);
+                let mut raw_bytes: Vec<u8> = Vec::with_capacity(16 * 1024);
+                loop {
+                    let now = tokio::time::Instant::now();
+                    if now >= stream_deadline {
+                        return Err((
+                            HadronError::Llm(format!(
+                                "Gemini SSE stream exceeded 900s safety ceiling on `{clean_model}`"
+                            )),
+                            false,
+                        ));
+                    }
+                    let wait = (stream_deadline - now).min(std::time::Duration::from_secs(180));
+                    match tokio::time::timeout(wait, resp.chunk()).await {
+                        Ok(Ok(Some(chunk))) => raw_bytes.extend_from_slice(&chunk),
+                        Ok(Ok(None)) => break,
+                        Ok(Err(e)) => {
+                            let retryable = !e.is_timeout();
+                            return Err((
+                                HadronError::Llm(format!(
+                                    "Gemini SSE stream read failed on `{clean_model}`: {e}"
+                                )),
+                                retryable,
+                            ));
+                        }
+                        Err(_) => {
+                            return Err((
+                                HadronError::Llm(format!(
+                                    "Gemini SSE stream went idle for >180s on `{clean_model}` ({} bytes received)",
+                                    raw_bytes.len()
+                                )),
+                                false,
+                            ));
+                        }
+                    }
+                }
+
+                let body = String::from_utf8_lossy(&raw_bytes);
+                let (text, tokens) = parse_gemini_sse_or_json_body(&body)?;
                 self.total_tokens
                     .fetch_add(u64::from(tokens), Ordering::Relaxed);
                 Ok((text, tokens))
             }
         }
     }
+}
+
+/// Parses either a Gemini `:streamGenerateContent?alt=sse` multi-event body (`data: {...}` frames)
+/// or a single `:generateContent` JSON body, skipping internal `thought: true` reasoning parts and
+/// concatenating all model output text chunks in stream order.
+pub fn parse_gemini_sse_or_json_body(
+    body: &str,
+) -> std::result::Result<(String, u32), (HadronError, bool)> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err((HadronError::Llm("empty Gemini response body".into()), true));
+    }
+
+    let mut frames: Vec<Value> = Vec::new();
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| (HadronError::Llm(format!("invalid Gemini JSON: {e}")), false))?;
+        if let Some(arr) = val.as_array() {
+            frames.extend(arr.iter().cloned());
+        } else {
+            frames.push(val);
+        }
+    } else {
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(':') {
+                continue;
+            }
+            if let Some(data_str) = line.strip_prefix("data:") {
+                let payload = data_str.trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                let val: Value = serde_json::from_str(payload).map_err(|e| {
+                    (
+                        HadronError::Llm(format!("invalid Gemini SSE JSON frame: {e}")),
+                        false,
+                    )
+                })?;
+                frames.push(val);
+            }
+        }
+    }
+
+    if frames.is_empty() {
+        return Err((
+            HadronError::Llm(format!(
+                "no valid Gemini SSE/JSON frames found in response ({} chars)",
+                trimmed.len()
+            )),
+            true,
+        ));
+    }
+
+    let mut out_text = String::new();
+    let mut max_tokens: u64 = 0;
+    let mut finish_reason: Option<String> = None;
+
+    for val in &frames {
+        if let Some(tok) = val["usageMetadata"]["totalTokenCount"].as_u64() {
+            max_tokens = max_tokens.max(tok);
+        }
+        if let Some(fr) = val["candidates"][0]["finishReason"].as_str() {
+            finish_reason = Some(fr.to_string());
+        }
+        if let Some(parts) = val["candidates"][0]["content"]["parts"].as_array() {
+            for part in parts {
+                if part["thought"].as_bool().unwrap_or(false) {
+                    continue;
+                }
+                if let Some(t) = part["text"].as_str() {
+                    out_text.push_str(t);
+                }
+            }
+        }
+    }
+
+    if out_text.is_empty() {
+        return Err((
+            HadronError::Llm(format!(
+                "missing non-thought Gemini text across {} frame(s) (finishReason={:?})",
+                frames.len(),
+                finish_reason
+            )),
+            true,
+        ));
+    }
+
+    Ok((out_text, max_tokens as u32))
 }
 
 fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {

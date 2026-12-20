@@ -6,7 +6,7 @@ pub mod provider;
 pub mod rf_prompts;
 
 pub use hadron_core::LlmPort;
-pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient};
+pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient, parse_gemini_sse_or_json_body};
 pub use rf_prompts::{
     BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, build_system4_arbitrator_prompt,
     extract_json_payload, parse_and_validate_rf_response, parse_coherence_verdict,
@@ -285,5 +285,24 @@ Here is the bounded RF mutation:
             }
             other => panic!("expected AmendSignatures, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn gemini_sse_stream_parser_concatenates_chunks_skips_thought_parts_and_supports_json() {
+        let sse_body = concat!(
+            ": keepalive\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"internal reasoning...\"}],\"role\":\"model\"}}],\"usageMetadata\":{\"totalTokenCount\":1400}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"{\\\"summary\\\":\\\"healed\\\",\"}],\"role\":\"model\"}}],\"usageMetadata\":{\"totalTokenCount\":2100}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\\\"files\\\":[]}\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"totalTokenCount\":2890}}\n\n",
+            "data: [DONE]\n"
+        );
+        let (text, tokens) = parse_gemini_sse_or_json_body(sse_body).unwrap();
+        assert_eq!(text, r#"{"summary":"healed","files":[]}"#);
+        assert_eq!(tokens, 2890);
+
+        let single_json = r#"{"candidates":[{"content":{"parts":[{"thought":true,"text":"plan"},{"text":"{\"ok\":true}"}]}}],"usageMetadata":{"totalTokenCount":512}}"#;
+        let (j_text, j_tok) = parse_gemini_sse_or_json_body(single_json).unwrap();
+        assert_eq!(j_text, r#"{"ok":true}"#);
+        assert_eq!(j_tok, 512);
     }
 }
