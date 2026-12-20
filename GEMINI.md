@@ -1,5 +1,5 @@
 ---
-description: "Project operating charter for Hadron-RS — locked decisions, 8-crate accelerator architecture, verification gate, CerebroCortex loop, and self-evolutionary maintenance rules."
+description: "Project operating charter for Hadron-RS — locked decisions, 9-crate accelerator architecture, verification gate, CerebroCortex loop, and self-evolutionary maintenance rules."
 ---
 
 # GEMINI.md — Hadron-RS Agent & Developer Guide
@@ -27,6 +27,7 @@ crates/
   hadron-cerebro/   # Zero-fork MemoryPort adapters (McpStdioAdapter, HttpApiAdapter, InMemoryMockAdapter)
   hadron-llm/       # Multi-provider RF Cavity client + live /models discovery + 5 role prompt builders
   hadron-tui/       # 4-pane `ratatui` Synchrotron HUD (`hadron top` attach/replay + `hadron run --tui`)
+  hadron-viz/       # 3D WebGPU/WebGL2 Synchrotron Observatory SPA (`hadron viz` on :7520 + `resvg` PNG)
   hadron-cli/       # `hadron` interactive & scriptable CLI
   hadron-mcp/       # `hadron-mcp` JSON-RPC 2.0 MCP-over-stdio server (ApexOS-RS drop-in)
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
@@ -43,7 +44,7 @@ BACKLOG.md          # Slice ledger S0-S27 + post-v0.8 parking
 
 Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D20` holds full rationale):
 
-- **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.88+`), single 8-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
+- **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.88+`), single 9-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
 - **Deterministic Physics, Bounded RF Impulses (`D2`):** `S2`, `S3`, `S3*`, `P3`/`P7` Collimator, `P6` Beam Dump, and `petgraph` morphogens use **zero LLM calls**. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
 - **3-Layer Matter / Antimatter Blindness (`D3`):** `Antimatter` never sees `Matter` implementation source — enforced across prompt assembly, separate git worktrees + Linux `Landlock`, and Cerebro beam-scoped `private` visibility (`hadron:matter:<bunch>` vs. `hadron:antimatter:<bunch>`).
 - **Zero-Fork Companion Brain (`D4`):** `CerebroCortex-RS` is consumed strictly out-of-process over `cerebro-mcp` stdio or `cerebro-api` HTTP (`127.0.0.1:8765`), plus `InMemoryMockAdapter` for offline deterministic tests.

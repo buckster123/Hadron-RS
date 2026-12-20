@@ -214,6 +214,37 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Launch the 3D WebGPU/WebGL2 Synchrotron Collider Observatory (`127.0.0.1:7520`) or export headless `.svg`/`.png` frames (`D20`)
+    #[cfg(feature = "viz")]
+    Viz {
+        /// Optional workspace path whose `.hadron/runs/` flight logs should be observed
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Optional run ID (full or prefix), `"latest"`, or `events.jsonl` path
+        #[arg(long)]
+        run: Option<String>,
+        /// Optional sequence ceiling (`seq <= N`) for headless frame export
+        #[arg(long)]
+        seq: Option<u64>,
+        /// Optional orbital timestamp (`elapsed_ms`) for headless frame export
+        #[arg(long)]
+        elapsed_ms: Option<u64>,
+        /// Export a deterministic dark-space `.svg` collider frame and exit without starting the HTTP server
+        #[arg(long)]
+        dump_svg: Option<PathBuf>,
+        /// Export a deterministic pure-Rust `resvg` `.png` collider frame and exit without starting the HTTP server
+        #[arg(long)]
+        dump_png: Option<PathBuf>,
+        /// Bind address for the Observatory HTTP + live SSE server (default `127.0.0.1:7520`)
+        #[arg(long, default_value = hadron_viz::DEFAULT_VIZ_BIND)]
+        bind: String,
+        /// Optional bearer token required on `/api/*` and `/frame*` (recommended for non-loopback LAN binds)
+        #[arg(long)]
+        token: Option<String>,
+        /// Open the Observatory URL in the system browser after binding
+        #[arg(long)]
+        open: bool,
+    },
 }
 
 #[tokio::main]
@@ -331,6 +362,23 @@ async fn main() -> Result<()> {
             limit,
             json,
         } => leaderboard_cmd::cmd_leaderboard(&cfg, workspace, limit, json),
+        #[cfg(feature = "viz")]
+        Commands::Viz {
+            workspace,
+            run,
+            seq,
+            elapsed_ms,
+            dump_svg,
+            dump_png,
+            bind,
+            token,
+            open,
+        } => {
+            cmd_viz(
+                &cfg, workspace, run, seq, elapsed_ms, dump_svg, dump_png, &bind, token, open,
+            )
+            .await
+        }
     }
 }
 
@@ -1099,6 +1147,104 @@ fn cmd_dossier(
         print!("{}", dossier.to_markdown());
     }
     Ok(())
+}
+
+#[cfg(feature = "viz")]
+#[allow(clippy::too_many_arguments)]
+async fn cmd_viz(
+    cfg: &HadronConfig,
+    workspace: Option<PathBuf>,
+    run: Option<String>,
+    seq: Option<u64>,
+    elapsed_ms: Option<u64>,
+    dump_svg: Option<PathBuf>,
+    dump_png: Option<PathBuf>,
+    bind: &str,
+    token: Option<String>,
+    open_browser: bool,
+) -> Result<()> {
+    let ws = workspace.or_else(|| std::env::current_dir().ok());
+    let viz_cfg = hadron_viz::VizServerConfig {
+        workspace_path: ws,
+        data_dir: cfg.data_dir.clone(),
+        default_run: run.clone(),
+        bearer_token: token.clone(),
+    };
+
+    if dump_svg.is_some() || dump_png.is_some() {
+        let loaded = hadron_viz::export_headless_frames(
+            &viz_cfg,
+            run.as_deref(),
+            seq,
+            elapsed_ms,
+            dump_svg.as_deref(),
+            dump_png.as_deref(),
+        )?;
+        if let Some(svg_p) = &dump_svg {
+            println!(
+                "  {} Exported 3D Observatory SVG ({}, seq #{}/{}) -> {}",
+                "✓".green(),
+                loaded
+                    .hud
+                    .run_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "n/a".into()),
+                loaded.hud.last_seq,
+                loaded.max_seq,
+                svg_p.display()
+            );
+        }
+        if let Some(png_p) = &dump_png {
+            println!(
+                "  {} Exported 3D Observatory PNG ({}, seq #{}/{}) -> {}",
+                "✓".green(),
+                loaded
+                    .hud
+                    .run_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "n/a".into()),
+                loaded.hud.last_seq,
+                loaded.max_seq,
+                png_p.display()
+            );
+        }
+        return Ok(());
+    }
+
+    let addr: std::net::SocketAddr = bind
+        .parse()
+        .with_context(|| format!("invalid --bind socket address '{bind}'"))?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed binding hadron viz to {addr}"))?;
+    let local_addr = listener.local_addr()?;
+
+    let url = if let Some(tok) = token.as_deref().filter(|s| !s.is_empty()) {
+        format!("http://{local_addr}/?token={tok}")
+    } else {
+        format!("http://{local_addr}/")
+    };
+    println!(
+        "{} Hadron-RS 3D Synchrotron Observatory listening on {}",
+        "⚛".cyan().bold(),
+        format!("http://{local_addr}/").green().bold()
+    );
+    if !local_addr.ip().is_loopback() && token.as_deref().unwrap_or("").is_empty() {
+        println!(
+            "  {} Non-loopback bind without `--token`; pass `--token <secret>` on shared networks.",
+            "!".yellow().bold()
+        );
+    }
+
+    if open_browser {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+
+    hadron_viz::serve_observatory_on_listener(listener, viz_cfg).await
 }
 
 fn resolve_snapshot(

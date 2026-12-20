@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Hadron-RS · 3D Synchrotron Collider Observatory</title>
+  <link rel="stylesheet" href="/assets/observatory.css"/>
+</head>
+<body>
+  <canvas id="collider-canvas"></canvas>
+  <div id="labels-layer"></div>
+
+  <header class="hud-topbar glass">
+    <div class="brand-cluster">
+      <span class="atom-glyph">⚛</span>
+      <div>
+        <div class="brand-title">HADRON-RS <span class="accent">3D OBSERVATORY</span></div>
+        <div class="brand-sub" id="task-subtitle">Connecting to Flight Recorder…</div>
+      </div>
+      <span class="pill gpu-pill" id="gpu-badge">GPU: PROBING</span>
+      <span class="pill phase-pill" id="phase-badge">WAITING</span>
+    </div>
+
+    <div class="metrics-cluster">
+      <div class="metric-box"><span class="m-lbl">REACTION</span><span class="m-val amber" id="m-reaction">—</span></div>
+      <div class="metric-box"><span class="m-lbl">RING</span><span class="m-val cyan" id="m-ring">LINAC</span></div>
+      <div class="metric-box"><span class="m-lbl">SEQ</span><span class="m-val" id="m-seq">#0</span></div>
+      <div class="metric-box"><span class="m-lbl">ORBITS</span><span class="m-val" id="m-orbits">0</span></div>
+      <div class="metric-box"><span class="m-lbl">TOKENS</span><span class="m-val" id="m-tokens">0</span></div>
+      <div class="metric-box"><span class="m-lbl">E_COMP</span><span class="m-val emerald" id="m-ecomp">0.000</span></div>
+      <div class="metric-box"><span class="m-lbl">VSM S3</span><span class="m-val" id="m-s3">4/4</span></div>
+    </div>
+
+    <div class="actions-cluster">
+      <select id="run-select" class="ctrl-select" title="Switch Recorded Run (Leaderboard Ranked)"></select>
+      <button id="btn-cam-auto" class="ctrl-btn" title="Auto-Frame Collider (R)">Auto</button>
+      <button id="btn-cam-top" class="ctrl-btn" title="Top-Down Polar View">Polar</button>
+      <button id="btn-cam-side" class="ctrl-btn" title="TT10 Stepped Elevation View">TT10</button>
+      <a id="btn-export-svg" class="ctrl-btn accent-btn" href="#" target="_blank" rel="noopener">SVG</a>
+      <a id="btn-export-png" class="ctrl-btn accent-btn" href="#" target="_blank" rel="noopener">PNG</a>
+    </div>
+  </header>
+
+  <aside class="hud-left glass">
+    <div class="panel-hdr">COAXIAL WAVEFRONT DECKS</div>
+    <div id="deck-list" class="deck-list"></div>
+
+    <div class="panel-hdr mt">NUCLEOSYNTHESIS &amp; BEAMS</div>
+    <div class="legend-grid">
+      <span><i class="dot" style="background:#e2e8f0"></i>H (Z=1)</span>
+      <span><i class="dot" style="background:#38bdf8"></i>He (Z=2)</span>
+      <span><i class="dot" style="background:#f59e0b"></i>C (Z=6)</span>
+      <span><i class="dot" style="background:#f97316"></i>Ne (Z=10)</span>
+      <span><i class="dot" style="background:#a855f7"></i>Ar (Z=18)</span>
+      <span><i class="dot" style="background:#10b981"></i>P1/P5 Clean</span>
+      <span><i class="ring-dot" style="border-color:#38bdf8"></i>↻ Matter</span>
+      <span><i class="ring-dot" style="border-color:#f472b6"></i>↺ Antimatter</span>
+    </div>
+    <div class="hint-text">Drag: Orbit · Shift+Drag: Pan · Wheel: Zoom · Click Particle: Inspect</div>
+  </aside>
+
+  <aside class="hud-right glass">
+    <div class="panel-hdr">PARTICLE INSPECTOR <span id="particle-count-lbl" class="muted">(0)</span></div>
+    <div id="particle-chips" class="chip-strip"></div>
+    <div id="inspector-card" class="inspector-card">
+      <div class="muted">Click any 3D orbiting particle or chip above to inspect EnergyVector, Morphogens, Stage-2 fission provenance, and diagnostics.</div>
+    </div>
+
+    <div class="panel-hdr mt">LIVE COLLIDER &amp; CEREBRO FEED</div>
+    <div id="feed-list" class="feed-list"></div>
+  </aside>
+
+  <footer class="hud-bottombar glass">
+    <button id="btn-play" class="ctrl-btn" title="Play / Pause Orbital Motion (Space)">⏸</button>
+    <button id="btn-prev-seq" class="ctrl-btn" title="Previous Event ([)">◀</button>
+    <button id="btn-next-seq" class="ctrl-btn" title="Next Event (])">▶</button>
+    <input id="seq-slider" type="range" min="1" max="1" value="1" class="seq-slider"/>
+    <span id="scrubber-label" class="scrubber-lbl">seq #0 / #0</span>
+    <select id="speed-select" class="ctrl-select compact">
+      <option value="0.5">0.5x</option>
+      <option value="1" selected>1.0x</option>
+      <option value="2">2.0x</option>
+      <option value="4">4.0x</option>
+    </select>
+    <button id="btn-live-sse" class="ctrl-btn live-active" title="Follow Live SSE Stream">● LIVE SSE</button>
+  </footer>
+
+  <script src="/assets/observatory.js"></script>
+</body>
+</html>

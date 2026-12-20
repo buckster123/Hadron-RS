@@ -1687,7 +1687,7 @@ dependencies = { alpha-core = { path = "../alpha-core" } }
             .parent()
             .unwrap();
         let dag = sandbox.index_workspace_dag(repo_root).await.unwrap();
-        assert_eq!(dag.packages.len(), 8);
+        assert_eq!(dag.packages.len(), 9);
 
         let core_meta = dag.get_package("hadron-core").unwrap();
         assert!(matches!(core_meta.target_kind, CrateTargetKind::Lib { .. }));

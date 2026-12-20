@@ -12,12 +12,17 @@ description = "Interactive & scriptable CLI frontend for Hadron-RS"
 name = "hadron"
 path = "src/main.rs"
 
+[features]
+default = ["viz"]
+viz = ["dep:hadron-viz"]
+
 [dependencies]
 hadron-core.workspace = true
 hadron-cerebro.workspace = true
 hadron-llm.workspace = true
 hadron-sandbox.workspace = true
 hadron-tui.workspace = true
+hadron-viz = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
 owo-colors.workspace = true

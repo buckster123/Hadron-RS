@@ -6,6 +6,7 @@ members = [
     "crates/hadron-llm",
     "crates/hadron-sandbox",
     "crates/hadron-tui",
+    "crates/hadron-viz",
     "crates/hadron-cli",
     "crates/hadron-mcp",
     "crates/hadron-acp",
@@ -26,6 +27,7 @@ hadron-cerebro = { path = "crates/hadron-cerebro" }
 hadron-llm = { path = "crates/hadron-llm" }
 hadron-sandbox = { path = "crates/hadron-sandbox" }
 hadron-tui = { path = "crates/hadron-tui" }
+hadron-viz = { path = "crates/hadron-viz" }
 
 # Async & Concurrency
 tokio = { version = "1.43", features = ["full"] }
@@ -50,8 +52,10 @@ quote = "1.0"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
 
 # HTTP & Protocols
+axum = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 agent-client-protocol = { version = "5.9", features = ["stdio"] }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 
 # CLI & Observability
 clap = { version = "4.5", features = ["derive", "env"] }
