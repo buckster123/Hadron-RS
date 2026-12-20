@@ -50,9 +50,11 @@ pub use model::{
 pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 pub use ports::{
     BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
-    DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort, MemoryScope, ModelDescriptor,
-    RecallQuery, RecalledMemory, RememberRequest, RfImpulseResponse, RfPromptContext,
-    SandboxPackageScope, SandboxPort, StoreSkillRequest, System4Request,
+    CrossCrateAmendmentPetition, CrossCrateSystem4Request, CrossCrateSystem4Response,
+    CrossCrateSystem4Verdict, DreamReport, EventSink, LandlockStatus, LlmPort, MemoryPort,
+    MemoryScope, ModelDescriptor, RecallQuery, RecalledMemory, RememberRequest, RfImpulseResponse,
+    RfPromptContext, SandboxPackageScope, SandboxPort, StoreSkillRequest, SuperBunchPlannerRequest,
+    SuperBunchPlannerResponse, System4Request,
 };
 pub use topology::{
     CustomReactionConfig, ElementTier, ElementsConfig, ReactionTopology, ResolvedReactionPlan,

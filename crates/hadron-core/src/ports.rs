@@ -1,11 +1,12 @@
 use crate::config::{ModelRole, ProviderKind};
 use crate::error::Result;
 use crate::model::{
-    AstAuditReport, BunchPlan, CollimatorReport, DetectorReport, FileMutation, HadronEvent,
-    HeadFileBaseline, MorphogenState, Polarity, RepoSkeleton, RingKind, StructuredDiagnostic,
+    AstAuditReport, BetrayalFinding, BunchPlan, CollimatorReport, DetectorReport, FileMutation,
+    HadronEvent, HeadFileBaseline, MorphogenState, Polarity, RepoSkeleton, RingKind,
+    StructuredDiagnostic,
 };
 use crate::vsm::{AmendmentPetition, System4ArbitrationResponse, System4Verdict};
-use crate::wavefront::{CrateTargetKind, WorkspaceDag};
+use crate::wavefront::{CrateTargetKind, WorkspaceDag, WorkspacePackageMeta};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -344,6 +345,57 @@ pub trait SandboxPort: Send + Sync {
         .await
     }
 
+    /// `S3*` Monotonicity Guard for Cross-Crate `System 4` Backtracking (`D19`): verifies every
+    /// pre-existing `pub` signature in `before_src` survives intact in `after_src`.
+    fn verify_additive_monotonicity(
+        &self,
+        _before_src: &str,
+        _after_src: &str,
+        _rel_path: &Path,
+    ) -> Result<Vec<BetrayalFinding>> {
+        Ok(Vec::new())
+    }
+
+    /// Unified `Super-LHC` workspace-wide collimation (`cargo clippy --workspace --all-targets -- -D warnings`
+    /// + `S3*` AST & `AmbientSymbolDeletion` audit across all touched multi-bunch paths, `D19`).
+    async fn verify_super_lhc_workspace(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        audited_paths: &[PathBuf],
+        head_files: &BTreeMap<PathBuf, HeadFileBaseline>,
+    ) -> Result<CollimatorReport> {
+        let scope = SandboxPackageScope {
+            target_package: None,
+            crate_rel_dir: PathBuf::new(),
+            target_kind: CrateTargetKind::default(),
+            is_brownfield: !head_files.is_empty(),
+            is_multi_crate_workspace: true,
+            head_files: head_files.clone(),
+        };
+        self.run_collimator_scoped(
+            worktree_dir,
+            shared_target_dir,
+            audited_paths,
+            Polarity::Matter,
+            0,
+            &scope,
+        )
+        .await
+    }
+
+    /// Unified `Super-LHC` multi-package collision detector (`cargo test -p <pkg_1> -p <pkg_2> ...`, `D19`).
+    async fn run_multi_package_detector(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        _packages: &[String],
+        ring: RingKind,
+    ) -> Result<DetectorReport> {
+        self.run_detector(worktree_dir, shared_target_dir, ring)
+            .await
+    }
+
     async fn extract_verified_diff(
         &self,
         source_repo: &Path,
@@ -512,6 +564,72 @@ pub struct System4Request {
     pub crate_rel_dir: PathBuf,
 }
 
+/// Request payload for `t = 0` `SuperBunchPlanner` (`--wavefront auto`, `D19`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuperBunchPlannerRequest {
+    pub model_id: String,
+    pub task_goal: String,
+    pub max_crates: usize,
+    pub packages: Vec<WorkspacePackageMeta>,
+    /// Body-stripped top-level entry (`lib.rs` / `main.rs`) signature skeletons per package.
+    pub package_entry_skeletons: BTreeMap<String, String>,
+}
+
+/// Selected workspace crates and per-package focused sub-task briefs returned by `SuperBunchPlanner` (`D19`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuperBunchPlannerResponse {
+    pub selected_packages: Vec<String>,
+    #[serde(default)]
+    pub sub_task_briefs: BTreeMap<String, String>,
+    pub rationale: String,
+    pub tokens_used: u32,
+}
+
+/// Sanitized `D3`-firewalled cross-crate upstream amendment petition (`<= 500` chars, code-stripped, `D19`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossCrateAmendmentPetition {
+    pub from_package: String,
+    pub upstream_package: String,
+    pub symbol_or_capability: String,
+    pub compiler_code: Option<String>,
+    pub rationale: String,
+}
+
+/// `D3`-firewalled cross-crate `System 4` request (`D19` Section 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossCrateSystem4Request {
+    pub model_id: String,
+    pub task_goal: String,
+    pub upstream_package: String,
+    pub upstream_crate_rel_dir: PathBuf,
+    pub upstream_contract_files: BTreeMap<PathBuf, String>,
+    pub downstream_package: String,
+    pub downstream_contract_files: BTreeMap<PathBuf, String>,
+    pub deterministic_diagnostic: String,
+    pub petition: CrossCrateAmendmentPetition,
+}
+
+/// Strictly additive cross-crate `System 4` arbitration verdict (`D19` Section 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum CrossCrateSystem4Verdict {
+    RejectPetition {
+        binding_ruling: String,
+    },
+    AmendUpstreamAdditive {
+        updated_upstream_contract_files: Vec<FileMutation>,
+        #[serde(default)]
+        added_symbols: Vec<String>,
+        rationale: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossCrateSystem4Response {
+    pub verdict: CrossCrateSystem4Verdict,
+    pub tokens_used: u32,
+}
+
 #[async_trait]
 pub trait LlmPort: Send + Sync {
     async fn list_models(&self) -> Result<Vec<ModelDescriptor>>;
@@ -524,6 +642,49 @@ pub trait LlmPort: Send + Sync {
                 target_beam: Polarity::Matter,
                 binding_ruling:
                     "Frozen Neutral Contract stands; adapt implementation strictly to contract signatures."
+                        .to_string(),
+            },
+            tokens_used: 0,
+        })
+    }
+
+    async fn plan_super_bunch(
+        &self,
+        req: &SuperBunchPlannerRequest,
+    ) -> Result<SuperBunchPlannerResponse> {
+        let task_lc = req.task_goal.to_ascii_lowercase();
+        let mut selected: Vec<String> = req
+            .packages
+            .iter()
+            .filter(|p| {
+                let hy = p.name.to_ascii_lowercase();
+                let un = hy.replace('-', "_");
+                task_lc.contains(&hy) || task_lc.contains(&un)
+            })
+            .map(|p| p.name.clone())
+            .take(req.max_crates.max(1))
+            .collect();
+        if selected.is_empty()
+            && let Some(first) = req.packages.first()
+        {
+            selected.push(first.name.clone());
+        }
+        Ok(SuperBunchPlannerResponse {
+            selected_packages: selected,
+            sub_task_briefs: BTreeMap::new(),
+            rationale: "Heuristic package name match fallback".to_string(),
+            tokens_used: 0,
+        })
+    }
+
+    async fn arbitrate_cross_crate_system4(
+        &self,
+        _req: &CrossCrateSystem4Request,
+    ) -> Result<CrossCrateSystem4Response> {
+        Ok(CrossCrateSystem4Response {
+            verdict: CrossCrateSystem4Verdict::RejectPetition {
+                binding_ruling:
+                    "Upstream wavefront public contract stands; adapt downstream crate strictly to upstream signatures."
                         .to_string(),
             },
             tokens_used: 0,

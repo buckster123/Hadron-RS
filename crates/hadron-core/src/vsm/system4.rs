@@ -18,9 +18,12 @@ const BOUNDARY_COMPILER_CODES: &[&str] = &[
     "E0106", // missing lifetime specifier
     "E0277", // trait bound not satisfied across contract boundary
     "E0308", // mismatched contract return/arg types
+    "E0432", // unresolved import across contract / upstream crate boundary
     "E0495", // cannot infer appropriate lifetime
     "E0515", // cannot return value referencing local/temporary
     "E0597", // borrowed value does not live long enough
+    "E0599", // missing method/variant across contract / upstream crate boundary
+    "E0609", // missing field on contract / upstream struct
 ];
 
 /// Sanitized specification petition (`<= 500` chars, stripped of raw implementation code blocks).
@@ -184,7 +187,7 @@ pub fn sanitize_amendment_petition(
         && head
             .trim()
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':' || c == '-')
     {
         (head.trim().to_string(), tail.trim())
     } else {

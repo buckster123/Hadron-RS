@@ -200,6 +200,8 @@ edition = "2024"
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
             target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
             focus_paths: Vec::new(),
             reaction: None,
         })
@@ -402,6 +404,8 @@ edition = "2024"
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
             target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
             focus_paths: Vec::new(),
             reaction: None,
         })
@@ -776,6 +780,8 @@ edition = "2024"
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
             target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
             focus_paths: Vec::new(),
             reaction: None,
         })
@@ -1150,6 +1156,8 @@ core-math = { path = "../core-math" }
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
             target_package: Some("dashboard-ui".into()),
+            target_packages: Vec::new(),
+            wavefront_auto: false,
             focus_paths: Vec::new(),
             reaction: None,
         })
@@ -1537,6 +1545,8 @@ edition = "2024"
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
             target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
             focus_paths: Vec::new(),
             reaction: None,
         })
@@ -1839,6 +1849,8 @@ fn cli_tool_preserves_ping_and_executes_stats_binary_under_landlock() {
             target_ring: RingKind::Lhc,
             apply_on_extract: true,
             target_package: Some("cli-tool".into()),
+            target_packages: Vec::new(),
+            wavefront_auto: false,
             focus_paths: Vec::new(),
             reaction: None,
         })
@@ -1856,5 +1868,565 @@ fn cli_tool_preserves_ping_and_executes_stats_binary_under_landlock() {
     assert!(
         !ws_dir.join("crates/cli-tool/src/lib.rs").exists(),
         "BinOnly extraction must never synthesize a spurious src/lib.rs"
+    );
+}
+
+#[tokio::test]
+async fn real_rustc_two_wavefront_super_bunch_cascades_lib_into_parallel_binonly_crates_and_extracts_super_lhc()
+ {
+    use hadron_core::{
+        BunchPlan, CoherenceRequest, CoherenceVerdict, EventSink, FileMutation, HadronConfig,
+        HadronEvent, LlmPort, ModelDescriptor, ModelRole, OrganismCoordinator, PlannedModule,
+        RfImpulseResponse, RfPromptContext, RingKind, RunRequest,
+    };
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws_dir = tmp.path().join("super_ws");
+    std::fs::create_dir_all(ws_dir.join("crates/core-lib/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("crates/cli-tool/src")).unwrap();
+    std::fs::create_dir_all(ws_dir.join("crates/rpc-tool/src")).unwrap();
+
+    std::fs::write(
+        ws_dir.join("Cargo.toml"),
+        r#"[workspace]
+resolver = "2"
+members = ["crates/core-lib", "crates/cli-tool", "crates/rpc-tool"]
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        ws_dir.join("crates/core-lib/Cargo.toml"),
+        r#"[package]
+name = "core-lib"
+version = "0.1.0"
+edition = "2024"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/core-lib/src/lib.rs"),
+        r#"pub fn ping_status() -> &'static str {
+    "ok"
+}
+"#,
+    )
+    .unwrap();
+
+    // Note: `[[bin]] name = "cli-app"` intentionally differs from `[package] name = "cli-tool"`
+    // (mirroring `hadron-cli` -> `hadron`) to verify `shared_target_dir` binary fingerprint invalidation!
+    std::fs::write(
+        ws_dir.join("crates/cli-tool/Cargo.toml"),
+        r#"[package]
+name = "cli-tool"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "cli-app"
+path = "src/main.rs"
+
+[dependencies]
+core-lib = { path = "../core-lib" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/cli-tool/src/main.rs"),
+        r#"enum CliCmd {
+    Ping,
+}
+
+fn dispatch(cmd: CliCmd) -> String {
+    match cmd {
+        CliCmd::Ping => core_lib::ping_status().to_string(),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("ping") {
+        println!("{}", dispatch(CliCmd::Ping));
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        ws_dir.join("crates/rpc-tool/Cargo.toml"),
+        r#"[package]
+name = "rpc-tool"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "rpc-app"
+path = "src/main.rs"
+
+[dependencies]
+core-lib = { path = "../core-lib" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("crates/rpc-tool/src/main.rs"),
+        r#"fn handle_rpc(method: &str) -> String {
+    match method {
+        "ping" => format!("{{\"status\":\"{}\"}}", core_lib::ping_status()),
+        _ => "{\"error\":\"unknown\"}".to_string(),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let method = args.get(1).map(String::as_str).unwrap_or("ping");
+    println!("{}", handle_rpc(method));
+}
+"#,
+    )
+    .unwrap();
+
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "hadron@test.local"][..],
+        &["config", "user.name", "Hadron Test"][..],
+        &["add", "."][..],
+        &["commit", "-m", "initial 3-crate workspace"][..],
+    ] {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(&ws_dir)
+            .status()
+            .unwrap();
+        assert!(st.success());
+    }
+
+    struct ThreeCrateWavefrontLlm {
+        cli_saw_upstream_delta: AtomicBool,
+        rpc_saw_upstream_delta: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmPort for ThreeCrateWavefrontLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<ModelDescriptor>> {
+            Ok(Vec::new())
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &RfPromptContext,
+        ) -> hadron_core::Result<RfImpulseResponse> {
+            let pkg = ctx.target_package.as_deref().unwrap_or("core-lib");
+            match (pkg, ctx.ring, ctx.role) {
+                ("core-lib", RingKind::Linac, _) => Ok(RfImpulseResponse {
+                    summary: "Add pub mod grade in core-lib".into(),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/lib.rs"),
+                            content: r#"pub mod grade;
+
+pub fn ping_status() -> &'static str {
+    "ok"
+}
+"#
+                            .into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/grade.rs"),
+                            content: r#"pub fn classify_energy(_percent: u32) -> &'static str {
+    todo!()
+}
+"#
+                            .into(),
+                        },
+                    ],
+                    delete_files: Vec::new(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "core-lib grade module".into(),
+                        contract_paths: vec![PathBuf::from("src/lib.rs")],
+                        modules: vec![PlannedModule {
+                            module_name: "grade".into(),
+                            matter_paths: vec![PathBuf::from("src/grade.rs")],
+                            antimatter_paths: vec![PathBuf::from("tests/grade_adversarial.rs")],
+                            depends_on: Vec::new(),
+                        }],
+                    }),
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 120,
+                }),
+                ("core-lib", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
+                    summary: "Implement classify_energy".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/core-lib/src/grade.rs"),
+                        content: r#"pub fn classify_energy(percent: u32) -> &'static str {
+    if percent >= 90 {
+        "EXTRACTED"
+    } else if percent >= 50 {
+        "CIRCULATING"
+    } else {
+        "QUENCHED"
+    }
+}
+"#
+                        .into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 100,
+                }),
+                ("core-lib", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "Adversarial tests for classify_energy".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/core-lib/tests/grade_adversarial.rs"),
+                            content: r#"use core_lib::grade::classify_energy;
+
+#[test]
+fn thresholds_match_contract() {
+    assert_eq!(classify_energy(95), "EXTRACTED");
+    assert_eq!(classify_energy(70), "CIRCULATING");
+    assert_eq!(classify_energy(10), "QUENCHED");
+    assert_eq!(core_lib::ping_status(), "ok");
+}
+"#
+                            .into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 110,
+                    })
+                }
+                ("cli-tool", RingKind::Linac, _) => {
+                    if ctx
+                        .upstream_delta_skeletons
+                        .as_deref()
+                        .is_some_and(|s| s.contains("classify_energy"))
+                    {
+                        self.cli_saw_upstream_delta.store(true, Ordering::SeqCst);
+                    }
+                    Ok(RfImpulseResponse {
+                        summary: "Wire grade subcommand in cli-tool".into(),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("src/main.rs"),
+                                content: r#"mod grade_cmd;
+
+enum CliCmd {
+    Ping,
+    Grade(u32),
+}
+
+fn dispatch(cmd: CliCmd) -> String {
+    match cmd {
+        CliCmd::Ping => core_lib::ping_status().to_string(),
+        CliCmd::Grade(p) => grade_cmd::render_cli_grade(p),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("ping") => println!("{}", dispatch(CliCmd::Ping)),
+        Some("grade") => {
+            let pct = args
+                .get(2)
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            println!("{}", dispatch(CliCmd::Grade(pct)));
+        }
+        _ => {}
+    }
+}
+"#
+                                .into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("src/grade_cmd.rs"),
+                                content: r#"pub fn render_cli_grade(_pct: u32) -> String {
+    todo!()
+}
+"#
+                                .into(),
+                            },
+                        ],
+                        delete_files: Vec::new(),
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "cli-tool grade subcommand".into(),
+                            contract_paths: vec![PathBuf::from("src/main.rs")],
+                            modules: vec![PlannedModule {
+                                module_name: "grade_cmd".into(),
+                                matter_paths: vec![PathBuf::from("src/grade_cmd.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "tests/grade_cmd_adversarial.rs",
+                                )],
+                                depends_on: Vec::new(),
+                            }],
+                        }),
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 130,
+                    })
+                }
+                ("cli-tool", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
+                    summary: "Implement render_cli_grade using core_lib::grade::classify_energy"
+                        .into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/cli-tool/src/grade_cmd.rs"),
+                        content: r#"pub fn render_cli_grade(pct: u32) -> String {
+    format!("grade={}", core_lib::grade::classify_energy(pct))
+}
+"#
+                        .into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 95,
+                }),
+                ("cli-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "CARGO_BIN_EXE_cli-app black-box test".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/cli-tool/tests/grade_cmd_adversarial.rs"),
+                            content: r#"use std::process::Command;
+
+#[test]
+fn cli_app_grade_and_ping_work_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_cli-app");
+    let out = Command::new(bin).args(["grade", "92"]).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "grade=EXTRACTED");
+
+    let ping = Command::new(bin).arg("ping").output().unwrap();
+    assert!(ping.status.success());
+    assert_eq!(String::from_utf8_lossy(&ping.stdout).trim(), "ok");
+}
+"#
+                            .into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 115,
+                    })
+                }
+                ("rpc-tool", RingKind::Linac, _) => {
+                    if ctx
+                        .upstream_delta_skeletons
+                        .as_deref()
+                        .is_some_and(|s| s.contains("classify_energy"))
+                    {
+                        self.rpc_saw_upstream_delta.store(true, Ordering::SeqCst);
+                    }
+                    Ok(RfImpulseResponse {
+                        summary: "Wire grade RPC method in rpc-tool".into(),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("src/main.rs"),
+                                content: r#"mod grade_rpc;
+
+fn handle_rpc(method: &str) -> String {
+    match method {
+        "ping" => format!("{{\"status\":\"{}\"}}", core_lib::ping_status()),
+        "grade" => grade_rpc::render_rpc_grade(95),
+        _ => "{\"error\":\"unknown\"}".to_string(),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let method = args.get(1).map(String::as_str).unwrap_or("ping");
+    println!("{}", handle_rpc(method));
+}
+"#
+                                .into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("src/grade_rpc.rs"),
+                                content: r#"pub fn render_rpc_grade(_pct: u32) -> String {
+    todo!()
+}
+"#
+                                .into(),
+                            },
+                        ],
+                        delete_files: Vec::new(),
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "rpc-tool grade handler".into(),
+                            contract_paths: vec![PathBuf::from("src/main.rs")],
+                            modules: vec![PlannedModule {
+                                module_name: "grade_rpc".into(),
+                                matter_paths: vec![PathBuf::from("src/grade_rpc.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "tests/grade_rpc_adversarial.rs",
+                                )],
+                                depends_on: Vec::new(),
+                            }],
+                        }),
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 125,
+                    })
+                }
+                ("rpc-tool", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
+                    summary: "Implement render_rpc_grade using core_lib::grade::classify_energy"
+                        .into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/rpc-tool/src/grade_rpc.rs"),
+                        content: r#"pub fn render_rpc_grade(pct: u32) -> String {
+    format!("{{\"grade\":\"{}\"}}", core_lib::grade::classify_energy(pct))
+}
+"#
+                        .into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 95,
+                }),
+                ("rpc-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "CARGO_BIN_EXE_rpc-app black-box test".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/rpc-tool/tests/grade_rpc_adversarial.rs"),
+                            content: r#"use std::process::Command;
+
+#[test]
+fn rpc_app_grade_and_ping_work_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_rpc-app");
+    let out = Command::new(bin).arg("grade").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "{\"grade\":\"EXTRACTED\"}"
+    );
+}
+"#
+                            .into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 110,
+                    })
+                }
+                _ => unreachable!(
+                    "unexpected 3-crate call: {pkg} {:?} {:?}",
+                    ctx.ring, ctx.role
+                ),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &CoherenceRequest,
+        ) -> hadron_core::Result<CoherenceVerdict> {
+            Ok(CoherenceVerdict {
+                coherence_score: 0.98,
+                rationale: "3-crate Super-LHC extracted cleanly".into(),
+                tokens_used: 75,
+            })
+        }
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    let memory = Arc::new(hadron_cerebro::InMemoryMockAdapter::new());
+    let sandbox = Arc::new(hadron_sandbox::LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(ThreeCrateWavefrontLlm {
+        cli_saw_upstream_delta: AtomicBool::new(false),
+        rpc_saw_upstream_delta: AtomicBool::new(false),
+    });
+    let bus = Arc::new(hadron_core::BroadcastEventBus::default());
+    let mut rx = bus.subscribe();
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task:
+                "Add classify_energy in core-lib and expose grade commands in cli-tool and rpc-tool"
+                    .into(),
+            workspace_path: ws_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: None,
+            target_packages: vec!["rpc-tool".into(), "core-lib".into(), "cli-tool".into()],
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        report.extracted,
+        "2-wavefront 3-crate Super-Bunch must extract at Super-LHC"
+    );
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(report.snapshot.bunches.len(), 3);
+    assert!(
+        llm.cli_saw_upstream_delta.load(Ordering::SeqCst)
+            && llm.rpc_saw_upstream_delta.load(Ordering::SeqCst),
+        "Both parallel Wavefront 1 crates (`cli-tool` and `rpc-tool`) must receive `core-lib` upstream_delta_skeletons!"
+    );
+
+    // Verify atomic `--apply` extracted all 3 crates' implementation + adversarial test files!
+    assert!(ws_dir.join("crates/core-lib/src/grade.rs").is_file());
+    assert!(
+        ws_dir
+            .join("crates/core-lib/tests/grade_adversarial.rs")
+            .is_file()
+    );
+    assert!(ws_dir.join("crates/cli-tool/src/grade_cmd.rs").is_file());
+    assert!(
+        ws_dir
+            .join("crates/cli-tool/tests/grade_cmd_adversarial.rs")
+            .is_file()
+    );
+    assert!(ws_dir.join("crates/rpc-tool/src/grade_rpc.rs").is_file());
+    assert!(
+        ws_dir
+            .join("crates/rpc-tool/tests/grade_rpc_adversarial.rs")
+            .is_file()
+    );
+
+    let mut wf_transitions = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let HadronEvent::WavefrontTransition {
+            wavefront_idx,
+            packages,
+            ..
+        } = ev
+        {
+            wf_transitions.push((wavefront_idx, packages));
+        }
+    }
+    assert_eq!(
+        wf_transitions,
+        vec![
+            (0, vec!["core-lib".to_string()]),
+            (1, vec!["cli-tool".to_string(), "rpc-tool".to_string()])
+        ]
     );
 }
