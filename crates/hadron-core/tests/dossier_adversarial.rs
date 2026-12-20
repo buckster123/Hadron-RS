@@ -35,10 +35,12 @@ fn assert_dossier_approx_eq(lhs: &RunDossier, rhs: &RunDossier) {
     assert_eq!(lhs.total_orbits, rhs.total_orbits);
     assert_eq!(lhs.total_tokens, rhs.total_tokens);
     assert_eq!(lhs.coulomb_ignitions, rhs.coulomb_ignitions);
+    assert_eq!(lhs.cross_crate_backtracks, rhs.cross_crate_backtracks);
     assert_eq!(lhs.elapsed_ms, rhs.elapsed_ms);
     assert_eq!(lhs.event_count, rhs.event_count);
     assert_eq!(lhs.rings, rhs.rings);
     assert_eq!(lhs.cross_sections, rhs.cross_sections);
+    assert_eq!(lhs.wavefronts, rhs.wavefronts);
     assert_eq!(
         lhs.particles.active_particle_count,
         rhs.particles.active_particle_count
@@ -91,6 +93,7 @@ fn sample_dossier() -> RunDossier {
         total_orbits: 17,
         total_tokens: 941,
         coulomb_ignitions: 1,
+        cross_crate_backtracks: 0,
         elapsed_ms: 823,
         event_count: 64,
         rings: RingBreakdown {
@@ -139,6 +142,7 @@ fn sample_dossier() -> RunDossier {
                 skills_minted: 1,
             },
         ],
+        wavefronts: Vec::new(),
         particles: ParticleSummary {
             active_particle_count: 3,
             fissioned_parent_count: 2,
@@ -369,10 +373,12 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
         total_orbits: 0,
         total_tokens: 0,
         coulomb_ignitions: 0,
+        cross_crate_backtracks: 0,
         elapsed_ms: 0,
         event_count: 1,
         rings: RingBreakdown::default(),
         cross_sections: Vec::new(),
+        wavefronts: Vec::new(),
         particles: ParticleSummary {
             active_particle_count: 0,
             fissioned_parent_count: 5,
@@ -398,6 +404,7 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
         total_orbits: u32::MAX,
         total_tokens: u64::MAX,
         coulomb_ignitions: u64::MAX,
+        cross_crate_backtracks: u64::MAX,
         elapsed_ms: u64::MAX,
         event_count: usize::MAX,
         rings: RingBreakdown::default(),
@@ -410,6 +417,7 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
             coulomb_ignitions: u64::MAX,
             skills_minted: u64::MAX,
         }],
+        wavefronts: Vec::new(),
         particles: ParticleSummary {
             active_particle_count: 1,
             fissioned_parent_count: 0,
@@ -544,10 +552,12 @@ proptest! {
             total_orbits: orbits,
             total_tokens: tokens,
             coulomb_ignitions: 0,
+            cross_crate_backtracks: 0,
             elapsed_ms,
             event_count: entries.len() + 1,
             rings: RingBreakdown::default(),
             cross_sections: Vec::new(),
+            wavefronts: Vec::new(),
             particles: ParticleSummary {
                 active_particle_count: usize::from(min_comp > 0),
                 fissioned_parent_count: 1,
@@ -1045,4 +1055,205 @@ fn dossier_folds_nucleosynthesis_cross_sections_coulomb_and_legacy_backfill() {
     assert_eq!(d_legacy.cross_sections[0].impulses, 1);
     assert_eq!(d_legacy.cross_sections[0].tokens, 224_224);
     assert_eq!(d_legacy.cross_sections[0].skills_minted, 1);
+}
+
+#[test]
+fn dossier_folds_multi_bunch_wavefronts_tests_and_cross_crate_backtracks() {
+    use hadron_core::{
+        CrateTargetKind, EnergyVector, FlightRecordEnvelope, HadronEvent, MorphogenState,
+        PackageWavefrontEntry, Polarity,
+    };
+
+    let run_id = Uuid::new_v4();
+    let bunch_core = Uuid::new_v4();
+    let bunch_cli = Uuid::new_v4();
+    let p_core = Uuid::new_v4();
+    let p_cli = Uuid::new_v4();
+
+    let envs = vec![
+        FlightRecordEnvelope {
+            seq: 1,
+            timestamp: utc_at(1_700_000_000),
+            run_id,
+            event: HadronEvent::RunStarted {
+                run_id,
+                task: "Multi-crate wavefront dossier check".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+                reaction: Some("oxygen".into()),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 2,
+            timestamp: utc_at(1_700_000_001),
+            run_id,
+            event: HadronEvent::SuperBunchPlanned {
+                run_id,
+                wavefronts: vec![vec!["hadron-core".into()], vec!["hadron-cli".into()]],
+                edges: vec![("hadron-core".into(), "hadron-cli".into())],
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 3,
+            timestamp: utc_at(1_700_000_002),
+            run_id,
+            event: HadronEvent::BunchWavefrontAssigned {
+                run_id,
+                bunch_id: bunch_core,
+                package_name: "hadron-core".into(),
+                target_kind: CrateTargetKind::Lib {
+                    bin_names: Vec::new(),
+                },
+                wavefront_idx: 0,
+                total_wavefronts: 2,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 4,
+            timestamp: utc_at(1_700_000_005),
+            run_id,
+            event: HadronEvent::OrbitCompleted {
+                run_id,
+                bunch_id: bunch_core,
+                particle_id: p_core,
+                module_name: "leaderboard".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                orbit: 1,
+                energy: EnergyVector {
+                    kinetic: 1.0,
+                    focus: 1.0,
+                    luminosity: 0.8,
+                    coherence: 0.85,
+                },
+                composite: 0.94,
+                morphogens: MorphogenState::default(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 5,
+            timestamp: utc_at(1_700_000_008),
+            run_id,
+            event: HadronEvent::DetectorCompleted {
+                run_id,
+                bunch_id: Some(bunch_core),
+                ring: RingKind::Sps,
+                passed: true,
+                passed_tests: 18,
+                total_tests: 18,
+                failed_tests: 0,
+                timed_out: false,
+                top_failure: None,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 6,
+            timestamp: utc_at(1_700_000_010),
+            run_id,
+            event: HadronEvent::BunchWavefrontAssigned {
+                run_id,
+                bunch_id: bunch_cli,
+                package_name: "hadron-cli".into(),
+                target_kind: CrateTargetKind::BinOnly {
+                    bin_names: vec!["hadron".into()],
+                },
+                wavefront_idx: 1,
+                total_wavefronts: 2,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 7,
+            timestamp: utc_at(1_700_000_012),
+            run_id,
+            event: HadronEvent::CrossCrateBacktrack {
+                run_id,
+                from_package: "hadron-cli".into(),
+                upstream_package: "hadron-core".into(),
+                added_symbols: vec!["format_row".into()],
+                summary: "Added format_row helper".into(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 8,
+            timestamp: utc_at(1_700_000_015),
+            run_id,
+            event: HadronEvent::OrbitCompleted {
+                run_id,
+                bunch_id: bunch_cli,
+                particle_id: p_cli,
+                module_name: "leaderboard_cmd".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                orbit: 1,
+                energy: EnergyVector {
+                    kinetic: 1.0,
+                    focus: 1.0,
+                    luminosity: 0.8,
+                    coherence: 0.85,
+                },
+                composite: 0.94,
+                morphogens: MorphogenState::default(),
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 9,
+            timestamp: utc_at(1_700_000_018),
+            run_id,
+            event: HadronEvent::DetectorCompleted {
+                run_id,
+                bunch_id: Some(bunch_cli),
+                ring: RingKind::Sps,
+                passed: true,
+                passed_tests: 7,
+                total_tests: 7,
+                failed_tests: 0,
+                timed_out: false,
+                top_failure: None,
+            },
+        },
+        FlightRecordEnvelope {
+            seq: 10,
+            timestamp: utc_at(1_700_000_022),
+            run_id,
+            event: HadronEvent::RunCompleted {
+                run_id,
+                extracted: true,
+                branch_or_patch: Some(format!("hadron/{run_id}")),
+                total_orbits: 2,
+                total_tokens: 140_000,
+                final_energy: None,
+                final_particles: Vec::new(),
+            },
+        },
+    ];
+
+    let dossier = build_run_dossier(&envs);
+    assert_eq!(dossier.cross_crate_backtracks, 1);
+    assert_eq!(
+        dossier.wavefronts,
+        vec![
+            PackageWavefrontEntry {
+                wavefront_idx: 0,
+                package_name: "hadron-core".into(),
+                target_kind: "lib".into(),
+                orbits: 1,
+                tests_passed: 18,
+                backtracks: 0,
+            },
+            PackageWavefrontEntry {
+                wavefront_idx: 1,
+                package_name: "hadron-cli".into(),
+                target_kind: "bin".into(),
+                orbits: 1,
+                tests_passed: 7,
+                backtracks: 1,
+            },
+        ]
+    );
+
+    let md = dossier.to_markdown();
+    assert!(md.contains("## Wavefront & Package Topology"));
+    assert!(md.contains("| 0 | `hadron-core` | `lib` | 1 | 18 | 0 |"));
+    assert!(md.contains("| 1 | `hadron-cli` | `bin` | 1 | 7 | 1 |"));
+    assert!(md.contains("- **Cross-Crate S4 Backtracks**: `1`"));
 }

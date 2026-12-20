@@ -1646,7 +1646,7 @@ impl OrganismCoordinator {
                         &pkg_scope,
                     )
                     .await?;
-                self.emit_detector_event(run_id, RingKind::Sps, &d);
+                self.emit_detector_event(run_id, Some(bunch_id), RingKind::Sps, &d);
                 d
             } else {
                 Default::default()
@@ -2522,7 +2522,7 @@ impl OrganismCoordinator {
                     &pkg_scope,
                 )
                 .await?;
-            self.emit_detector_event(run_id, RingKind::Lhc, &d);
+            self.emit_detector_event(run_id, Some(bunch_id), RingKind::Lhc, &d);
             d
         } else {
             Default::default()
@@ -3649,7 +3649,13 @@ impl OrganismCoordinator {
         });
     }
 
-    fn emit_detector_event(&self, run_id: Uuid, ring: RingKind, det: &DetectorReport) {
+    fn emit_detector_event(
+        &self,
+        run_id: Uuid,
+        bunch_id: Option<Uuid>,
+        ring: RingKind,
+        det: &DetectorReport,
+    ) {
         let top_failure = det.diagnostics.first().map(|d| {
             let first_span_line = d
                 .rendered_span
@@ -3664,6 +3670,7 @@ impl OrganismCoordinator {
         });
         self.emit(HadronEvent::DetectorCompleted {
             run_id,
+            bunch_id,
             ring,
             passed: det.passed,
             passed_tests: det.passed_tests,
@@ -5014,7 +5021,7 @@ impl OrganismCoordinator {
                         RingKind::Lhc,
                     )
                     .await?;
-                self.emit_detector_event(run_id, RingKind::Lhc, &d);
+                self.emit_detector_event(run_id, None, RingKind::Lhc, &d);
                 d
             } else {
                 Default::default()

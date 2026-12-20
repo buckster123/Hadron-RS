@@ -10,6 +10,7 @@ use crate::model::{HadronEvent, Octant, RingKind};
 use crate::topology::ElementTier;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use uuid::Uuid;
 
@@ -127,6 +128,17 @@ pub struct ElementCrossSection {
     pub skills_minted: u64,
 }
 
+/// Per-package multi-bunch wavefront execution summary (`D19`), sorted by `(wavefront_idx, package_name)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageWavefrontEntry {
+    pub wavefront_idx: usize,
+    pub package_name: String,
+    pub target_kind: String,
+    pub orbits: u32,
+    pub tests_passed: u32,
+    pub backtracks: u32,
+}
+
 /// Complete deterministic flight analytics dossier folded from `&[FlightRecordEnvelope]`.
 ///
 /// Invariants:
@@ -148,11 +160,15 @@ pub struct RunDossier {
     pub total_tokens: u64,
     #[serde(default)]
     pub coulomb_ignitions: u64,
+    #[serde(default)]
+    pub cross_crate_backtracks: u64,
     pub elapsed_ms: u64,
     pub event_count: usize,
     pub rings: RingBreakdown,
     #[serde(default)]
     pub cross_sections: Vec<ElementCrossSection>,
+    #[serde(default)]
+    pub wavefronts: Vec<PackageWavefrontEntry>,
     pub particles: ParticleSummary,
     pub s3_homeostat: S3HomeostatSummary,
     pub amendments: ContractAmendmentSummary,
@@ -173,10 +189,12 @@ impl RunDossier {
                 total_orbits: 0,
                 total_tokens: 0,
                 coulomb_ignitions: 0,
+                cross_crate_backtracks: 0,
                 elapsed_ms: 0,
                 event_count: 0,
                 rings: RingBreakdown::default(),
                 cross_sections: Vec::new(),
+                wavefronts: Vec::new(),
                 particles: ParticleSummary::default(),
                 s3_homeostat: S3HomeostatSummary::default(),
                 amendments: ContractAmendmentSummary::default(),
@@ -204,6 +222,9 @@ impl RunDossier {
         let mut last_rf_tier: Option<ElementTier> = None;
         let mut last_legacy_tier: Option<ElementTier> = None;
         let mut total_coulomb_ignitions = 0_u64;
+        let mut cross_crate_backtracks = 0_u64;
+        let mut bunch_to_pkg: HashMap<Uuid, String> = HashMap::new();
+        let mut pkg_wavefronts: BTreeMap<String, PackageWavefrontEntry> = BTreeMap::new();
         let mut min_ts: Option<DateTime<Utc>> = None;
         let mut max_ts: Option<DateTime<Utc>> = None;
         let mut saw_run_started = false;
@@ -247,14 +268,74 @@ impl RunDossier {
             rm.event_count = rm.event_count.saturating_add(1);
 
             match &env.event {
-                HadronEvent::OrbitCompleted { .. } => {
+                HadronEvent::SuperBunchPlanned { wavefronts, .. } => {
+                    for (wf_idx, pkgs) in wavefronts.iter().enumerate() {
+                        for pkg in pkgs {
+                            pkg_wavefronts.entry(pkg.clone()).or_insert_with(|| {
+                                PackageWavefrontEntry {
+                                    wavefront_idx: wf_idx,
+                                    package_name: pkg.clone(),
+                                    target_kind: "lib".to_string(),
+                                    orbits: 0,
+                                    tests_passed: 0,
+                                    backtracks: 0,
+                                }
+                            });
+                        }
+                    }
+                }
+                HadronEvent::BunchWavefrontAssigned {
+                    bunch_id,
+                    package_name,
+                    target_kind,
+                    wavefront_idx,
+                    ..
+                } => {
+                    bunch_to_pkg.insert(*bunch_id, package_name.clone());
+                    let entry = pkg_wavefronts
+                        .entry(package_name.clone())
+                        .or_insert_with(|| PackageWavefrontEntry {
+                            wavefront_idx: *wavefront_idx,
+                            package_name: package_name.clone(),
+                            target_kind: target_kind.label().to_string(),
+                            orbits: 0,
+                            tests_passed: 0,
+                            backtracks: 0,
+                        });
+                    entry.wavefront_idx = *wavefront_idx;
+                    entry.target_kind = target_kind.label().to_string();
+                }
+                HadronEvent::CrossCrateBacktrack { from_package, .. } => {
+                    cross_crate_backtracks = cross_crate_backtracks.saturating_add(1);
+                    if let Some(entry) = pkg_wavefronts.get_mut(from_package) {
+                        entry.backtracks = entry.backtracks.saturating_add(1);
+                    }
+                }
+                HadronEvent::OrbitCompleted { bunch_id, .. } => {
                     rm.orbit_count = rm.orbit_count.saturating_add(1);
+                    if let Some(pkg) = bunch_to_pkg.get(bunch_id)
+                        && let Some(entry) = pkg_wavefronts.get_mut(pkg)
+                    {
+                        entry.orbits = entry.orbits.saturating_add(1);
+                    }
                 }
                 HadronEvent::CollimatorCompleted { .. } => {
                     rm.collimator_count = rm.collimator_count.saturating_add(1);
                 }
-                HadronEvent::DetectorCompleted { .. } => {
+                HadronEvent::DetectorCompleted {
+                    bunch_id,
+                    passed,
+                    passed_tests,
+                    ..
+                } => {
                     rm.detector_count = rm.detector_count.saturating_add(1);
+                    if *passed
+                        && let Some(bid) = bunch_id
+                        && let Some(pkg) = bunch_to_pkg.get(bid)
+                        && let Some(entry) = pkg_wavefronts.get_mut(pkg)
+                    {
+                        entry.tests_passed = entry.tests_passed.max(*passed_tests);
+                    }
                 }
                 HadronEvent::S3HomeostatWave {
                     ema_failure,
@@ -429,6 +510,13 @@ impl RunDossier {
             })
             .collect();
 
+        let mut wavefronts: Vec<PackageWavefrontEntry> = pkg_wavefronts.into_values().collect();
+        wavefronts.sort_by(|a, b| {
+            a.wavefront_idx
+                .cmp(&b.wavefront_idx)
+                .then_with(|| a.package_name.cmp(&b.package_name))
+        });
+
         Self {
             run_id: hud.run_id.or_else(|| envelopes.first().map(|e| e.run_id)),
             task: if saw_run_started {
@@ -443,10 +531,12 @@ impl RunDossier {
             total_orbits: hud.total_orbits.max(ring_orbits),
             total_tokens: hud.total_tokens,
             coulomb_ignitions: total_coulomb_ignitions,
+            cross_crate_backtracks,
             elapsed_ms,
             event_count: envelopes.len(),
             rings,
             cross_sections,
+            wavefronts,
             particles,
             s3_homeostat: s3,
             amendments,
@@ -486,8 +576,44 @@ impl RunDossier {
         let _ = writeln!(out, "- **Total Orbits**: `{}`", self.total_orbits);
         let _ = writeln!(out, "- **Total Tokens**: `{}`", self.total_tokens);
         let _ = writeln!(out, "- **Coulomb Ignitions**: `{}`", self.coulomb_ignitions);
+        if !self.wavefronts.is_empty() || self.cross_crate_backtracks > 0 {
+            let _ = writeln!(
+                out,
+                "- **Cross-Crate S4 Backtracks**: `{}`",
+                self.cross_crate_backtracks
+            );
+        }
         let _ = writeln!(out, "- **Elapsed (ms)**: `{}`", self.elapsed_ms);
         let _ = writeln!(out, "- **Event Count**: `{}`\n", self.event_count);
+
+        if !self.wavefronts.is_empty() {
+            let _ = writeln!(
+                out,
+                "## Wavefront & Package Topology\n| Wavefront | Package | Target | Orbits | Tests Passed | Backtracks |"
+            );
+            let _ = writeln!(out, "| ---: | --- | --- | ---: | ---: | ---: |");
+            for wf in &self.wavefronts {
+                let clean_pkg = wf
+                    .package_name
+                    .replace(['\n', '\r'], " ")
+                    .replace('|', "\\|");
+                let clean_kind = wf
+                    .target_kind
+                    .replace(['\n', '\r'], " ")
+                    .replace('|', "\\|");
+                let _ = writeln!(
+                    out,
+                    "| {} | `{}` | `{}` | {} | {} | {} |",
+                    wf.wavefront_idx,
+                    clean_pkg,
+                    clean_kind,
+                    wf.orbits,
+                    wf.tests_passed,
+                    wf.backtracks
+                );
+            }
+            let _ = writeln!(out);
+        }
 
         let _ = writeln!(
             out,

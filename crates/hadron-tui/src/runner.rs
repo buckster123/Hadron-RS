@@ -458,12 +458,20 @@ fn handle_common_navigation(key: &KeyEvent, state: &HudState, view: &mut HudView
         KeyCode::BackTab => {
             view.focused = view.focused.prev();
         }
+        KeyCode::Char(']') => {
+            view.cycle_package_filter(state, true);
+        }
+        KeyCode::Char('[') => {
+            view.cycle_package_filter(state, false);
+        }
         KeyCode::Char('j') | KeyCode::Down => {
             if view.focused == FocusedPane::Feed {
                 view.feed_scroll_from_bottom = view.feed_scroll_from_bottom.saturating_sub(1);
-            } else if !state.particles.is_empty() {
-                view.selected_particle =
-                    (view.selected_particle + 1).min(state.particles.len() - 1);
+            } else {
+                let vis_len = view.visible_particles(state).len();
+                if vis_len > 0 {
+                    view.selected_particle = (view.selected_particle + 1).min(vis_len - 1);
+                }
             }
         }
         KeyCode::Char('k') | KeyCode::Up => {

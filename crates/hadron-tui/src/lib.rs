@@ -184,6 +184,7 @@ mod tests {
             },
             HadronEvent::DetectorCompleted {
                 run_id,
+                bunch_id: None,
                 ring: RingKind::Lhc,
                 passed: true,
                 passed_tests: 16,
@@ -266,5 +267,137 @@ mod tests {
         let tiny_backend = TestBackend::new(60, 18);
         let mut tiny_term = Terminal::new(tiny_backend).unwrap();
         tiny_term.draw(|f| render_hud(f, &hud, &view)).unwrap();
+    }
+
+    #[test]
+    fn d19_renders_tt10_transfer_line_pkg_badges_and_cycles_package_filter() {
+        use hadron_core::CrateTargetKind;
+
+        let run_id = Uuid::new_v4();
+        let bunch_core = Uuid::new_v4();
+        let bunch_cli = Uuid::new_v4();
+        let p_core = Uuid::new_v4();
+        let p_cli = Uuid::new_v4();
+        let now = Utc::now();
+
+        let events = vec![
+            HadronEvent::RunStarted {
+                run_id,
+                task: "Multi-crate TT10 HUD snapshot test".into(),
+                target_ring: RingKind::Lhc,
+                workspace_path: None,
+                reaction: Some("oxygen".into()),
+            },
+            HadronEvent::SuperBunchPlanned {
+                run_id,
+                wavefronts: vec![
+                    vec!["hadron-core".into()],
+                    vec!["hadron-cli".into(), "hadron-mcp".into()],
+                ],
+                edges: vec![("hadron-core".into(), "hadron-cli".into())],
+            },
+            HadronEvent::WavefrontTransition {
+                run_id,
+                wavefront_idx: 0,
+                total_wavefronts: 2,
+                packages: vec!["hadron-core".into()],
+            },
+            HadronEvent::BunchWavefrontAssigned {
+                run_id,
+                bunch_id: bunch_core,
+                package_name: "hadron-core".into(),
+                target_kind: CrateTargetKind::Lib {
+                    bin_names: Vec::new(),
+                },
+                wavefront_idx: 0,
+                total_wavefronts: 2,
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id: bunch_core,
+                particle_id: p_core,
+                module_name: "leaderboard".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Sps,
+                owned_paths: vec![PathBuf::from("crates/hadron-core/src/leaderboard.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
+            },
+            HadronEvent::WavefrontTransition {
+                run_id,
+                wavefront_idx: 1,
+                total_wavefronts: 2,
+                packages: vec!["hadron-cli".into(), "hadron-mcp".into()],
+            },
+            HadronEvent::BunchWavefrontAssigned {
+                run_id,
+                bunch_id: bunch_cli,
+                package_name: "hadron-cli".into(),
+                target_kind: CrateTargetKind::BinOnly {
+                    bin_names: vec!["hadron".into()],
+                },
+                wavefront_idx: 1,
+                total_wavefronts: 2,
+            },
+            HadronEvent::ParticleSpawned {
+                run_id,
+                bunch_id: bunch_cli,
+                particle_id: p_cli,
+                module_name: "cli_cmd".into(),
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                owned_paths: vec![PathBuf::from("crates/hadron-cli/src/cli_cmd.rs")],
+                initial_energy: None,
+                initial_morphogens: None,
+                initial_loc: None,
+            },
+            HadronEvent::CrossCrateBacktrack {
+                run_id,
+                from_package: "hadron-cli".into(),
+                upstream_package: "hadron-core".into(),
+                added_symbols: vec!["format_row".into()],
+                summary: "Added format_row helper".into(),
+            },
+        ];
+
+        let mut hud = HudState::new();
+        for (i, ev) in events.into_iter().enumerate() {
+            hud.apply_envelope(&FlightRecordEnvelope {
+                seq: (i + 1) as u64,
+                timestamp: now,
+                run_id,
+                event: ev,
+            });
+        }
+
+        let mut view = HudViewState::new(HudModeKind::LiveAttach, "events.jsonl");
+        let all_frame = render_hud_snapshot_string(&hud, &view, 136, 38).unwrap();
+        assert!(all_frame.contains("Wavefronts [2/2]: [✓ hadron-core] ══TT10══▶ [◉ hadron-cli │ ◉ hadron-mcp] ══▶ [○ SUPER-LHC]  ↺1"));
+        assert!(all_frame.contains("pkg:ALL"));
+        assert!(all_frame.contains("PKG"));
+        assert!(all_frame.contains("core"));
+        assert!(all_frame.contains("cli"));
+        assert!(all_frame.contains("leaderboard"));
+        assert!(all_frame.contains("cli_cmd"));
+
+        // Press `]` twice -> `hadron-core` then `hadron-cli`
+        view.cycle_package_filter(&hud, true);
+        assert_eq!(view.package_filter.as_deref(), Some("hadron-core"));
+        view.cycle_package_filter(&hud, true);
+        assert_eq!(view.package_filter.as_deref(), Some("hadron-cli"));
+        let cli_frame = render_hud_snapshot_string(&hud, &view, 136, 38).unwrap();
+        assert!(cli_frame.contains("pkg:hadron-cli"));
+        assert!(cli_frame.contains("cli_cmd"));
+        assert!(
+            !cli_frame.contains("leaderboard"),
+            "filtering by `hadron-cli` must hide `hadron-core`'s `leaderboard` row in Pane 2"
+        );
+
+        // Press `]` twice more -> `hadron-mcp` then wrap back to `ALL` (`None`)
+        view.cycle_package_filter(&hud, true);
+        assert_eq!(view.package_filter.as_deref(), Some("hadron-mcp"));
+        view.cycle_package_filter(&hud, true);
+        assert!(view.package_filter.is_none());
     }
 }
