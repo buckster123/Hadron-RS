@@ -10,9 +10,10 @@ pub mod worktree;
 use async_trait::async_trait;
 use hadron_core::config::SandboxConfig;
 use hadron_core::{
-    AstAuditReport, BunchWorktrees, CollimatorReport, DetectorReport, DiagnosticLevel,
-    FileMutation, HadronError, LandlockStatus, Polarity, RepoSkeleton, Result, RingKind,
-    SandboxPackageScope, SandboxPort, StructuredDiagnostic, WorkspaceDag,
+    AstAuditReport, BetrayalFinding, BunchWorktrees, CollimatorReport, DetectorReport,
+    DiagnosticLevel, FileMutation, HadronError, HeadFileBaseline, LandlockStatus, Polarity,
+    RepoSkeleton, Result, RingKind, SandboxPackageScope, SandboxPort, StructuredDiagnostic,
+    WorkspaceDag,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,8 +66,25 @@ impl LocalSandboxAdapter {
             *guard = next;
             next
         };
-        stamp_local_sources(&pkg_dir, stamp);
-        invalidate_pkg_artifacts(&pkg_dir, shared_target_dir, target_package);
+        let local_crate_dirs = discover_local_crate_dirs(worktree_dir);
+        if local_crate_dirs.is_empty() {
+            stamp_local_sources(&pkg_dir, stamp);
+        } else {
+            for dir in &local_crate_dirs {
+                stamp_local_sources(dir, stamp);
+            }
+        }
+        if crate_rel_dir.as_os_str().is_empty() && target_package.is_none() {
+            if local_crate_dirs.is_empty() {
+                invalidate_pkg_artifacts(&pkg_dir, shared_target_dir, None);
+            } else {
+                for dir in &local_crate_dirs {
+                    invalidate_pkg_artifacts(dir, shared_target_dir, None);
+                }
+            }
+        } else {
+            invalidate_pkg_artifacts(&pkg_dir, shared_target_dir, target_package);
+        }
     }
 
     fn proptest_cases_for_ring(&self, ring: RingKind) -> u32 {
@@ -512,6 +530,167 @@ impl SandboxPort for LocalSandboxAdapter {
         })
     }
 
+    fn verify_additive_monotonicity(
+        &self,
+        before_src: &str,
+        after_src: &str,
+        rel_path: &Path,
+    ) -> Result<Vec<BetrayalFinding>> {
+        ast_audit::verify_additive_signature_preservation(before_src, after_src, rel_path)
+    }
+
+    async fn verify_super_lhc_workspace(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        audited_paths: &[PathBuf],
+        head_files: &BTreeMap<PathBuf, HeadFileBaseline>,
+    ) -> Result<CollimatorReport> {
+        let _guard = self.collimator_lock.lock().await;
+        self.prepare_shared_target_for_worktree(
+            worktree_dir,
+            shared_target_dir,
+            Path::new(""),
+            None,
+        );
+        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let spec = runner::SandboxCommandSpec {
+            program: "cargo".to_string(),
+            args: vec![
+                "clippy".to_string(),
+                "--workspace".to_string(),
+                "--all-targets".to_string(),
+                "--message-format=json".to_string(),
+                "--".to_string(),
+                "-D".to_string(),
+                "warnings".to_string(),
+            ],
+            cwd: worktree_dir.to_path_buf(),
+            shared_target_dir: shared_target_dir.to_path_buf(),
+            extra_readonly_paths: extra_ro,
+            proptest_cases: None,
+            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
+            enable_landlock: self.config.enable_landlock,
+        };
+        let out = runner::run_sandboxed_command(&spec).await?;
+        let (mut errors, warnings, mut diagnostics) =
+            collimator::parse_cargo_json_diagnostics(&out.stdout);
+        if out.timed_out {
+            errors += 1;
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("SUPER_LHC_TIMEOUT".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("<workspace>"),
+                line: 0,
+                message: "cargo clippy --workspace --all-targets timed out".to_string(),
+                rendered_span: String::new(),
+            });
+        }
+        let compiled = out.exit_ok && errors == 0 && !out.timed_out;
+
+        let mut ast_audit = ast_audit::audit_worktree_paths(
+            worktree_dir,
+            audited_paths,
+            Polarity::Matter,
+            0,
+            self.forbid_unsafe,
+        )
+        .unwrap_or_default();
+
+        let ambient_betrayals = ast_audit::audit_ambient_preservation(
+            worktree_dir,
+            audited_paths,
+            head_files,
+            !head_files.is_empty(),
+        );
+        for ab in ambient_betrayals {
+            if !ast_audit.betrayals.contains(&ab) {
+                ast_audit.betrayals.push(ab);
+            }
+        }
+        for b in &ast_audit.betrayals {
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("S3_STAR_BETRAYAL".to_string()),
+                level: DiagnosticLevel::BetrayalViolation,
+                file: b.file.clone(),
+                line: b.line,
+                message: b.detail.clone(),
+                rendered_span: String::new(),
+            });
+        }
+
+        Ok(CollimatorReport {
+            compiled,
+            error_count: errors,
+            warning_count: warnings,
+            diagnostics,
+            ast_audit,
+        })
+    }
+
+    async fn run_multi_package_detector(
+        &self,
+        worktree_dir: &Path,
+        shared_target_dir: &Path,
+        packages: &[String],
+        ring: RingKind,
+    ) -> Result<DetectorReport> {
+        let _guard = self.collimator_lock.lock().await;
+        self.prepare_shared_target_for_worktree(
+            worktree_dir,
+            shared_target_dir,
+            Path::new(""),
+            None,
+        );
+        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+        let mut args = vec!["test".to_string()];
+        if packages.is_empty() {
+            args.push("--workspace".to_string());
+        } else {
+            for pkg in packages {
+                let clean = pkg.trim();
+                if !clean.is_empty() {
+                    args.push("-p".to_string());
+                    args.push(clean.to_string());
+                }
+            }
+        }
+        let test_spec = runner::SandboxCommandSpec {
+            program: "cargo".to_string(),
+            args,
+            cwd: worktree_dir.to_path_buf(),
+            shared_target_dir: shared_target_dir.to_path_buf(),
+            extra_readonly_paths: extra_ro,
+            proptest_cases: Some(self.proptest_cases_for_ring(ring)),
+            timeout: Duration::from_secs(self.config.detector_timeout_secs),
+            enable_landlock: self.config.enable_landlock,
+        };
+        let out = runner::run_sandboxed_command(&test_spec).await?;
+        if out.timed_out {
+            return Ok(DetectorReport {
+                passed: false,
+                total_tests: 0,
+                passed_tests: 0,
+                failed_tests: 1,
+                timed_out: true,
+                diagnostics: vec![StructuredDiagnostic {
+                    code: Some("DETECTOR_TIMEOUT".to_string()),
+                    level: DiagnosticLevel::TestFailure,
+                    file: PathBuf::from("tests"),
+                    line: 0,
+                    message: "multi-package cargo test timed out and was killed by sandbox SIGKILL"
+                        .to_string(),
+                    rendered_span: String::new(),
+                }],
+            });
+        }
+        Ok(collimator::parse_cargo_test_output(
+            out.exit_ok,
+            &out.stdout,
+            &out.stderr,
+        ))
+    }
+
     fn audit_paths(
         &self,
         worktree_dir: &Path,
@@ -611,17 +790,16 @@ fn invalidate_pkg_artifacts(
     shared_target_dir: &Path,
     explicit_pkg_name: Option<&str>,
 ) {
+    let manifest_raw = std::fs::read_to_string(pkg_dir.join("Cargo.toml")).ok();
     let resolved_name = explicit_pkg_name
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or_else(|| {
-            std::fs::read_to_string(pkg_dir.join("Cargo.toml"))
-                .ok()
-                .and_then(|m| extract_cargo_pkg_name(&m))
-        });
+        .or_else(|| manifest_raw.as_deref().and_then(extract_cargo_pkg_name));
     let Some(pkg_name) = resolved_name else {
         return;
     };
+    let bin_names =
+        extract_cargo_bin_names(manifest_raw.as_deref().unwrap_or(""), &pkg_name, pkg_dir);
     let pkg_under = pkg_name.replace('-', "_");
     let mut artifact_prefixes = vec![
         format!("{pkg_name}-"),
@@ -629,6 +807,11 @@ fn invalidate_pkg_artifacts(
         format!("lib{pkg_under}-"),
         format!("lib{pkg_under}."),
     ];
+    for bin_name in &bin_names {
+        let bin_under = bin_name.replace('-', "_");
+        artifact_prefixes.push(format!("{bin_name}-"));
+        artifact_prefixes.push(format!("{bin_under}-"));
+    }
     if let Ok(test_entries) = std::fs::read_dir(pkg_dir.join("tests")) {
         for entry in test_entries.flatten() {
             let p = entry.path();
@@ -643,6 +826,12 @@ fn invalidate_pkg_artifacts(
     }
 
     let debug_dir = shared_target_dir.join("debug");
+    for bin_name in &bin_names {
+        let bin_exe = debug_dir.join(bin_name);
+        if bin_exe.is_file() {
+            let _ = std::fs::remove_file(bin_exe);
+        }
+    }
     for sub in ["deps", "incremental"] {
         if let Ok(entries) = std::fs::read_dir(debug_dir.join(sub)) {
             for entry in entries.flatten() {
@@ -658,14 +847,23 @@ fn invalidate_pkg_artifacts(
         }
     }
 
-    let marker_files = [
+    let mut marker_files = vec![
         format!("lib-{pkg_name}"),
         format!("lib-{pkg_under}"),
         format!("test-lib-{pkg_name}"),
         format!("test-lib-{pkg_under}"),
         format!("bin-{pkg_name}"),
         format!("bin-{pkg_under}"),
+        format!("test-bin-{pkg_name}"),
+        format!("test-bin-{pkg_under}"),
     ];
+    for bin_name in &bin_names {
+        let bin_under = bin_name.replace('-', "_");
+        marker_files.push(format!("bin-{bin_name}"));
+        marker_files.push(format!("bin-{bin_under}"));
+        marker_files.push(format!("test-bin-{bin_name}"));
+        marker_files.push(format!("test-bin-{bin_under}"));
+    }
     let fp_dir = debug_dir.join(".fingerprint");
     let Ok(entries) = std::fs::read_dir(fp_dir) else {
         return;
@@ -759,6 +957,60 @@ pub(crate) fn extract_cargo_pkg_name(manifest: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_cargo_bin_names(manifest: &str, pkg_name: &str, pkg_dir: &Path) -> Vec<String> {
+    let mut bins = Vec::new();
+    let mut in_bin = false;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_bin = trimmed == "[[bin]]";
+            continue;
+        }
+        if in_bin
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "name"
+        {
+            let cleaned = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if !cleaned.is_empty() && !bins.iter().any(|b| b == cleaned) {
+                bins.push(cleaned.to_string());
+            }
+        }
+    }
+    if bins.is_empty() && pkg_dir.join("src/main.rs").is_file() {
+        bins.push(pkg_name.to_string());
+    }
+    bins
+}
+
+fn discover_local_crate_dirs(worktree_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(root_manifest) = std::fs::read_to_string(worktree_dir.join("Cargo.toml"))
+        && extract_cargo_pkg_name(&root_manifest).is_some()
+    {
+        out.push(worktree_dir.to_path_buf());
+    }
+    for container in [worktree_dir.to_path_buf(), worktree_dir.join("crates")] {
+        let Ok(entries) = std::fs::read_dir(&container) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "target" || name == ".git" || name == ".hadron" || name == "crates" {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_dir()
+                && let Ok(m) = std::fs::read_to_string(p.join("Cargo.toml"))
+                && extract_cargo_pkg_name(&m).is_some()
+                && !out.contains(&p)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

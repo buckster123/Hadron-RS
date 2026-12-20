@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
         .on_receive_request(
             async move |req: PromptRequest, responder, cx| {
                 let raw_prompt = extract_prompt_text(&req.prompt);
-                let (reaction_override, task_text) = parse_acp_reaction_prefix(&raw_prompt);
+                let directives = parse_acp_prompt_directives(&raw_prompt);
                 let session_id = req.session_id.clone();
 
                 let cwd = {
@@ -247,6 +247,54 @@ async fn main() -> Result<()> {
                                     ),
                                 );
                             }
+                            HadronEvent::SuperBunchPlanned { wavefronts, .. } => {
+                                let levels: Vec<String> = wavefronts
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, pkgs)| format!("WF{}=[{}]", i, pkgs.join(", ")))
+                                    .collect();
+                                let _ = send_text_chunk(
+                                    &cx_stream,
+                                    &sid_stream,
+                                    format!(
+                                        "⇄ Super-Bunch planned ({} wavefronts): `{}`\n",
+                                        wavefronts.len(),
+                                        levels.join(" ==TT10==> ")
+                                    ),
+                                );
+                            }
+                            HadronEvent::WavefrontTransition {
+                                wavefront_idx,
+                                total_wavefronts,
+                                packages,
+                                ..
+                            } => {
+                                let _ = send_text_chunk(
+                                    &cx_stream,
+                                    &sid_stream,
+                                    format!(
+                                        "▶ **Wavefront [{}/{}]**: `[{}]`\n",
+                                        wavefront_idx + 1,
+                                        total_wavefronts,
+                                        packages.join(" | ")
+                                    ),
+                                );
+                            }
+                            HadronEvent::CrossCrateBacktrack {
+                                from_package,
+                                upstream_package,
+                                added_symbols,
+                                summary,
+                                ..
+                            } => {
+                                let _ = send_text_chunk(
+                                    &cx_stream,
+                                    &sid_stream,
+                                    format!(
+                                        "↺ Cross-crate additive System 4 backtrack `{from_package}` → `{upstream_package}` (`{added_symbols:?}`): {summary}\n"
+                                    ),
+                                );
+                            }
                             HadronEvent::RunCompleted { .. } => break,
                             _ => {}
                         }
@@ -257,13 +305,15 @@ async fn main() -> Result<()> {
                 let run_res = coord
                     .inject_and_run(RunRequest {
                         run_id: None,
-                        task: task_text,
+                        task: directives.task,
                         workspace_path: cwd.clone(),
                         target_ring: RingKind::Lhc,
                         apply_on_extract: false,
                         target_package: None,
+                        target_packages: directives.target_packages,
+                        wavefront_auto: directives.wavefront_auto,
                         focus_paths: Vec::new(),
-                        reaction: reaction_override,
+                        reaction: directives.reaction,
                     })
                     .await;
                 let _ = stream_task.await;
@@ -383,29 +433,113 @@ fn extract_prompt_text(blocks: &[ContentBlock]) -> String {
     parts.join("\n")
 }
 
-/// Optional ACP prompt directive allowing IDE users to override the reaction topology per prompt
-/// via `/reaction <preset> <task>` or `@reaction:<preset> <task>`.
-fn parse_acp_reaction_prefix(raw: &str) -> (Option<String>, String) {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("/reaction ") {
-        let mut iter = rest.trim_start().splitn(2, char::is_whitespace);
-        if let (Some(rxn), Some(task)) = (iter.next(), iter.next())
-            && !rxn.is_empty()
-            && !task.trim().is_empty()
-        {
-            return (Some(rxn.trim().to_string()), task.trim().to_string());
+struct AcpPromptDirectives {
+    reaction: Option<String>,
+    target_packages: Vec<String>,
+    wavefront_auto: bool,
+    task: String,
+}
+
+/// Parses optional leading ACP prompt directives in any order:
+/// - `/reaction <preset>` or `@reaction:<preset>`
+/// - `/packages <p1,p2>` or `@packages:<p1,p2>`
+/// - `/wavefront auto` or `@wavefront:auto`
+fn parse_acp_prompt_directives(raw: &str) -> AcpPromptDirectives {
+    let mut rest = raw.trim();
+    let mut reaction = None;
+    let mut target_packages = Vec::new();
+    let mut wavefront_auto = false;
+
+    loop {
+        if let Some(after) = rest.strip_prefix("/reaction ") {
+            let mut iter = after.trim_start().splitn(2, char::is_whitespace);
+            if let (Some(rxn), Some(rem)) = (iter.next(), iter.next())
+                && !rxn.is_empty()
+                && !rem.trim().is_empty()
+            {
+                reaction = Some(rxn.trim().to_string());
+                rest = rem.trim_start();
+                continue;
+            }
         }
-    }
-    if let Some(rest) = trimmed.strip_prefix("@reaction:") {
-        let mut iter = rest.splitn(2, char::is_whitespace);
-        if let (Some(rxn), Some(task)) = (iter.next(), iter.next())
-            && !rxn.is_empty()
-            && !task.trim().is_empty()
-        {
-            return (Some(rxn.trim().to_string()), task.trim().to_string());
+        if let Some(after) = rest.strip_prefix("@reaction:") {
+            let mut iter = after.splitn(2, char::is_whitespace);
+            if let (Some(rxn), Some(rem)) = (iter.next(), iter.next())
+                && !rxn.is_empty()
+                && !rem.trim().is_empty()
+            {
+                reaction = Some(rxn.trim().to_string());
+                rest = rem.trim_start();
+                continue;
+            }
         }
+        if let Some(after) = rest.strip_prefix("/packages ") {
+            let mut iter = after.trim_start().splitn(2, char::is_whitespace);
+            if let (Some(csv), Some(rem)) = (iter.next(), iter.next())
+                && !csv.is_empty()
+                && !rem.trim().is_empty()
+            {
+                target_packages.extend(
+                    csv.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+                rest = rem.trim_start();
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("@packages:") {
+            let mut iter = after.splitn(2, char::is_whitespace);
+            if let (Some(csv), Some(rem)) = (iter.next(), iter.next())
+                && !csv.is_empty()
+                && !rem.trim().is_empty()
+            {
+                target_packages.extend(
+                    csv.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+                rest = rem.trim_start();
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("/wavefront ") {
+            let mut iter = after.trim_start().splitn(2, char::is_whitespace);
+            if let (Some(mode), Some(rem)) = (iter.next(), iter.next())
+                && !mode.is_empty()
+                && !rem.trim().is_empty()
+            {
+                wavefront_auto = mode.trim().eq_ignore_ascii_case("auto");
+                rest = rem.trim_start();
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix("@wavefront:") {
+            let mut iter = after.splitn(2, char::is_whitespace);
+            if let (Some(mode), Some(rem)) = (iter.next(), iter.next())
+                && !mode.is_empty()
+                && !rem.trim().is_empty()
+            {
+                wavefront_auto = mode.trim().eq_ignore_ascii_case("auto");
+                rest = rem.trim_start();
+                continue;
+            }
+        }
+        break;
     }
-    (None, raw.to_string())
+
+    AcpPromptDirectives {
+        reaction,
+        target_packages,
+        wavefront_auto,
+        task: if rest.is_empty() {
+            raw.to_string()
+        } else {
+            rest.to_string()
+        },
+    }
 }
 
 fn send_text_chunk(

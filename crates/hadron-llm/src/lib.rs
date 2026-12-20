@@ -8,9 +8,10 @@ pub mod rf_prompts;
 pub use hadron_core::LlmPort;
 pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient, parse_gemini_sse_or_json_body};
 pub use rf_prompts::{
-    BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, build_system4_arbitrator_prompt,
-    extract_json_payload, parse_and_validate_rf_response, parse_coherence_verdict,
-    parse_system4_verdict, sanitize_json_control_chars,
+    BuiltPrompt, build_coherence_prompt, build_cross_crate_system4_prompt, build_rf_cavity_prompt,
+    build_super_bunch_planner_prompt, build_system4_arbitrator_prompt, extract_json_payload,
+    parse_and_validate_rf_response, parse_coherence_verdict, parse_cross_crate_system4_verdict,
+    parse_super_bunch_planner_response, parse_system4_verdict, sanitize_json_control_chars,
 };
 
 #[cfg(test)]
@@ -371,5 +372,126 @@ Here is the bounded RF mutation:
                 .system
                 .contains("NEVER write `use hadron_cli::...;`")
         );
+    }
+
+    #[test]
+    fn super_bunch_planner_and_cross_crate_s4_prompts_roundtrip_and_normalize_paths() {
+        use hadron_core::{
+            CrateTargetKind, CrossCrateAmendmentPetition, CrossCrateSystem4Request,
+            CrossCrateSystem4Verdict, SuperBunchPlannerRequest, WorkspacePackageMeta,
+        };
+        use std::path::Path;
+
+        let mut skels = BTreeMap::new();
+        skels.insert(
+            "hadron-core".to_string(),
+            "pub mod dossier;\npub mod wavefront;".to_string(),
+        );
+        let planner_req = SuperBunchPlannerRequest {
+            model_id: "gemini-4-carbon".to_string(),
+            task_goal: "Add leaderboard module in hadron-core and wire CLI subcommand".to_string(),
+            max_crates: 3,
+            packages: vec![
+                WorkspacePackageMeta {
+                    name: "hadron-core".to_string(),
+                    manifest_rel_path: PathBuf::from("crates/hadron-core/Cargo.toml"),
+                    crate_rel_dir: PathBuf::from("crates/hadron-core"),
+                    entry_rel_path: PathBuf::from("crates/hadron-core/src/lib.rs"),
+                    target_kind: CrateTargetKind::Lib {
+                        bin_names: Vec::new(),
+                    },
+                    description: Some("Core domain".to_string()),
+                    workspace_deps: Vec::new(),
+                },
+                WorkspacePackageMeta {
+                    name: "hadron-cli".to_string(),
+                    manifest_rel_path: PathBuf::from("crates/hadron-cli/Cargo.toml"),
+                    crate_rel_dir: PathBuf::from("crates/hadron-cli"),
+                    entry_rel_path: PathBuf::from("crates/hadron-cli/src/main.rs"),
+                    target_kind: CrateTargetKind::BinOnly {
+                        bin_names: vec!["hadron".to_string()],
+                    },
+                    description: Some("CLI frontend".to_string()),
+                    workspace_deps: vec!["hadron-core".to_string()],
+                },
+            ],
+            package_entry_skeletons: skels,
+        };
+        let p_prompt = build_super_bunch_planner_prompt(&planner_req);
+        assert!(p_prompt.user.contains("hadron-core"));
+        assert!(p_prompt.user.contains("hadron-cli"));
+
+        let planner_json = r#"```json
+        {
+          "selected_packages": ["hadron-core", "hadron-cli"],
+          "sub_task_briefs": {
+            "hadron-core": "Add `pub mod leaderboard`",
+            "hadron-cli": "Add `hadron leaderboard` subcommand"
+          },
+          "rationale": "Core + CLI slice"
+        }
+        ```"#;
+        let parsed_plan = parse_super_bunch_planner_response(planner_json, 3, 180).unwrap();
+        assert_eq!(
+            parsed_plan.selected_packages,
+            vec!["hadron-core", "hadron-cli"]
+        );
+        assert_eq!(parsed_plan.tokens_used, 180);
+
+        let mut up_contracts = BTreeMap::new();
+        up_contracts.insert(
+            PathBuf::from("crates/hadron-core/src/lib.rs"),
+            "pub struct Entry { pub id: String }".to_string(),
+        );
+        let mut down_contracts = BTreeMap::new();
+        down_contracts.insert(
+            PathBuf::from("crates/hadron-cli/src/main.rs"),
+            "fn main() {}".to_string(),
+        );
+        let cc_req = CrossCrateSystem4Request {
+            model_id: "gemini-4-carbon".to_string(),
+            task_goal: "Leaderboard JSON export".to_string(),
+            upstream_package: "hadron-core".to_string(),
+            upstream_crate_rel_dir: PathBuf::from("crates/hadron-core"),
+            upstream_contract_files: up_contracts,
+            downstream_package: "hadron-cli".to_string(),
+            downstream_contract_files: down_contracts,
+            deterministic_diagnostic: "[E0277] `Entry` does not implement `Clone`".to_string(),
+            petition: CrossCrateAmendmentPetition {
+                from_package: "hadron-cli".to_string(),
+                upstream_package: "hadron-core".to_string(),
+                symbol_or_capability: "Entry".to_string(),
+                compiler_code: Some("E0277".to_string()),
+                rationale: "Derive Clone on Entry".to_string(),
+            },
+        };
+        let cc_prompt = build_cross_crate_system4_prompt(&cc_req);
+        assert!(cc_prompt.system.contains("MONOTONICITY"));
+
+        let cc_json = r##"{
+          "verdict": "amend_upstream_additive",
+          "rationale": "Added Clone derive to Entry",
+          "added_symbols": ["Entry::clone"],
+          "updated_upstream_contract_files": [
+            { "path": "src/lib.rs", "content": "#[derive(Clone)]\npub struct Entry { pub id: String }" }
+          ]
+        }"##;
+        let cc_resp =
+            parse_cross_crate_system4_verdict(cc_json, Path::new("crates/hadron-core"), 210)
+                .unwrap();
+        match cc_resp.verdict {
+            CrossCrateSystem4Verdict::AmendUpstreamAdditive {
+                updated_upstream_contract_files,
+                added_symbols,
+                ..
+            } => {
+                assert_eq!(added_symbols, vec!["Entry::clone"]);
+                assert_eq!(
+                    updated_upstream_contract_files[0].path,
+                    PathBuf::from("crates/hadron-core/src/lib.rs")
+                );
+            }
+            _ => panic!("expected AmendUpstreamAdditive"),
+        }
     }
 }

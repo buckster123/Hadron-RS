@@ -196,9 +196,9 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 - **Kahn Topological Level-Sets (`crates/hadron-core/src/wavefront.rs`)**:
   - Partitions selected workspace packages over normal/build workspace dependencies (`cargo metadata --no-deps`) into `Wavefront 0..W-1` (`CrateTargetKind::Lib` vs. `CrateTargetKind::BinOnly { bin_names }`).
 - **Wire Event Extensions (`HadronEvent`, all backward-compatible via `#[serde(default)]`)**:
-  - `ParticleSpawned` & `RingTransition` add `#[serde(default)] package_name: Option<String>` and `#[serde(default)] wavefront_idx: Option<usize>`.
   - `SuperBunchPlanned { run_id, wavefronts: Vec<Vec<String>>, edges: Vec<(String, String)> }`.
   - `WavefrontTransition { run_id, wavefront_idx: usize, total_wavefronts: usize, packages: Vec<String> }`.
+  - `BunchWavefrontAssigned { run_id, bunch_id: Uuid, package_name: String, target_kind: CrateTargetKind, wavefront_idx: usize, total_wavefronts: usize }`.
   - `CrossCrateBacktrack { run_id, from_package: String, upstream_package: String, added_symbols: Vec<String>, summary: String }` (capped at `vsm.max_wavefront_backtracks = 1`, guarded by `S3*` additive signature monotonicity).
 
 ---

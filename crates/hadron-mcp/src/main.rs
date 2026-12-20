@@ -255,6 +255,37 @@ fn parse_target_package(args: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn parse_target_packages(args: &Value) -> Vec<String> {
+    for key in ["target_packages", "packages"] {
+        if let Some(arr) = args[key].as_array() {
+            return arr
+                .iter()
+                .filter_map(Value::as_str)
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Some(csv) = args[key].as_str() {
+            return csv
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn parse_wavefront_auto(args: &Value) -> bool {
+    args["wavefront_auto"].as_bool().unwrap_or(false)
+        || args["wavefront"]
+            .as_str()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("auto"))
+}
+
 fn parse_focus_paths(args: &Value) -> Vec<PathBuf> {
     args["focus_paths"]
         .as_array()
@@ -426,6 +457,8 @@ async fn launch_async_job(
         target_ring,
         apply_on_extract,
         target_package: parse_target_package(args),
+        target_packages: parse_target_packages(args),
+        wavefront_auto: parse_wavefront_auto(args),
         focus_paths: parse_focus_paths(args),
         reaction: parse_reaction(args),
     };
@@ -540,6 +573,26 @@ async fn handle_accelerate(
                     )
                     .await;
                 }
+                HadronEvent::WavefrontTransition {
+                    wavefront_idx,
+                    total_wavefronts,
+                    packages,
+                    ..
+                } => {
+                    let _ = write_frame(
+                        &stdout_clone,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/progress",
+                            "params": {
+                                "progressToken": token_val,
+                                "progress": wavefront_idx + 1,
+                                "message": format!("[TT10 Wavefront {}/{}] packages=[{}]", wavefront_idx + 1, total_wavefronts, packages.join(", "))
+                            }
+                        }),
+                    )
+                    .await;
+                }
                 HadronEvent::RunCompleted { .. } => break,
                 _ => {}
             }
@@ -553,6 +606,8 @@ async fn handle_accelerate(
         target_ring,
         apply_on_extract,
         target_package: parse_target_package(args),
+        target_packages: parse_target_packages(args),
+        wavefront_auto: parse_wavefront_auto(args),
         focus_paths: parse_focus_paths(args),
         reaction: parse_reaction(args),
     };
@@ -1056,6 +1111,8 @@ fn advertised_tools() -> Value {
                     "task": { "type": "string", "description": "Engineering task specification" },
                     "workspace_path": { "type": "string", "description": "Target Rust repository or workspace path" },
                     "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ brownfield mode)" },
+                    "target_packages": { "type": "array", "items": { "type": "string" }, "description": "Optional list of Cargo workspace package names for Multi-Bunch Cross-Crate Wavefronts (`D19`, bounded by `max_wavefront_crates = 4`)" },
+                    "wavefront": { "type": "string", "enum": ["single", "auto"], "description": "Multi-crate wavefront planner mode (`auto` runs `SuperBunchPlanner` over `WorkspaceDag` — `D19`)" },
                     "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional existing focus files (`<= 4`) hydrated for Linac SpecArchitect" },
                     "reaction": { "type": "string", "description": "Optional nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
@@ -1075,6 +1132,8 @@ fn advertised_tools() -> Value {
                     "task": { "type": "string", "description": "Engineering task specification" },
                     "workspace_path": { "type": "string", "description": "Target Rust repository or workspace path" },
                     "target_package": { "type": "string", "description": "Optional Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ brownfield mode)" },
+                    "target_packages": { "type": "array", "items": { "type": "string" }, "description": "Optional list of Cargo workspace package names for Multi-Bunch Cross-Crate Wavefronts (`D19`, bounded by `max_wavefront_crates = 4`)" },
+                    "wavefront": { "type": "string", "enum": ["single", "auto"], "description": "Multi-crate wavefront planner mode (`auto` runs `SuperBunchPlanner` over `WorkspaceDag` — `D19`)" },
                     "focus_paths": { "type": "array", "items": { "type": "string" }, "description": "Optional existing focus files (`<= 4`) hydrated for Linac SpecArchitect" },
                     "reaction": { "type": "string", "description": "Optional nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },

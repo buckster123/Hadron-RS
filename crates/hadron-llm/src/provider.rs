@@ -3,15 +3,18 @@ use crate::models::{
     parse_openai_models_json,
 };
 use crate::rf_prompts::{
-    BuiltPrompt, build_coherence_prompt, build_rf_cavity_prompt, build_system4_arbitrator_prompt,
-    parse_and_validate_rf_response, parse_coherence_verdict, parse_system4_verdict,
+    BuiltPrompt, build_coherence_prompt, build_cross_crate_system4_prompt, build_rf_cavity_prompt,
+    build_super_bunch_planner_prompt, build_system4_arbitrator_prompt,
+    parse_and_validate_rf_response, parse_coherence_verdict, parse_cross_crate_system4_verdict,
+    parse_super_bunch_planner_response, parse_system4_verdict,
 };
 use async_trait::async_trait;
 use hadron_core::config::LlmConfig;
 use hadron_core::{
-    CoherenceRequest, CoherenceVerdict, HadronError, LlmPort, ModelDescriptor, ModelRole,
-    ProviderKind, Result, RfImpulseResponse, RfPromptContext, System4ArbitrationResponse,
-    System4Request,
+    CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request, CrossCrateSystem4Response,
+    HadronError, LlmPort, ModelDescriptor, ModelRole, ProviderKind, Result, RfImpulseResponse,
+    RfPromptContext, SuperBunchPlannerRequest, SuperBunchPlannerResponse,
+    System4ArbitrationResponse, System4Request,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -564,6 +567,24 @@ impl LlmPort for MultiProviderLlmClient {
         let prompt = build_system4_arbitrator_prompt(req);
         let (raw, tokens) = self.complete_prompt(&req.model_id, 0.1, &prompt).await?;
         parse_system4_verdict(&raw, &req.crate_rel_dir, tokens)
+    }
+
+    async fn plan_super_bunch(
+        &self,
+        req: &SuperBunchPlannerRequest,
+    ) -> Result<SuperBunchPlannerResponse> {
+        let prompt = build_super_bunch_planner_prompt(req);
+        let (raw, tokens) = self.complete_prompt(&req.model_id, 0.1, &prompt).await?;
+        parse_super_bunch_planner_response(&raw, req.max_crates, tokens)
+    }
+
+    async fn arbitrate_cross_crate_system4(
+        &self,
+        req: &CrossCrateSystem4Request,
+    ) -> Result<CrossCrateSystem4Response> {
+        let prompt = build_cross_crate_system4_prompt(req);
+        let (raw, tokens) = self.complete_prompt(&req.model_id, 0.1, &prompt).await?;
+        parse_cross_crate_system4_verdict(&raw, &req.upstream_crate_rel_dir, tokens)
     }
 }
 

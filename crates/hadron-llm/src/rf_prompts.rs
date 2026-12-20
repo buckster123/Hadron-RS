@@ -1,8 +1,9 @@
 use hadron_core::{
-    BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, HadronError, ModelRole, Polarity,
-    Result, RfImpulseResponse, RfPromptContext, System4ArbitrationResponse, System4Request,
-    System4Verdict, sanitize_clean_relative_path, validate_particle_deletion_path,
-    validate_particle_mutation_path,
+    BunchPlan, CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request,
+    CrossCrateSystem4Response, CrossCrateSystem4Verdict, FileMutation, HadronError, ModelRole,
+    Polarity, Result, RfImpulseResponse, RfPromptContext, SuperBunchPlannerRequest,
+    SuperBunchPlannerResponse, System4ArbitrationResponse, System4Request, System4Verdict,
+    sanitize_clean_relative_path, validate_particle_deletion_path, validate_particle_mutation_path,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -210,7 +211,9 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             "\n## Upstream Wavefront Delta Skeletons (Newly Promoted Sibling Crate APIs — D19)\n",
         );
         user.push_str(up_md);
-        user.push('\n');
+        user.push_str(
+            "\n> Note: If an upstream wavefront crate above genuinely lacks a required additive `pub` helper or trait derive (`E0432`/`E0599`/`E0277`), you may set `contract_amendment_requested` to `\"upstream:<upstream_pkg>: <Symbol>: <1-sentence additive request>\"`.\n",
+        );
     }
     if let Some(skel_md) = &ctx.repo_skeleton_summary
         && !skel_md.trim().is_empty()
@@ -715,6 +718,196 @@ pub fn parse_system4_verdict(
     }
 
     Ok(System4ArbitrationResponse {
+        verdict,
+        tokens_used,
+    })
+}
+
+/// Prompt builder for `t = 0` `SuperBunchPlanner` (`--wavefront auto`, `D19`).
+pub fn build_super_bunch_planner_prompt(req: &SuperBunchPlannerRequest) -> BuiltPrompt {
+    let max_c = req.max_crates.max(1);
+    let system = format!(
+        "You are Hadron-RS SuperBunchPlanner (Multi-Crate Wavefront Architect, D19). Select between 1 and {max_c} \
+         Cargo workspace packages that must be modified to fulfill the User Task, and write a self-contained, precise \
+         `sub_task_brief` for each selected package so upstream library crates and downstream CLI/MCP/UI crates align on \
+         exact public module/type/function names. Never select untouched crates. Respond ONLY with a single JSON object."
+    );
+
+    let mut user = format!(
+        "## User Task\n{}\n\n## Workspace Member Packages (select 1..={max_c})\n",
+        req.task_goal
+    );
+    for p in &req.packages {
+        user.push_str(&format!(
+            "- `{}` (`{}`, entry=`{}`, deps={:?}){}\n",
+            p.name,
+            p.target_kind.label(),
+            p.entry_rel_path.display(),
+            p.workspace_deps,
+            p.description
+                .as_deref()
+                .map(|d| format!(" — {d}"))
+                .unwrap_or_default()
+        ));
+        if let Some(skel) = req.package_entry_skeletons.get(&p.name)
+            && !skel.trim().is_empty()
+        {
+            let preview: String = skel.lines().take(24).collect::<Vec<_>>().join("\n");
+            user.push_str(&format!("```rust\n{preview}\n```\n"));
+        }
+    }
+    user.push_str(
+        r#"
+## Required JSON Output Schema
+```json
+{
+  "selected_packages": ["hadron-core", "hadron-cli"],
+  "sub_task_briefs": {
+    "hadron-core": "Add `pub mod foo` with `pub fn bar(...) -> ...` and re-export from `lib.rs`.",
+    "hadron-cli": "Wire `hadron foo` CLI subcommand in `main.rs` delegating to `src/foo_cmd.rs` using `hadron_core::bar`."
+  },
+  "rationale": "Concise architectural rationale"
+}
+```
+"#,
+    );
+
+    BuiltPrompt { system, user }
+}
+
+pub fn parse_super_bunch_planner_response(
+    raw: &str,
+    max_crates: usize,
+    tokens_used: u32,
+) -> Result<SuperBunchPlannerResponse> {
+    #[derive(Deserialize)]
+    struct WirePlan {
+        selected_packages: Vec<String>,
+        #[serde(default)]
+        sub_task_briefs: std::collections::BTreeMap<String, String>,
+        #[serde(default)]
+        rationale: String,
+    }
+
+    let json_slice = extract_json_payload(raw);
+    let parsed: WirePlan = match serde_json::from_str(json_slice) {
+        Ok(v) => v,
+        Err(_) => {
+            let cleaned = sanitize_json_control_chars(json_slice);
+            serde_json::from_str(&cleaned).map_err(|e| {
+                HadronError::Llm(format!("malformed SuperBunchPlannerResponse JSON: {e}"))
+            })?
+        }
+    };
+    let cap = max_crates.max(1);
+    let selected: Vec<String> = parsed
+        .selected_packages
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(cap)
+        .collect();
+    if selected.is_empty() {
+        return Err(HadronError::Llm(
+            "SuperBunchPlanner returned empty `selected_packages`".to_string(),
+        ));
+    }
+    Ok(SuperBunchPlannerResponse {
+        selected_packages: selected,
+        sub_task_briefs: parsed.sub_task_briefs,
+        rationale: parsed.rationale,
+        tokens_used,
+    })
+}
+
+/// `D3`-Firewalled Cross-Crate `System 4` Arbitrator prompt (`D19` Section 3).
+pub fn build_cross_crate_system4_prompt(req: &CrossCrateSystem4Request) -> BuiltPrompt {
+    let system = "You are Hadron-RS Cross-Crate VSM System 4 Arbitrator (D19 Strictly-Additive Backtrack Gate). \
+                  A downstream wavefront crate petitioned an upstream wavefront crate's public contract. \
+                  CRITICAL S3* MONOTONICITY INVARIANT: Every already-extracted upstream `pub` function signature, \
+                  struct field, enum variant, trait method, and `pub use` MUST survive 100% intact so healthy sibling \
+                  crates are never invalidated! You may ONLY add new `pub` functions/types, widen visibility, add trait \
+                  derives (`Clone`, `Debug`, `Serialize`, `PartialEq`), or add `#[serde(default)]` fields — or reject \
+                  the petition with a binding ruling for the downstream crate. Respond ONLY with a single JSON object."
+        .to_string();
+
+    let mut user = format!(
+        "## User Task\n{}\n\n## Upstream Package: `{}` -> Downstream Package: `{}`\n",
+        req.task_goal, req.upstream_package, req.downstream_package
+    );
+    user.push_str("\n## Upstream Contract Files\n");
+    for (p, body) in &req.upstream_contract_files {
+        user.push_str(&format!("### `{}`\n```rust\n{}\n```\n", p.display(), body));
+    }
+    user.push_str("\n## Downstream Contract Files\n");
+    for (p, body) in &req.downstream_contract_files {
+        user.push_str(&format!("### `{}`\n```rust\n{}\n```\n", p.display(), body));
+    }
+    user.push_str(&format!(
+        "\n## Deterministic Compiler / Test Diagnostic\n```\n{}\n```\n\n## Sanitized Cross-Crate Petition (`{}`)\n{}\n",
+        req.deterministic_diagnostic, req.petition.symbol_or_capability, req.petition.rationale
+    ));
+    user.push_str(
+        r#"
+## Required JSON Output Schema
+```json
+{
+  "verdict": "reject_petition",
+  "binding_ruling": "Downstream crate must adapt to existing upstream public signatures..."
+}
+```
+OR
+```json
+{
+  "verdict": "amend_upstream_additive",
+  "rationale": "Added `pub fn helper(...)` and `Clone` derive without mutating existing upstream signatures",
+  "added_symbols": ["helper"],
+  "updated_upstream_contract_files": [
+    { "path": "src/lib.rs", "content": "// Full updated compiling upstream contract file..." }
+  ]
+}
+```
+"#,
+    );
+
+    BuiltPrompt { system, user }
+}
+
+pub fn parse_cross_crate_system4_verdict(
+    raw: &str,
+    upstream_crate_rel_dir: &Path,
+    tokens_used: u32,
+) -> Result<CrossCrateSystem4Response> {
+    let json_slice = extract_json_payload(raw);
+    let mut verdict: CrossCrateSystem4Verdict = match serde_json::from_str(json_slice) {
+        Ok(v) => v,
+        Err(_) => {
+            let cleaned = sanitize_json_control_chars(json_slice);
+            serde_json::from_str(&cleaned).map_err(|e| {
+                HadronError::Llm(format!("malformed CrossCrateSystem4Verdict JSON: {e}"))
+            })?
+        }
+    };
+
+    if let CrossCrateSystem4Verdict::AmendUpstreamAdditive {
+        updated_upstream_contract_files,
+        ..
+    } = &mut verdict
+    {
+        for f in updated_upstream_contract_files.iter_mut() {
+            let prefixed = if !upstream_crate_rel_dir.as_os_str().is_empty()
+                && !f.path.starts_with(upstream_crate_rel_dir)
+                && f.path.starts_with("src")
+            {
+                upstream_crate_rel_dir.join(&f.path)
+            } else {
+                f.path.clone()
+            };
+            f.path = sanitize_clean_relative_path(&prefixed)?;
+        }
+    }
+
+    Ok(CrossCrateSystem4Response {
         verdict,
         tokens_used,
     })

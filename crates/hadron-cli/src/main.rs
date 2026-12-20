@@ -74,6 +74,12 @@ impl From<CliProvider> for ProviderKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum CliWavefrontMode {
+    Single,
+    Auto,
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Discover or install `cerebro-mcp`, initialize user config, and verify live roundtrip
@@ -98,6 +104,12 @@ enum Commands {
         /// Optional target Cargo `[package]` name inside a multi-crate workspace (`D16` RFQ mode)
         #[arg(short = 'p', long = "package")]
         package: Option<String>,
+        /// Comma-separated or repeatable multi-crate target packages (`--packages hadron-core,hadron-cli` — `D19`)
+        #[arg(long = "packages", value_delimiter = ',')]
+        packages: Vec<String>,
+        /// Multi-crate wavefront planner mode (`single` or `auto` — `D19`)
+        #[arg(long = "wavefront", value_enum, default_value = "single")]
+        wavefront: CliWavefrontMode,
         /// Optional existing focus file(s) (`--focus src/foo.rs`) to hydrate for `Linac` `SpecArchitect` (`D16`)
         #[arg(long = "focus")]
         focus: Vec<PathBuf>,
@@ -219,6 +231,8 @@ async fn main() -> Result<()> {
             task,
             repo,
             package,
+            packages,
+            wavefront,
             focus,
             reaction,
             model,
@@ -243,6 +257,8 @@ async fn main() -> Result<()> {
                 task,
                 repo,
                 package,
+                packages,
+                wavefront == CliWavefrontMode::Auto,
                 focus,
                 reaction,
                 target_ring.into(),
@@ -273,6 +289,8 @@ async fn main() -> Result<()> {
                 snap.task,
                 snap.workspace_path,
                 None,
+                Vec::new(),
+                false,
                 Vec::new(),
                 snap.reaction,
                 snap.target_ring,
@@ -545,6 +563,8 @@ async fn cmd_run(
     task: String,
     repo: PathBuf,
     target_package: Option<String>,
+    target_packages: Vec<String>,
+    wavefront_auto: bool,
     focus_paths: Vec<PathBuf>,
     reaction: Option<String>,
     target_ring: RingKind,
@@ -575,6 +595,8 @@ async fn cmd_run(
                 target_ring,
                 apply_on_extract: apply,
                 target_package,
+                target_packages,
+                wavefront_auto,
                 focus_paths,
                 reaction,
             },
@@ -748,6 +770,49 @@ async fn cmd_run(
                         trigger
                     );
                 }
+                HadronEvent::SuperBunchPlanned { wavefronts, .. } => {
+                    let levels: Vec<String> = wavefronts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, pkgs)| format!("WF{}=[{}]", i, pkgs.join(", ")))
+                        .collect();
+                    println!(
+                        "  {} Super-Bunch planned ({} wavefronts): {}",
+                        "⇄".cyan().bold(),
+                        wavefronts.len(),
+                        levels.join(" ==TT10==> ")
+                    );
+                }
+                HadronEvent::WavefrontTransition {
+                    wavefront_idx,
+                    total_wavefronts,
+                    packages,
+                    ..
+                } => {
+                    println!(
+                        "  {} Wavefront [{}/{}]: [{}]",
+                        "▶".cyan().bold(),
+                        wavefront_idx + 1,
+                        total_wavefronts,
+                        packages.join(" | ")
+                    );
+                }
+                HadronEvent::CrossCrateBacktrack {
+                    from_package,
+                    upstream_package,
+                    added_symbols,
+                    summary,
+                    ..
+                } => {
+                    println!(
+                        "  {} Cross-crate additive System 4 backtrack `{}` -> `{}` (added={:?}): {}",
+                        "↺".magenta().bold(),
+                        from_package,
+                        upstream_package,
+                        added_symbols,
+                        summary
+                    );
+                }
                 _ => {}
             }
         }
@@ -762,6 +827,8 @@ async fn cmd_run(
             target_ring,
             apply_on_extract: apply,
             target_package,
+            target_packages,
+            wavefront_auto,
             focus_paths,
             reaction,
         })

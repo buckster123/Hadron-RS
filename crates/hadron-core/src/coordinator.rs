@@ -6,15 +6,16 @@ use crate::immune::{
 };
 use crate::model::{
     Bunch, BunchPlan, CollimatorReport, DetectorReport, DumpReason, EnergyVector, FileMutation,
-    HadronEvent, MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus, PlannedModule,
-    Polarity, RepoSkeleton, RingKind, RunStateSnapshot, StructuredDiagnostic, SubContract,
-    sanitize_clean_relative_path, validate_particle_mutation_path,
+    HadronEvent, HeadFileBaseline, MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus,
+    PlannedModule, Polarity, RepoSkeleton, RingKind, RunStateSnapshot, StructuredDiagnostic,
+    SubContract, sanitize_clean_relative_path, validate_particle_mutation_path,
 };
 use crate::morphogen::{OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 use crate::ports::{
-    BunchWorktrees, CerebroMemoryType, CoherenceRequest, EventSink, LlmPort, MemoryPort,
+    BunchWorktrees, CerebroMemoryType, CoherenceRequest, CrossCrateAmendmentPetition,
+    CrossCrateSystem4Request, CrossCrateSystem4Verdict, EventSink, LlmPort, MemoryPort,
     MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
-    SandboxPackageScope, SandboxPort, System4Request,
+    SandboxPackageScope, SandboxPort, SuperBunchPlannerRequest, System4Request,
 };
 use crate::topology::{ElementTier, ResolvedReactionPlan, resolve_and_validate_reaction_plan};
 use crate::vsm::{
@@ -23,6 +24,7 @@ use crate::vsm::{
     System4Verdict, record_ast_hash_and_check_cycle, sanitize_amendment_petition,
     schedule_bunch_particles, source_references_any_symbol,
 };
+use crate::wavefront::{SuperBunchPlan, WorkspaceDag, plan_kahn_wavefronts};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -40,6 +42,10 @@ pub struct RunRequest {
     pub apply_on_extract: bool,
     #[serde(default)]
     pub target_package: Option<String>,
+    #[serde(default)]
+    pub target_packages: Vec<String>,
+    #[serde(default)]
+    pub wavefront_auto: bool,
     #[serde(default)]
     pub focus_paths: Vec<PathBuf>,
     #[serde(default)]
@@ -189,7 +195,9 @@ impl OrganismCoordinator {
             reaction: Some(active_reaction_label),
         });
 
-        let boot_res = tokio::select! {
+        let requested_packages =
+            normalize_requested_packages(req.target_package.as_deref(), &req.target_packages);
+        let pre_boot_res = tokio::select! {
             biased;
             _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
                 "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
@@ -233,70 +241,119 @@ impl OrganismCoordinator {
                         detail: "Cognitive bootstrap primed".to_string(),
                     });
                 }
-                let skeleton = self
-                    .sandbox
-                    .index_workspace(
-                        &req.workspace_path,
-                        &req.task,
-                        req.target_package.as_deref(),
-                        &req.focus_paths,
-                    )
-                    .await?;
-                let effective_root = if skeleton.workspace_root.as_os_str().is_empty() {
-                    req.workspace_path.clone()
-                } else {
-                    skeleton.workspace_root.clone()
-                };
-                if skeleton.is_brownfield || skeleton.is_multi_crate_workspace {
-                    self.emit(HadronEvent::CerebroActivity {
-                        run_id,
-                        op: "rfq_index".to_string(),
-                        scope_label: format!(
-                            "rfq:{}",
-                            if skeleton.target_package.is_empty() {
-                                "root"
-                            } else {
-                                &skeleton.target_package
+
+                // Multi-bunch Cross-Crate Wavefront Planning (`D19`):
+                if requested_packages.len() >= 2 || req.wavefront_auto {
+                    let dag = self.sandbox.index_workspace_dag(&req.workspace_path).await?;
+                    if !dag.packages.is_empty() {
+                        let max_wf_crates = self.config.vsm.max_wavefront_crates.max(1);
+                        let mut sub_task_briefs = BTreeMap::new();
+                        let mut planner_tokens = 0u64;
+                        let selected_raw = if !requested_packages.is_empty() {
+                            if requested_packages.len() > max_wf_crates {
+                                return Err(HadronError::Config(format!(
+                                    "requested {} target packages, exceeding vsm.max_wavefront_crates = {max_wf_crates}",
+                                    requested_packages.len()
+                                )));
                             }
-                        ),
-                        count: skeleton.head_files.len(),
-                        has_champion: false,
-                        detail: format!(
-                            "RFQ indexed `{}` (brownfield={}, head_files={}, focus={})",
-                            if skeleton.target_package.is_empty() {
-                                "root"
+                            requested_packages.clone()
+                        } else if dag.packages.len() > 1 {
+                            let ws_root = if dag.workspace_root.as_os_str().is_empty() {
+                                &req.workspace_path
                             } else {
-                                &skeleton.target_package
-                            },
-                            skeleton.is_brownfield,
-                            skeleton.head_files.len(),
-                            skeleton.focus_files.len()
-                        ),
-                    });
+                                &dag.workspace_root
+                            };
+                            let mut package_entry_skeletons = BTreeMap::new();
+                            for pkg in &dag.packages {
+                                if let Ok(skel) = self
+                                    .sandbox
+                                    .index_workspace(ws_root, &req.task, Some(&pkg.name), &[])
+                                    .await
+                                    && let Some(entry_base) =
+                                        skel.head_files.get(&skel.entry_rel_path)
+                                {
+                                    package_entry_skeletons
+                                        .insert(pkg.name.clone(), entry_base.signature_stub.clone());
+                                }
+                            }
+                            let (linac_tier, linac_model_ref) = reaction_plan
+                                .select_role_tier_and_model(
+                                    ModelRole::SpecArchitect,
+                                    false,
+                                    false,
+                                    false,
+                                );
+                            let model_id = linac_model_ref.to_string();
+                            let plan_resp = self
+                                .llm
+                                .plan_super_bunch(&SuperBunchPlannerRequest {
+                                    model_id: model_id.clone(),
+                                    task_goal: req.task.clone(),
+                                    max_crates: max_wf_crates,
+                                    packages: dag.packages.clone(),
+                                    package_entry_skeletons,
+                                })
+                                .await?;
+                            planner_tokens += u64::from(plan_resp.tokens_used);
+                            self.emit(HadronEvent::RfImpulseCompleted {
+                                run_id,
+                                ring: RingKind::Linac,
+                                role: ModelRole::SpecArchitect,
+                                particle_id: None,
+                                module_name: "planner::super_bunch".to_string(),
+                                polarity: Polarity::Neutral,
+                                model_id,
+                                element_tier: linac_tier,
+                                coulomb_ignited: false,
+                                tokens_used: plan_resp.tokens_used,
+                            });
+                            sub_task_briefs = plan_resp.sub_task_briefs;
+                            plan_resp.selected_packages
+                        } else {
+                            vec![dag.packages[0].name.clone()]
+                        };
+
+                        let super_plan =
+                            plan_kahn_wavefronts(&dag, &selected_raw, sub_task_briefs)?;
+                        if super_plan.total_packages() >= 2 {
+                            return Ok(BootOutcome::MultiBunch(Box::new(MultiBunchBoot {
+                                dag,
+                                super_plan,
+                                reaction_plan,
+                                planner_tokens,
+                            })));
+                        }
+                        if let Some(only_pkg) = super_plan
+                            .wavefronts
+                            .first()
+                            .and_then(|wf| wf.packages.first())
+                        {
+                            let mut single_req = req.clone();
+                            single_req.target_package = Some(only_pkg.name.clone());
+                            if let Some(brief) = super_plan.sub_task_briefs.get(&only_pkg.name)
+                                && !brief.trim().is_empty()
+                            {
+                                single_req.task =
+                                    format!("{}\n\nPackage Sub-Task Brief: {}", req.task, brief);
+                            }
+                            return self
+                                .boot_single_bunch(&single_req, run_id, bunch_id, reaction_plan, planner_tokens)
+                                .await;
+                        }
+                    }
                 }
-                let wt = self
-                    .sandbox
-                    .prepare_bunch_worktrees(&effective_root, run_id, bunch_id)
-                    .await?;
-                let pkg_scope = SandboxPackageScope::from_skeleton(&skeleton);
-                if skeleton.is_brownfield
-                    && let Err(e) = self
-                        .sandbox
-                        .verify_baseline_package(&wt.matter_dir, &wt.shared_target_dir, &pkg_scope)
-                        .await
-                {
-                    let _ = self
-                        .sandbox
-                        .cleanup_bunch_worktrees(&effective_root, &wt)
-                        .await;
-                    return Err(e);
+
+                let mut single_req = req.clone();
+                if single_req.target_package.is_none() && requested_packages.len() == 1 {
+                    single_req.target_package = Some(requested_packages[0].clone());
                 }
-                Ok((wt, skeleton, pkg_scope, effective_root, reaction_plan))
+                self.boot_single_bunch(&single_req, run_id, bunch_id, reaction_plan, 0)
+                    .await
             } => res,
         };
 
-        let (worktrees, skeleton, pkg_scope, effective_ws_root, reaction_plan) = match boot_res {
-            Ok(quint) => quint,
+        let boot = match pre_boot_res {
+            Ok(b) => b,
             Err(err) => {
                 self.finalize_aborted_or_failed_run(&req, run_id, &err)
                     .await;
@@ -304,38 +361,166 @@ impl OrganismCoordinator {
             }
         };
 
-        let mut req_resolved = req.clone();
-        req_resolved.workspace_path = effective_ws_root.clone();
-        req_resolved.reaction = Some(reaction_plan.topology.name.clone());
+        match boot {
+            BootOutcome::MultiBunch(mb) => {
+                let MultiBunchBoot {
+                    dag,
+                    super_plan,
+                    reaction_plan,
+                    planner_tokens,
+                } = *mb;
+                let mut req_resolved = req.clone();
+                if !dag.workspace_root.as_os_str().is_empty() {
+                    req_resolved.workspace_path = dag.workspace_root.clone();
+                }
+                req_resolved.reaction = Some(reaction_plan.topology.name.clone());
+                let super_res = tokio::select! {
+                    biased;
+                    _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
+                        "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
+                    )),
+                    res = self.run_super_bunch_wavefronts(
+                        req_resolved.clone(),
+                        run_id,
+                        dag,
+                        super_plan,
+                        reaction_plan,
+                        planner_tokens,
+                    ) => res,
+                };
+                match super_res {
+                    Ok(rep) => Ok(rep),
+                    Err(err) => {
+                        self.finalize_aborted_or_failed_run(&req_resolved, run_id, &err)
+                            .await;
+                        Err(err)
+                    }
+                }
+            }
+            BootOutcome::SingleBunch(sb) => {
+                let SingleBunchBoot {
+                    single_req,
+                    worktrees,
+                    skeleton,
+                    pkg_scope,
+                    effective_ws_root,
+                    reaction_plan,
+                    initial_tokens,
+                } = *sb;
+                let mut req_resolved = single_req;
+                req_resolved.workspace_path = effective_ws_root.clone();
+                req_resolved.reaction = Some(reaction_plan.topology.name.clone());
 
-        let run_res = tokio::select! {
-            biased;
-            _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
-                "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
-            )),
-            res = self.run_rings_inner(
-                req_resolved.clone(),
-                run_id,
-                bunch_id,
-                worktrees.clone(),
-                skeleton,
-                pkg_scope,
-                reaction_plan,
-            ) => res,
-        };
+                let run_res = tokio::select! {
+                    biased;
+                    _ = self.algedonic.cancelled() => Err(HadronError::AlgedonicHalt(
+                        "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
+                    )),
+                    res = self.run_rings_inner(
+                        req_resolved.clone(),
+                        run_id,
+                        bunch_id,
+                        worktrees.clone(),
+                        skeleton,
+                        pkg_scope,
+                        reaction_plan,
+                        initial_tokens,
+                        None,
+                    ) => res,
+                };
 
-        match run_res {
-            Ok(rep) => Ok(rep),
-            Err(err) => {
-                let _ = self
-                    .sandbox
-                    .cleanup_bunch_worktrees(&effective_ws_root, &worktrees)
-                    .await;
-                self.finalize_aborted_or_failed_run(&req_resolved, run_id, &err)
-                    .await;
-                Err(err)
+                match run_res {
+                    Ok(BunchExecutionOutcome::FinishedRun(rep)) => Ok(rep),
+                    Ok(_) => unreachable!("single-bunch mode always returns FinishedRun"),
+                    Err(err) => {
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_ws_root, &worktrees)
+                            .await;
+                        self.finalize_aborted_or_failed_run(&req_resolved, run_id, &err)
+                            .await;
+                        Err(err)
+                    }
+                }
             }
         }
+    }
+
+    async fn boot_single_bunch(
+        &self,
+        req: &RunRequest,
+        run_id: Uuid,
+        bunch_id: Uuid,
+        reaction_plan: ResolvedReactionPlan,
+        initial_tokens: u64,
+    ) -> Result<BootOutcome> {
+        let skeleton = self
+            .sandbox
+            .index_workspace(
+                &req.workspace_path,
+                &req.task,
+                req.target_package.as_deref(),
+                &req.focus_paths,
+            )
+            .await?;
+        let effective_root = if skeleton.workspace_root.as_os_str().is_empty() {
+            req.workspace_path.clone()
+        } else {
+            skeleton.workspace_root.clone()
+        };
+        if skeleton.is_brownfield || skeleton.is_multi_crate_workspace {
+            self.emit(HadronEvent::CerebroActivity {
+                run_id,
+                op: "rfq_index".to_string(),
+                scope_label: format!(
+                    "rfq:{}",
+                    if skeleton.target_package.is_empty() {
+                        "root"
+                    } else {
+                        &skeleton.target_package
+                    }
+                ),
+                count: skeleton.head_files.len(),
+                has_champion: false,
+                detail: format!(
+                    "RFQ indexed `{}` (brownfield={}, head_files={}, focus={})",
+                    if skeleton.target_package.is_empty() {
+                        "root"
+                    } else {
+                        &skeleton.target_package
+                    },
+                    skeleton.is_brownfield,
+                    skeleton.head_files.len(),
+                    skeleton.focus_files.len()
+                ),
+            });
+        }
+        let wt = self
+            .sandbox
+            .prepare_bunch_worktrees(&effective_root, run_id, bunch_id)
+            .await?;
+        let pkg_scope = SandboxPackageScope::from_skeleton(&skeleton);
+        if skeleton.is_brownfield
+            && let Err(e) = self
+                .sandbox
+                .verify_baseline_package(&wt.matter_dir, &wt.shared_target_dir, &pkg_scope)
+                .await
+        {
+            let _ = self
+                .sandbox
+                .cleanup_bunch_worktrees(&effective_root, &wt)
+                .await;
+            return Err(e);
+        }
+        Ok(BootOutcome::SingleBunch(Box::new(SingleBunchBoot {
+            single_req: req.clone(),
+            worktrees: wt,
+            skeleton,
+            pkg_scope,
+            effective_ws_root: effective_root,
+            reaction_plan,
+            initial_tokens,
+        })))
     }
 
     async fn finalize_aborted_or_failed_run(
@@ -430,12 +615,18 @@ impl OrganismCoordinator {
         skeleton: RepoSkeleton,
         pkg_scope: SandboxPackageScope,
         reaction_plan: ResolvedReactionPlan,
-    ) -> Result<RunReport> {
+        initial_tokens: u64,
+        wf_ctx: Option<WavefrontBunchContext>,
+    ) -> Result<BunchExecutionOutcome> {
         let mut pid = System3PidController::new(self.config.vsm.clone());
         let mut total_orbits = 0u32;
-        let mut total_tokens = 0u64;
+        let mut total_tokens = initial_tokens;
         let mut algedonic_alerts: Vec<String> = Vec::new();
         let mut downshift_requested = false;
+        let upstream_delta_skeletons = wf_ctx
+            .as_ref()
+            .and_then(|w| w.upstream_delta_skeletons.clone());
+        let initial_s4_ruling = wf_ctx.as_ref().and_then(|w| w.initial_s4_ruling.clone());
 
         let src_root = skeleton.src_root();
         let tests_root = skeleton.tests_root();
@@ -554,9 +745,9 @@ impl OrganismCoordinator {
                 repo_skeleton_summary: skeleton
                     .is_brownfield
                     .then(|| skeleton.rendered_summary.clone()),
-                upstream_delta_skeletons: None,
+                upstream_delta_skeletons: upstream_delta_skeletons.clone(),
                 focus_files: hydrated_focus_files.clone(),
-                s4_binding_ruling: None,
+                s4_binding_ruling: initial_s4_ruling.clone(),
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -747,6 +938,15 @@ impl OrganismCoordinator {
                     max_orbits: self.config.rings.linac.max_orbits,
                 },
             };
+            if wf_ctx.is_some() {
+                return Ok(BunchExecutionOutcome::FailedStagedSps {
+                    bunch,
+                    particles: vec![contract_particle],
+                    total_orbits,
+                    total_tokens,
+                    algedonic_alerts,
+                });
+            }
             return self
                 .finalize_run(
                     &req,
@@ -760,7 +960,8 @@ impl OrganismCoordinator {
                     false,
                     algedonic_alerts,
                 )
-                .await;
+                .await
+                .map(BunchExecutionOutcome::FinishedRun);
         }
 
         // Freeze Neutral Contract into Shared CerebroCortex memory visible to both beams!
@@ -797,6 +998,27 @@ impl OrganismCoordinator {
 
         if req.target_ring == RingKind::Linac {
             contract_particle.status = ParticleStatus::Extracted;
+            if let Some(wf) = &wf_ctx {
+                let delta_files =
+                    snapshot_managed_tree_bytes(&worktrees.collider_dir, &[src_root_str.as_str()]);
+                let touched_paths = contract_particle.owned_paths.clone();
+                return Ok(BunchExecutionOutcome::StagedSps(Box::new(
+                    StagedBunchArtifact {
+                        package_name: wf.package_name.clone(),
+                        wavefront_idx: wf.wavefront_idx,
+                        bunch,
+                        particles: vec![contract_particle],
+                        skeleton,
+                        pkg_scope,
+                        contract_files,
+                        delta_files,
+                        touched_paths,
+                        total_orbits,
+                        total_tokens,
+                        algedonic_alerts,
+                    },
+                )));
+            }
             return self
                 .finalize_run(
                     &req,
@@ -810,7 +1032,8 @@ impl OrganismCoordinator {
                     true,
                     algedonic_alerts,
                 )
-                .await;
+                .await
+                .map(BunchExecutionOutcome::FinishedRun);
         }
 
         // -------------------------------------------------------------------
@@ -828,7 +1051,7 @@ impl OrganismCoordinator {
         let mut module_to_matter_id: HashMap<String, Uuid> = HashMap::new();
 
         for pm in &bunch_plan.modules {
-            let mp = Particle::new(
+            let mut mp = Particle::new(
                 bunch_id,
                 run_id,
                 Polarity::Matter,
@@ -836,6 +1059,7 @@ impl OrganismCoordinator {
                 pm.matter_paths.clone(),
                 RingKind::Ps,
             );
+            mp.pending_s4_ruling = initial_s4_ruling.clone();
             self.emit(HadronEvent::ParticleSpawned {
                 run_id,
                 bunch_id,
@@ -1023,12 +1247,15 @@ impl OrganismCoordinator {
                     repo_skeleton_summary: skeleton
                         .is_brownfield
                         .then(|| skeleton.rendered_summary.clone()),
+                    upstream_delta_skeletons: upstream_delta_skeletons.clone(),
                 });
             }
 
             // Execute up to `permit_limit` (`1..=max_concurrent_permits`) PS orbits CONCURRENTLY
-            // over isolated per-orbit Last-Known-Good (`LKG`) scratch overlays (`D14`)!
+            // over isolated per-orbit Last-Known-Good (`LKG`) scratch overlays (`D14`), sharing a
+            // global permit pool across concurrent sibling bunches in `Wavefront k` (`D19`)!
             let sem = Arc::new(tokio::sync::Semaphore::new(permit_limit.max(1)));
+            let global_sem_opt = wf_ctx.as_ref().map(|w| w.shared_permits.clone());
             let lkg_matter_snap = &bunch.last_green_snapshot;
             let lkg_anti_snap = &last_green_antimatter;
             let task_goal_ref = req.task.as_str();
@@ -1039,8 +1266,13 @@ impl OrganismCoordinator {
 
             let wave_outcomes = futures::future::join_all(prepared_inputs.into_iter().map(|inp| {
                 let sem = sem.clone();
+                let global_sem = global_sem_opt.clone();
                 async move {
                     let _permit = sem.acquire_owned().await.expect("semaphore open");
+                    let _global_permit = match global_sem {
+                        Some(gs) => Some(gs.acquire_owned().await.expect("shared semaphore open")),
+                        None => None,
+                    };
                     let pid_key = inp.particle.id;
                     let res = self
                         .execute_ps_orbit_isolated(
@@ -1143,6 +1375,23 @@ impl OrganismCoordinator {
                     .find(|p| p.id == petitioner_id)
                     .map(|p| format_diagnostics_for_s4(&p.active_diagnostics))
                     .unwrap_or_default();
+                if let Some(wf) = &wf_ctx
+                    && wf.allow_cross_crate_backtrack
+                    && let Some(cross_pet) = try_parse_cross_crate_petition(
+                        &wf.package_name,
+                        &wf.upstream_packages,
+                        &matter_petition,
+                    )
+                {
+                    return Ok(BunchExecutionOutcome::NeedsCrossCrateBacktrack {
+                        petition: cross_pet,
+                        deterministic_diagnostic: det_diag,
+                        downstream_contract_files: contract_files,
+                        total_orbits,
+                        total_tokens,
+                        algedonic_alerts,
+                    });
+                }
                 let _ = self
                     .execute_system4_arbitration(
                         run_id,
@@ -1206,18 +1455,20 @@ impl OrganismCoordinator {
             )
             .await?;
 
-            self.persist_snapshot(
-                run_id,
-                &req,
-                "circulating_ps",
-                &bunch,
-                &contract_particle,
-                &beam_particles,
-                &pid,
-                total_tokens,
-                None,
-                &algedonic_alerts,
-            )?;
+            if wf_ctx.is_none() {
+                self.persist_snapshot(
+                    run_id,
+                    &req,
+                    "circulating_ps",
+                    &bunch,
+                    &contract_particle,
+                    &beam_particles,
+                    &pid,
+                    total_tokens,
+                    None,
+                    &algedonic_alerts,
+                )?;
+            }
 
             if beam_particles
                 .iter()
@@ -1242,6 +1493,15 @@ impl OrganismCoordinator {
         if !ps_cleared {
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
+            if wf_ctx.is_some() {
+                return Ok(BunchExecutionOutcome::FailedStagedSps {
+                    bunch,
+                    particles: all_p,
+                    total_orbits,
+                    total_tokens,
+                    algedonic_alerts,
+                });
+            }
             return self
                 .finalize_run(
                     &req,
@@ -1255,7 +1515,8 @@ impl OrganismCoordinator {
                     false,
                     algedonic_alerts,
                 )
-                .await;
+                .await
+                .map(BunchExecutionOutcome::FinishedRun);
         }
 
         if req.target_ring == RingKind::Ps {
@@ -1270,8 +1531,36 @@ impl OrganismCoordinator {
             self.sandbox
                 .sync_collider_worktree(&worktrees, &all_matter_paths, &all_anti_paths)
                 .await?;
+            let mut touched_paths = contract_particle.owned_paths.clone();
+            for p in all_matter_paths.iter().chain(all_anti_paths.iter()) {
+                if !touched_paths.contains(p) {
+                    touched_paths.push(p.clone());
+                }
+            }
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
+            if let Some(wf) = &wf_ctx {
+                let delta_files = snapshot_managed_tree_bytes(
+                    &worktrees.collider_dir,
+                    &[src_root_str.as_str(), tests_root_str.as_str()],
+                );
+                return Ok(BunchExecutionOutcome::StagedSps(Box::new(
+                    StagedBunchArtifact {
+                        package_name: wf.package_name.clone(),
+                        wavefront_idx: wf.wavefront_idx,
+                        bunch,
+                        particles: all_p,
+                        skeleton,
+                        pkg_scope,
+                        contract_files,
+                        delta_files,
+                        touched_paths,
+                        total_orbits,
+                        total_tokens,
+                        algedonic_alerts,
+                    },
+                )));
+            }
             return self
                 .finalize_run(
                     &req,
@@ -1285,7 +1574,8 @@ impl OrganismCoordinator {
                     true,
                     algedonic_alerts,
                 )
-                .await;
+                .await
+                .map(BunchExecutionOutcome::FinishedRun);
         }
 
         // -------------------------------------------------------------------
@@ -1722,7 +2012,7 @@ impl OrganismCoordinator {
                     repo_skeleton_summary: skeleton
                         .is_brownfield
                         .then(|| skeleton.rendered_summary.clone()),
-                    upstream_delta_skeletons: None,
+                    upstream_delta_skeletons: upstream_delta_skeletons.clone(),
                     focus_files: BTreeMap::new(),
                     s4_binding_ruling: p.pending_s4_ruling.take(),
                 };
@@ -1941,6 +2231,36 @@ impl OrganismCoordinator {
                         }
                     } else {
                         let det_diag = format_diagnostics_for_s4(&combined_diags);
+                        if let Some(wf) = &wf_ctx
+                            && wf.allow_cross_crate_backtrack
+                            && let Some(cross_pet) = last_matter_petition
+                                .as_ref()
+                                .and_then(|mp| {
+                                    try_parse_cross_crate_petition(
+                                        &wf.package_name,
+                                        &wf.upstream_packages,
+                                        mp,
+                                    )
+                                })
+                                .or_else(|| {
+                                    current_antimatter_petition.as_ref().and_then(|ap| {
+                                        try_parse_cross_crate_petition(
+                                            &wf.package_name,
+                                            &wf.upstream_packages,
+                                            ap,
+                                        )
+                                    })
+                                })
+                        {
+                            return Ok(BunchExecutionOutcome::NeedsCrossCrateBacktrack {
+                                petition: cross_pet,
+                                deterministic_diagnostic: det_diag,
+                                downstream_contract_files: contract_files,
+                                total_orbits,
+                                total_tokens,
+                                algedonic_alerts,
+                            });
+                        }
                         let outcome = self
                             .execute_system4_arbitration(
                                 run_id,
@@ -2016,6 +2336,8 @@ impl OrganismCoordinator {
                                         &mut total_orbits,
                                         &mut total_tokens,
                                         &mut algedonic_alerts,
+                                        upstream_delta_skeletons.as_ref(),
+                                        wf_ctx.as_ref().map(|w| w.shared_permits.clone()),
                                     )
                                     .await?;
                                 }
@@ -2038,6 +2360,15 @@ impl OrganismCoordinator {
         if !sps_cleared {
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
+            if wf_ctx.is_some() {
+                return Ok(BunchExecutionOutcome::FailedStagedSps {
+                    bunch,
+                    particles: all_p,
+                    total_orbits,
+                    total_tokens,
+                    algedonic_alerts,
+                });
+            }
             return self
                 .finalize_run(
                     &req,
@@ -2051,7 +2382,53 @@ impl OrganismCoordinator {
                     false,
                     algedonic_alerts,
                 )
-                .await;
+                .await
+                .map(BunchExecutionOutcome::FinishedRun);
+        }
+
+        if let Some(wf) = &wf_ctx {
+            let all_matter_paths =
+                collect_matter_collider_paths(&beam_particles, &bunch.sub_contracts);
+            let all_anti_paths = collect_polarity_paths(&beam_particles, Polarity::Antimatter);
+            self.sandbox
+                .sync_collider_worktree(&worktrees, &all_matter_paths, &all_anti_paths)
+                .await?;
+            let mut touched_paths = contract_particle.owned_paths.clone();
+            for p in all_matter_paths.iter().chain(all_anti_paths.iter()) {
+                if !touched_paths.contains(p) {
+                    touched_paths.push(p.clone());
+                }
+            }
+            if req.target_ring == RingKind::Sps {
+                for p in &mut beam_particles {
+                    if !p.is_fissioned() {
+                        p.status = ParticleStatus::Extracted;
+                    }
+                }
+                contract_particle.status = ParticleStatus::Extracted;
+            }
+            let delta_files = snapshot_managed_tree_bytes(
+                &worktrees.collider_dir,
+                &[src_root_str.as_str(), tests_root_str.as_str()],
+            );
+            let mut all_p = vec![contract_particle];
+            all_p.extend(beam_particles);
+            return Ok(BunchExecutionOutcome::StagedSps(Box::new(
+                StagedBunchArtifact {
+                    package_name: wf.package_name.clone(),
+                    wavefront_idx: wf.wavefront_idx,
+                    bunch,
+                    particles: all_p,
+                    skeleton,
+                    pkg_scope,
+                    contract_files,
+                    delta_files,
+                    touched_paths,
+                    total_orbits,
+                    total_tokens,
+                    algedonic_alerts,
+                },
+            )));
         }
 
         if req.target_ring == RingKind::Sps {
@@ -2075,7 +2452,8 @@ impl OrganismCoordinator {
                     true,
                     algedonic_alerts,
                 )
-                .await;
+                .await
+                .map(BunchExecutionOutcome::FinishedRun);
         }
 
         // -------------------------------------------------------------------
@@ -2253,6 +2631,7 @@ impl OrganismCoordinator {
             algedonic_alerts,
         )
         .await
+        .map(BunchExecutionOutcome::FinishedRun)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2350,7 +2729,7 @@ impl OrganismCoordinator {
             crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
             target_kind: pkg_scope.target_kind.clone(),
             repo_skeleton_summary: inp.repo_skeleton_summary,
-            upstream_delta_skeletons: None,
+            upstream_delta_skeletons: inp.upstream_delta_skeletons,
             focus_files: BTreeMap::new(),
             s4_binding_ruling: inp.s4_binding_ruling,
         };
@@ -3860,6 +4239,8 @@ impl OrganismCoordinator {
         total_orbits: &mut u32,
         total_tokens: &mut u64,
         algedonic_alerts: &mut Vec<String>,
+        upstream_delta_skeletons: Option<&String>,
+        global_shared_permits: Option<Arc<tokio::sync::Semaphore>>,
     ) -> Result<()> {
         self.emit(HadronEvent::RingTransition {
             run_id,
@@ -3956,6 +4337,7 @@ impl OrganismCoordinator {
                     repo_skeleton_summary: skeleton
                         .is_brownfield
                         .then(|| skeleton.rendered_summary.clone()),
+                    upstream_delta_skeletons: upstream_delta_skeletons.cloned(),
                 });
             }
 
@@ -3964,8 +4346,13 @@ impl OrganismCoordinator {
             let lkg_anti_snap = &*last_green_antimatter;
             let wave_outcomes = futures::future::join_all(prepared_inputs.into_iter().map(|inp| {
                 let sem = sem.clone();
+                let global_sem = global_shared_permits.clone();
                 async move {
                     let _permit = sem.acquire_owned().await.expect("semaphore open");
+                    let _global_permit = match global_sem {
+                        Some(gs) => Some(gs.acquire_owned().await.expect("shared semaphore open")),
+                        None => None,
+                    };
                     let pid_key = inp.particle.id;
                     let res = self
                         .execute_ps_orbit_isolated(
@@ -4031,6 +4418,1557 @@ impl OrganismCoordinator {
             }
         }
         Ok(())
+    }
+
+    /// Executes a `D19` Multi-Bunch Cross-Crate Wavefront Cascade (`Wavefront 0 .. W-1`) over a
+    /// shared `SuperBunchOverlay` + `CARGO_TARGET_DIR`, running sibling crates in `Wavefront k`
+    /// concurrently via `futures::future::join_all`, supporting `max_wavefront_backtracks = 1`
+    /// `S3*`-monotonic additive cross-crate `System 4` backtracking, and converging at one unified
+    /// `Super-LHC` gate (`cargo clippy --workspace --all-targets -- -D warnings` + multi-package
+    /// `Detector` + cross-crate `CoherenceCritic` + atomic extraction).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_super_bunch_wavefronts(
+        &self,
+        req: RunRequest,
+        run_id: Uuid,
+        dag: WorkspaceDag,
+        super_plan: SuperBunchPlan,
+        reaction_plan: ResolvedReactionPlan,
+        initial_tokens: u64,
+    ) -> Result<RunReport> {
+        let effective_root = if dag.workspace_root.as_os_str().is_empty() {
+            req.workspace_path.clone()
+        } else {
+            dag.workspace_root.clone()
+        };
+        let all_crate_dirs: Vec<PathBuf> = dag
+            .packages
+            .iter()
+            .map(|p| p.crate_rel_dir.clone())
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        let total_wavefronts = super_plan.wavefronts.len();
+
+        self.emit(HadronEvent::SuperBunchPlanned {
+            run_id,
+            wavefronts: super_plan.wavefront_names(),
+            edges: super_plan.edges.clone(),
+        });
+
+        let master_wt = self
+            .sandbox
+            .prepare_bunch_worktrees(&effective_root, run_id, Uuid::new_v4())
+            .await?;
+        let super_shared_target_dir = master_wt.shared_target_dir.clone();
+        let shared_permits = Arc::new(tokio::sync::Semaphore::new(
+            self.config.vsm.max_concurrent_permits.max(1),
+        ));
+
+        let mut super_overlay: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
+        let mut completed_stages: BTreeMap<String, StagedBunchArtifact> = BTreeMap::new();
+        let mut stage_order: Vec<String> = Vec::new();
+        let mut all_head_files: BTreeMap<PathBuf, HeadFileBaseline> = BTreeMap::new();
+        let mut wavefront_backtracks_used: u32 = 0;
+        let mut agg_orbits: u32 = 0;
+        let mut agg_tokens: u64 = initial_tokens;
+        let mut agg_alerts: Vec<String> = Vec::new();
+
+        for wf in &super_plan.wavefronts {
+            self.check_cancelled()?;
+            let level_pkg_names: Vec<String> = wf.packages.iter().map(|p| p.name.clone()).collect();
+            self.emit(HadronEvent::WavefrontTransition {
+                run_id,
+                wavefront_idx: wf.wavefront_idx,
+                total_wavefronts,
+                packages: level_pkg_names,
+            });
+
+            let upstream_packages = stage_order.clone();
+            let upstream_delta_skeletons = render_upstream_delta_skeletons(
+                self.sandbox.as_ref(),
+                &completed_stages,
+                &stage_order,
+            );
+
+            // 1. Provision isolated per-bunch worktrees sequentially (avoiding concurrent `git worktree add`
+            //    locks on `<source_repo>/.git`), hydrate `super_overlay`, and run RFQ indexing.
+            let mut prepared_bunches = Vec::with_capacity(wf.packages.len());
+            for pkg_meta in &wf.packages {
+                let bunch_id = Uuid::new_v4();
+                let mut wt = match self
+                    .sandbox
+                    .prepare_bunch_worktrees(&effective_root, run_id, bunch_id)
+                    .await
+                {
+                    Ok(w) => w,
+                    Err(e) => {
+                        for (_, prev_wt, _, _, _) in &prepared_bunches {
+                            let _ = self
+                                .sandbox
+                                .cleanup_bunch_worktrees(&effective_root, prev_wt)
+                                .await;
+                        }
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                            .await;
+                        return Err(e);
+                    }
+                };
+                wt.shared_target_dir = super_shared_target_dir.clone();
+                if let Err(e) = apply_super_overlay_to_bunch_worktrees(&wt, &super_overlay) {
+                    let _ = self
+                        .sandbox
+                        .cleanup_bunch_worktrees(&effective_root, &wt)
+                        .await;
+                    for (_, prev_wt, _, _, _) in &prepared_bunches {
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, prev_wt)
+                            .await;
+                    }
+                    let _ = self
+                        .sandbox
+                        .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                        .await;
+                    return Err(e);
+                }
+
+                let mut pkg_req = req.clone();
+                pkg_req.workspace_path = effective_root.clone();
+                pkg_req.target_package = Some(pkg_meta.name.clone());
+                pkg_req.target_packages.clear();
+                pkg_req.wavefront_auto = false;
+                pkg_req.focus_paths = filter_focus_paths_for_package(
+                    &req.focus_paths,
+                    &pkg_meta.crate_rel_dir,
+                    &all_crate_dirs,
+                );
+                if let Some(brief) = super_plan.sub_task_briefs.get(&pkg_meta.name)
+                    && !brief.trim().is_empty()
+                {
+                    pkg_req.task = format!(
+                        "{}\n\n## Package `{}` Wavefront Sub-Task Brief\n{}",
+                        req.task, pkg_meta.name, brief
+                    );
+                }
+
+                let skel_res = self
+                    .sandbox
+                    .index_workspace(
+                        &wt.matter_dir,
+                        &pkg_req.task,
+                        Some(&pkg_meta.name),
+                        &pkg_req.focus_paths,
+                    )
+                    .await;
+                let mut skeleton = match skel_res {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, &wt)
+                            .await;
+                        for (_, prev_wt, _, _, _) in &prepared_bunches {
+                            let _ = self
+                                .sandbox
+                                .cleanup_bunch_worktrees(&effective_root, prev_wt)
+                                .await;
+                        }
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                            .await;
+                        return Err(e);
+                    }
+                };
+                skeleton.workspace_root = effective_root.clone();
+                let pkg_scope = SandboxPackageScope::from_skeleton(&skeleton);
+                if skeleton.is_brownfield
+                    && wf.wavefront_idx == 0
+                    && let Err(e) = self
+                        .sandbox
+                        .verify_baseline_package(&wt.matter_dir, &wt.shared_target_dir, &pkg_scope)
+                        .await
+                {
+                    let _ = self
+                        .sandbox
+                        .cleanup_bunch_worktrees(&effective_root, &wt)
+                        .await;
+                    for (_, prev_wt, _, _, _) in &prepared_bunches {
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, prev_wt)
+                            .await;
+                    }
+                    let _ = self
+                        .sandbox
+                        .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                        .await;
+                    return Err(e);
+                }
+
+                self.emit(HadronEvent::BunchWavefrontAssigned {
+                    run_id,
+                    bunch_id,
+                    package_name: pkg_meta.name.clone(),
+                    target_kind: skeleton.target_kind.clone(),
+                    wavefront_idx: wf.wavefront_idx,
+                    total_wavefronts,
+                });
+                prepared_bunches.push((pkg_meta.clone(), wt, pkg_req, skeleton, pkg_scope));
+            }
+
+            // 2. Execute all sibling bunches in `Wavefront k` CONCURRENTLY (`Linac -> PS -> SPS`),
+            //    sharing `shared_permits` + `super_shared_target_dir` (`collimator_lock`)!
+            let can_backtrack = wf.wavefront_idx >= 1
+                && !upstream_packages.is_empty()
+                && wavefront_backtracks_used < self.config.vsm.max_wavefront_backtracks;
+            let wave_futs =
+                prepared_bunches
+                    .iter()
+                    .map(|(pkg_meta, wt, pkg_req, skeleton, pkg_scope)| {
+                        let wf_ctx = WavefrontBunchContext {
+                            package_name: pkg_meta.name.clone(),
+                            wavefront_idx: wf.wavefront_idx,
+                            upstream_packages: upstream_packages.clone(),
+                            upstream_delta_skeletons: upstream_delta_skeletons.clone(),
+                            shared_permits: shared_permits.clone(),
+                            allow_cross_crate_backtrack: can_backtrack,
+                            initial_s4_ruling: None,
+                        };
+                        self.run_rings_inner(
+                            pkg_req.clone(),
+                            run_id,
+                            wt.bunch_id,
+                            wt.clone(),
+                            skeleton.clone(),
+                            pkg_scope.clone(),
+                            reaction_plan.clone(),
+                            0,
+                            Some(wf_ctx),
+                        )
+                    });
+            let outcomes = futures::future::join_all(wave_futs).await;
+
+            for (_, wt, _, _, _) in &prepared_bunches {
+                let _ = self
+                    .sandbox
+                    .cleanup_bunch_worktrees(&effective_root, wt)
+                    .await;
+            }
+
+            let mut level_staged: Vec<StagedBunchArtifact> = Vec::new();
+            let mut pending_backtracks = Vec::new();
+
+            for ((pkg_meta, _, pkg_req, skeleton, _), res) in
+                prepared_bunches.into_iter().zip(outcomes)
+            {
+                let outcome = match res {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                            .await;
+                        return Err(e);
+                    }
+                };
+                match outcome {
+                    BunchExecutionOutcome::StagedSps(stage) => {
+                        agg_orbits += stage.total_orbits;
+                        agg_tokens += stage.total_tokens;
+                        agg_alerts.extend(stage.algedonic_alerts.iter().cloned());
+                        for (hp, hb) in &stage.skeleton.head_files {
+                            all_head_files
+                                .entry(hp.clone())
+                                .or_insert_with(|| hb.clone());
+                        }
+                        level_staged.push(*stage);
+                    }
+                    BunchExecutionOutcome::NeedsCrossCrateBacktrack {
+                        petition,
+                        deterministic_diagnostic,
+                        downstream_contract_files,
+                        total_orbits,
+                        total_tokens,
+                        algedonic_alerts,
+                    } => {
+                        agg_orbits += total_orbits;
+                        agg_tokens += total_tokens;
+                        agg_alerts.extend(algedonic_alerts);
+                        for (hp, hb) in &skeleton.head_files {
+                            all_head_files
+                                .entry(hp.clone())
+                                .or_insert_with(|| hb.clone());
+                        }
+                        pending_backtracks.push((
+                            pkg_meta,
+                            pkg_req,
+                            petition,
+                            deterministic_diagnostic,
+                            downstream_contract_files,
+                        ));
+                    }
+                    BunchExecutionOutcome::FailedStagedSps {
+                        bunch,
+                        particles,
+                        total_orbits,
+                        total_tokens,
+                        algedonic_alerts,
+                    } => {
+                        agg_orbits += total_orbits;
+                        agg_tokens += total_tokens;
+                        agg_alerts.extend(algedonic_alerts);
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                            .await;
+                        return self
+                            .finalize_failed_super_bunch(
+                                &req,
+                                run_id,
+                                &completed_stages,
+                                &stage_order,
+                                &level_staged,
+                                Some((bunch, particles)),
+                                agg_orbits,
+                                agg_tokens,
+                                agg_alerts,
+                            )
+                            .await;
+                    }
+                    BunchExecutionOutcome::FinishedRun(_) => {
+                        unreachable!("wavefront mode never emits single-bunch FinishedRun")
+                    }
+                }
+            }
+
+            // 3. Process any `D19` Cross-Crate `System 4` Backtrack petitions (`<= max_wavefront_backtracks`),
+            //    keeping healthy sibling bunches in `level_staged` 100% intact!
+            for (pkg_meta, pkg_req, petition, det_diag, downstream_contracts) in pending_backtracks
+            {
+                let ruling_opt = if wavefront_backtracks_used
+                    < self.config.vsm.max_wavefront_backtracks
+                {
+                    self.handle_cross_crate_backtrack(
+                        run_id,
+                        &effective_root,
+                        &super_shared_target_dir,
+                        &req.task,
+                        &reaction_plan,
+                        &petition,
+                        &det_diag,
+                        &downstream_contracts,
+                        &mut completed_stages,
+                        &mut super_overlay,
+                        &mut wavefront_backtracks_used,
+                        &mut agg_orbits,
+                        &mut agg_tokens,
+                        &mut agg_alerts,
+                    )
+                    .await?
+                } else {
+                    Some(
+                        "Cross-crate System 4 backtrack budget exhausted; adapt downstream crate strictly to existing upstream public signatures."
+                            .to_string(),
+                    )
+                };
+
+                // Re-run ONLY the petitioning downstream crate against updated `super_overlay`!
+                let retry_bunch_id = Uuid::new_v4();
+                let mut retry_wt = self
+                    .sandbox
+                    .prepare_bunch_worktrees(&effective_root, run_id, retry_bunch_id)
+                    .await?;
+                retry_wt.shared_target_dir = super_shared_target_dir.clone();
+                apply_super_overlay_to_bunch_worktrees(&retry_wt, &super_overlay)?;
+
+                let mut retry_skel = self
+                    .sandbox
+                    .index_workspace(
+                        &retry_wt.matter_dir,
+                        &pkg_req.task,
+                        Some(&pkg_meta.name),
+                        &pkg_req.focus_paths,
+                    )
+                    .await?;
+                retry_skel.workspace_root = effective_root.clone();
+                let retry_scope = SandboxPackageScope::from_skeleton(&retry_skel);
+                self.emit(HadronEvent::BunchWavefrontAssigned {
+                    run_id,
+                    bunch_id: retry_bunch_id,
+                    package_name: pkg_meta.name.clone(),
+                    target_kind: retry_skel.target_kind.clone(),
+                    wavefront_idx: wf.wavefront_idx,
+                    total_wavefronts,
+                });
+
+                let refreshed_up_skeletons = render_upstream_delta_skeletons(
+                    self.sandbox.as_ref(),
+                    &completed_stages,
+                    &stage_order,
+                );
+                let retry_res = self
+                    .run_rings_inner(
+                        pkg_req,
+                        run_id,
+                        retry_bunch_id,
+                        retry_wt.clone(),
+                        retry_skel,
+                        retry_scope,
+                        reaction_plan.clone(),
+                        0,
+                        Some(WavefrontBunchContext {
+                            package_name: pkg_meta.name.clone(),
+                            wavefront_idx: wf.wavefront_idx,
+                            upstream_packages: stage_order.clone(),
+                            upstream_delta_skeletons: refreshed_up_skeletons,
+                            shared_permits: shared_permits.clone(),
+                            allow_cross_crate_backtrack: false,
+                            initial_s4_ruling: ruling_opt,
+                        }),
+                    )
+                    .await;
+                let _ = self
+                    .sandbox
+                    .cleanup_bunch_worktrees(&effective_root, &retry_wt)
+                    .await;
+
+                match retry_res? {
+                    BunchExecutionOutcome::StagedSps(stage) => {
+                        agg_orbits += stage.total_orbits;
+                        agg_tokens += stage.total_tokens;
+                        agg_alerts.extend(stage.algedonic_alerts.iter().cloned());
+                        level_staged.push(*stage);
+                    }
+                    BunchExecutionOutcome::FailedStagedSps {
+                        bunch,
+                        particles,
+                        total_orbits,
+                        total_tokens,
+                        algedonic_alerts,
+                    } => {
+                        agg_orbits += total_orbits;
+                        agg_tokens += total_tokens;
+                        agg_alerts.extend(algedonic_alerts);
+                        let _ = self
+                            .sandbox
+                            .cleanup_bunch_worktrees(&effective_root, &master_wt)
+                            .await;
+                        return self
+                            .finalize_failed_super_bunch(
+                                &req,
+                                run_id,
+                                &completed_stages,
+                                &stage_order,
+                                &level_staged,
+                                Some((bunch, particles)),
+                                agg_orbits,
+                                agg_tokens,
+                                agg_alerts,
+                            )
+                            .await;
+                    }
+                    _ => unreachable!("retry has allow_cross_crate_backtrack = false"),
+                }
+            }
+
+            // 4. Promote all `Wavefront k` verified deltas into `super_overlay` & `completed_stages`!
+            level_staged.sort_by(|a, b| a.package_name.cmp(&b.package_name));
+            for stage in level_staged {
+                for (rel, bytes) in &stage.delta_files {
+                    super_overlay.insert(rel.clone(), bytes.clone());
+                }
+                if !stage_order.contains(&stage.package_name) {
+                    stage_order.push(stage.package_name.clone());
+                }
+                completed_stages.insert(stage.package_name.clone(), stage);
+            }
+
+            // Intermediate workspace compilation check before launching `Wavefront k + 1`:
+            if wf.wavefront_idx + 1 < total_wavefronts && req.target_ring == RingKind::Lhc {
+                write_overlay_bytes_to_dir(&master_wt.collider_dir, &super_overlay, true)?;
+                let ws_scope = SandboxPackageScope {
+                    target_package: None,
+                    crate_rel_dir: PathBuf::new(),
+                    target_kind: crate::wavefront::CrateTargetKind::default(),
+                    is_brownfield: !all_head_files.is_empty(),
+                    is_multi_crate_workspace: true,
+                    head_files: all_head_files.clone(),
+                };
+                let ws_gate = self
+                    .sandbox
+                    .verify_workspace_gate(
+                        &master_wt.collider_dir,
+                        &super_shared_target_dir,
+                        &ws_scope,
+                    )
+                    .await?;
+                if !ws_gate.compiled {
+                    let msg = format!(
+                        "Intermediate workspace gate failed after Wavefront {} (errors={})",
+                        wf.wavefront_idx, ws_gate.error_count
+                    );
+                    agg_alerts.push(msg.clone());
+                    self.emit(HadronEvent::AlgedonicAlert {
+                        run_id,
+                        severity: "pain".to_string(),
+                        message: msg,
+                    });
+                }
+            }
+
+            let inter_snap = build_multi_bunch_snapshot(
+                &req,
+                run_id,
+                &format!("circulating_wf_{}", wf.wavefront_idx),
+                &completed_stages,
+                &stage_order,
+                self.config.vsm.max_concurrent_permits,
+                self.config.vsm.initial_diff_line_cap,
+                agg_tokens,
+                None,
+                &agg_alerts,
+            );
+            let _ = save_run_snapshot(&self.config.data_dir, &inter_snap);
+        }
+
+        // -------------------------------------------------------------------
+        // UNIFIED SUPER-LHC GATE (Cross-Crate Clippy, Multi-Package Detector & Atomic Extraction)
+        // -------------------------------------------------------------------
+        write_overlay_bytes_to_dir(&master_wt.collider_dir, &super_overlay, true)?;
+
+        let mut all_touched_paths: Vec<PathBuf> = Vec::new();
+        let mut combined_contracts: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for pkg_name in &stage_order {
+            if let Some(stage) = completed_stages.get(pkg_name) {
+                for tp in &stage.touched_paths {
+                    if !all_touched_paths.contains(tp) {
+                        all_touched_paths.push(tp.clone());
+                    }
+                }
+                for (cp, cb) in &stage.contract_files {
+                    combined_contracts.insert(cp.clone(), cb.clone());
+                }
+            }
+        }
+
+        let (final_ring, final_e, extracted) = if req.target_ring != RingKind::Lhc {
+            let e = completed_stages
+                .values()
+                .flat_map(|s| s.particles.iter())
+                .rfind(|p| !p.is_fissioned())
+                .map(|p| p.energy)
+                .unwrap_or(EnergyVector {
+                    kinetic: 1.0,
+                    focus: 1.0,
+                    luminosity: 1.0,
+                    coherence: 0.85,
+                });
+            (req.target_ring, e, true)
+        } else {
+            for pkg_name in &stage_order {
+                if let Some(stage) = completed_stages.get_mut(pkg_name) {
+                    self.emit(HadronEvent::RingTransition {
+                        run_id,
+                        bunch_id: stage.bunch.id,
+                        from: RingKind::Sps,
+                        to: RingKind::Lhc,
+                    });
+                    stage.bunch.current_ring = RingKind::Lhc;
+                }
+            }
+
+            let rep_particle_id = stage_order
+                .first()
+                .and_then(|n| completed_stages.get(n))
+                .map(|s| s.bunch.contract_particle_id)
+                .unwrap_or_else(Uuid::new_v4);
+
+            let col = self
+                .sandbox
+                .verify_super_lhc_workspace(
+                    &master_wt.collider_dir,
+                    &super_shared_target_dir,
+                    &all_touched_paths,
+                    &all_head_files,
+                )
+                .await?;
+            self.emit_collimator_event(
+                run_id,
+                rep_particle_id,
+                "collider::super_lhc",
+                Polarity::Neutral,
+                RingKind::Lhc,
+                &col,
+            );
+
+            let det = if col.compiled && col.ast_audit.betrayals.is_empty() {
+                let d = self
+                    .sandbox
+                    .run_multi_package_detector(
+                        &master_wt.collider_dir,
+                        &super_shared_target_dir,
+                        &stage_order,
+                        RingKind::Lhc,
+                    )
+                    .await?;
+                self.emit_detector_event(run_id, RingKind::Lhc, &d);
+                d
+            } else {
+                Default::default()
+            };
+
+            let kinetic = col.ast_audit.kinetic_score(col.compiled);
+            let focus = if col.compiled {
+                (1.0 - 0.10 * (col.warning_count as f32)).clamp(0.2, 1.0)
+            } else {
+                0.0
+            };
+            let luminosity = if !col.compiled || !col.ast_audit.betrayals.is_empty() {
+                0.0
+            } else if det.total_tests == 0 {
+                if det.passed { 1.0 } else { 0.0 }
+            } else {
+                (det.passed_tests as f32 / det.total_tests as f32).clamp(0.0, 1.0)
+            };
+
+            let coherence = if kinetic >= 1.0
+                && luminosity >= self.config.rings.sps.min_luminosity
+                && col.ast_audit.betrayals.is_empty()
+            {
+                let (critic_tier, critic_model_ref) = reaction_plan.select_role_tier_and_model(
+                    ModelRole::CoherenceCritic,
+                    false,
+                    false,
+                    false,
+                );
+                let critic_model = critic_model_ref.to_string();
+                let verdict = self
+                    .llm
+                    .evaluate_coherence(&CoherenceRequest {
+                        model_id: critic_model.clone(),
+                        task_goal: req.task.clone(),
+                        contract_files: combined_contracts,
+                        final_diff_summary: format!(
+                            "Super-LHC workspace compiled cleanly across packages {:?}, {} collision tests passed, 0 S3* betrayals",
+                            stage_order, det.passed_tests
+                        ),
+                    })
+                    .await?;
+                agg_tokens += u64::from(verdict.tokens_used);
+                self.emit(HadronEvent::RfImpulseCompleted {
+                    run_id,
+                    ring: RingKind::Lhc,
+                    role: ModelRole::CoherenceCritic,
+                    particle_id: Some(rep_particle_id),
+                    module_name: "critic::super_lhc".to_string(),
+                    polarity: Polarity::Neutral,
+                    model_id: critic_model,
+                    element_tier: critic_tier,
+                    coulomb_ignited: false,
+                    tokens_used: verdict.tokens_used,
+                });
+                verdict.coherence_score
+            } else {
+                0.0
+            };
+
+            let e = EnergyVector {
+                kinetic,
+                focus,
+                luminosity,
+                coherence,
+            };
+            let comp = e.composite(RingKind::Lhc);
+            let ok = coherence >= self.config.rings.lhc.min_coherence
+                && comp >= self.config.rings.lhc.min_composite;
+            (RingKind::Lhc, e, ok)
+        };
+
+        for stage in completed_stages.values_mut() {
+            stage.bunch.current_ring = final_ring;
+            for p in &mut stage.particles {
+                if p.is_fissioned() {
+                    continue;
+                }
+                p.energy = final_e;
+                p.status = if extracted {
+                    ParticleStatus::Extracted
+                } else {
+                    ParticleStatus::Apoptosed {
+                        ring: final_ring,
+                        reason: DumpReason::MaxOrbitsExceeded {
+                            max_orbits: self.config.rings.lhc.max_orbits,
+                        },
+                    }
+                };
+            }
+        }
+
+        let extracted_diff = if extracted {
+            Some(
+                self.sandbox
+                    .extract_verified_diff(
+                        &effective_root,
+                        &master_wt.collider_dir,
+                        run_id,
+                        req.apply_on_extract,
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let _ = self
+            .sandbox
+            .cleanup_bunch_worktrees(&effective_root, &master_wt)
+            .await;
+
+        let branch_label = extracted.then(|| format!("hadron/{run_id}"));
+        let final_composite = final_e.composite(final_ring);
+        let snapshot = build_multi_bunch_snapshot(
+            &req,
+            run_id,
+            if extracted { "extracted" } else { "apoptosed" },
+            &completed_stages,
+            &stage_order,
+            self.config.vsm.max_concurrent_permits,
+            self.config.vsm.initial_diff_line_cap,
+            agg_tokens,
+            branch_label.clone(),
+            &agg_alerts,
+        );
+        save_run_snapshot(&self.config.data_dir, &snapshot)?;
+
+        let final_particles: Vec<crate::model::HudParticleFinal> = snapshot
+            .particles
+            .iter()
+            .filter(|p| !p.is_fissioned())
+            .map(|p| {
+                let ring_for_comp = if p.polarity == Polarity::Neutral {
+                    RingKind::Linac
+                } else {
+                    final_ring
+                };
+                crate::model::HudParticleFinal {
+                    particle_id: p.id,
+                    energy: p.energy,
+                    composite: p.energy.composite(ring_for_comp),
+                    morphogens: p.morphogens,
+                    max_file_loc: p.max_single_file_loc,
+                    loc: p.max_single_file_loc,
+                }
+            })
+            .collect();
+
+        self.emit(HadronEvent::RunCompleted {
+            run_id,
+            extracted,
+            branch_or_patch: branch_label,
+            total_orbits: agg_orbits,
+            total_tokens: agg_tokens,
+            final_energy: Some(final_e),
+            final_particles,
+        });
+        if let Ok(mut guard) = self.active_flight.lock() {
+            *guard = None;
+        }
+
+        Ok(RunReport {
+            run_id,
+            extracted,
+            final_ring,
+            final_energy: final_e,
+            final_composite,
+            total_orbits: agg_orbits,
+            total_tokens_used: agg_tokens,
+            extracted_diff,
+            snapshot,
+        })
+    }
+
+    /// Arbitrates a downstream crate's cross-crate `System 4` upstream amendment petition (`D19`
+    /// Section 3), enforcing strict `S3*` additive signature monotonicity (`verify_additive_monotonicity`)
+    /// so healthy sibling bunches in `Wavefront k` are never invalidated.
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_cross_crate_backtrack(
+        &self,
+        run_id: Uuid,
+        effective_root: &Path,
+        super_shared_target_dir: &Path,
+        task_goal: &str,
+        reaction_plan: &ResolvedReactionPlan,
+        petition: &CrossCrateAmendmentPetition,
+        deterministic_diagnostic: &str,
+        downstream_contract_files: &BTreeMap<PathBuf, String>,
+        completed_stages: &mut BTreeMap<String, StagedBunchArtifact>,
+        super_overlay: &mut BTreeMap<PathBuf, Vec<u8>>,
+        wavefront_backtracks_used: &mut u32,
+        agg_orbits: &mut u32,
+        agg_tokens: &mut u64,
+        agg_alerts: &mut Vec<String>,
+    ) -> Result<Option<String>> {
+        let Some(up_stage) = completed_stages.get(&petition.upstream_package) else {
+            return Ok(Some(format!(
+                "Upstream package `{}` is not in an earlier completed wavefront; adapt downstream crate strictly to existing imports.",
+                petition.upstream_package
+            )));
+        };
+        let up_crate_rel_dir = up_stage.skeleton.crate_rel_dir.clone();
+        let up_contracts_snapshot = up_stage.contract_files.clone();
+        let up_contract_pid = up_stage.bunch.contract_particle_id;
+
+        let (s4_tier, s4_model_ref) = reaction_plan.select_role_tier_and_model(
+            ModelRole::System4Architect,
+            false,
+            false,
+            false,
+        );
+        let s4_model = s4_model_ref.to_string();
+        let s4_resp = self
+            .llm
+            .arbitrate_cross_crate_system4(&CrossCrateSystem4Request {
+                model_id: s4_model.clone(),
+                task_goal: task_goal.to_string(),
+                upstream_package: petition.upstream_package.clone(),
+                upstream_crate_rel_dir: up_crate_rel_dir,
+                upstream_contract_files: up_contracts_snapshot,
+                downstream_package: petition.from_package.clone(),
+                downstream_contract_files: downstream_contract_files.clone(),
+                deterministic_diagnostic: deterministic_diagnostic.to_string(),
+                petition: petition.clone(),
+            })
+            .await?;
+        *agg_tokens += u64::from(s4_resp.tokens_used);
+        self.emit(HadronEvent::RfImpulseCompleted {
+            run_id,
+            ring: RingKind::Sps,
+            role: ModelRole::System4Architect,
+            particle_id: Some(up_contract_pid),
+            module_name: format!(
+                "s4::cross_crate::{}->{}",
+                petition.from_package, petition.upstream_package
+            ),
+            polarity: Polarity::Neutral,
+            model_id: s4_model,
+            element_tier: s4_tier,
+            coulomb_ignited: false,
+            tokens_used: s4_resp.tokens_used,
+        });
+
+        *wavefront_backtracks_used += 1;
+
+        match s4_resp.verdict {
+            CrossCrateSystem4Verdict::RejectPetition { binding_ruling } => Ok(Some(binding_ruling)),
+            CrossCrateSystem4Verdict::AmendUpstreamAdditive {
+                updated_upstream_contract_files,
+                added_symbols,
+                rationale,
+            } => {
+                let up_stage = completed_stages
+                    .get(&petition.upstream_package)
+                    .expect("checked above");
+                let up_src_root = up_stage.skeleton.src_root();
+                let up_tests_root = up_stage.skeleton.tests_root();
+                let up_entry_rel = if up_stage.skeleton.entry_rel_path.as_os_str().is_empty() {
+                    up_src_root.join("lib.rs")
+                } else {
+                    up_stage.skeleton.entry_rel_path.clone()
+                };
+                let up_manifest_rel = if up_stage.skeleton.manifest_rel_path.as_os_str().is_empty()
+                {
+                    PathBuf::from("Cargo.toml")
+                } else {
+                    up_stage.skeleton.manifest_rel_path.clone()
+                };
+
+                // Allow cross-crate System 4 to additively amend upstream contract files AND newly
+                // extracted slice files in `up_stage.touched_paths` under `up_src_root`.
+                let mut validation_skel = up_stage.skeleton.clone();
+                for tp in &up_stage.touched_paths {
+                    if tp.starts_with(&up_src_root) && !validation_skel.focus_files.contains(tp) {
+                        validation_skel.focus_files.push(tp.clone());
+                    }
+                }
+                let (_, validated_rs) = match normalize_and_validate_linac_delta(
+                    &validation_skel,
+                    &up_entry_rel,
+                    &up_manifest_rel,
+                    None,
+                    updated_upstream_contract_files,
+                ) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let msg = format!(
+                            "Cross-crate System 4 upstream amendment on `{}` rejected by ownership firewall: {e}",
+                            petition.upstream_package
+                        );
+                        agg_alerts.push(msg.clone());
+                        self.emit(HadronEvent::AlgedonicAlert {
+                            run_id,
+                            severity: "pain".to_string(),
+                            message: msg,
+                        });
+                        return Ok(Some(
+                            "Upstream contract remains unchanged; adapt downstream crate strictly to existing upstream API."
+                                .to_string(),
+                        ));
+                    }
+                };
+                if validated_rs.is_empty() {
+                    return Ok(Some(
+                        "Upstream contract remains unchanged; adapt downstream crate strictly to existing upstream API."
+                            .to_string(),
+                    ));
+                }
+
+                // `S3*` Monotonicity Check #1: verify every pre-existing `pub` item in `super_overlay`
+                // (or `up_stage.contract_files`) survives 100% intact in `validated_rs`!
+                for f in &validated_rs {
+                    let before_opt = super_overlay
+                        .get(&f.path)
+                        .map(|b| String::from_utf8_lossy(b).into_owned())
+                        .or_else(|| up_stage.contract_files.get(&f.path).cloned());
+                    if let Some(before_src) = before_opt
+                        && !before_src.trim().is_empty()
+                    {
+                        let betrayals = self.sandbox.verify_additive_monotonicity(
+                            &before_src,
+                            &f.content,
+                            &f.path,
+                        )?;
+                        if !betrayals.is_empty() {
+                            let msg = format!(
+                                "S3* monotonicity guard rejected breaking cross-crate System 4 amendment on `{}` (`{}`): {:?}",
+                                petition.upstream_package,
+                                f.path.display(),
+                                betrayals
+                            );
+                            agg_alerts.push(msg.clone());
+                            self.emit(HadronEvent::AlgedonicAlert {
+                                run_id,
+                                severity: "pain".to_string(),
+                                message: msg,
+                            });
+                            return Ok(Some(
+                                "S3* monotonicity guard blocked breaking upstream edit; adapt downstream crate strictly to existing upstream public signatures."
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                }
+
+                // Materialize isolated scratch worktree for bounded (`<= 2` Matter orbits) upstream patch + SPS Detector check:
+                let mut up_wt = self
+                    .sandbox
+                    .prepare_bunch_worktrees(effective_root, run_id, Uuid::new_v4())
+                    .await?;
+                up_wt.shared_target_dir = super_shared_target_dir.to_path_buf();
+                apply_super_overlay_to_bunch_worktrees(&up_wt, super_overlay)?;
+
+                let mut candidate_contracts = up_stage.contract_files.clone();
+                let mut touched_paths = up_stage.touched_paths.clone();
+                for f in &validated_rs {
+                    candidate_contracts.insert(f.path.clone(), f.content.clone());
+                    if !touched_paths.contains(&f.path) {
+                        touched_paths.push(f.path.clone());
+                    }
+                    write_rel_file(&up_wt.antimatter_dir, &f.path, &f.content)?;
+                    let owned_by_matter = up_stage.particles.iter().any(|p| {
+                        p.polarity == Polarity::Matter
+                            && !p.is_fissioned()
+                            && validate_particle_mutation_path(&f.path, &p.owned_paths).is_ok()
+                    });
+                    if !owned_by_matter || !f.content.contains("todo!") {
+                        write_rel_file(&up_wt.matter_dir, &f.path, &f.content)?;
+                        write_rel_file(&up_wt.collider_dir, &f.path, &f.content)?;
+                    }
+                }
+
+                let up_matter_paths = collect_matter_collider_paths(
+                    &up_stage.particles,
+                    &up_stage.bunch.sub_contracts,
+                );
+                let up_anti_paths =
+                    collect_polarity_paths(&up_stage.particles, Polarity::Antimatter);
+                let mut patch_verified = false;
+                let mut last_diags: Vec<StructuredDiagnostic> = Vec::new();
+                let ruling_banner = format!(
+                    "Cross-crate additive System 4 amendment for downstream `{}` (added_symbols={:?}): {}. Implement any newly added items in your owned files while keeping 100% of existing public signatures intact.",
+                    petition.from_package, added_symbols, rationale
+                );
+
+                for attempt in 0..=2u32 {
+                    if attempt > 0 {
+                        let (matter_tier, matter_model_ref) = reaction_plan
+                            .select_role_tier_and_model(
+                                ModelRole::MatterCoder,
+                                false,
+                                attempt >= 2 && reaction_plan.topology.has_coulomb_upshift(),
+                                false,
+                            );
+                        let matter_model = matter_model_ref.to_string();
+                        for mp in up_stage
+                            .particles
+                            .iter()
+                            .filter(|p| p.polarity == Polarity::Matter && !p.is_fissioned())
+                        {
+                            *agg_orbits += 1;
+                            let owned_files =
+                                read_existing_files(&up_wt.matter_dir, &mp.owned_paths);
+                            let eff_contracts = build_effective_contract_files(
+                                mp,
+                                &candidate_contracts,
+                                &up_stage.bunch.sub_contracts,
+                            );
+                            let ctx = RfPromptContext {
+                                role: ModelRole::MatterCoder,
+                                model_id: matter_model.clone(),
+                                temperature: self.config.llm.default_temperature,
+                                diff_line_cap: self.config.vsm.initial_diff_line_cap,
+                                task_goal: task_goal.to_string(),
+                                module_name: mp.module_name.clone(),
+                                ring: RingKind::Ps,
+                                polarity: Polarity::Matter,
+                                contract_files: eff_contracts,
+                                owned_files,
+                                active_diagnostics: last_diags.clone(),
+                                recalled_memories: Vec::new(),
+                                morphogens: mp.morphogens,
+                                request_mitosis: false,
+                                cytokinesis_stem: None,
+                                allowed_owned_paths: mp.owned_paths.clone(),
+                                mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
+                                target_package: up_stage.pkg_scope.target_package.clone(),
+                                crate_rel_dir: up_stage.skeleton.crate_rel_dir.clone(),
+                                target_kind: up_stage.skeleton.target_kind.clone(),
+                                repo_skeleton_summary: up_stage
+                                    .skeleton
+                                    .is_brownfield
+                                    .then(|| up_stage.skeleton.rendered_summary.clone()),
+                                upstream_delta_skeletons: None,
+                                focus_files: BTreeMap::new(),
+                                s4_binding_ruling: Some(ruling_banner.clone()),
+                            };
+                            let rf = self.llm.execute_rf_impulse(&ctx).await?;
+                            *agg_tokens += u64::from(rf.tokens_used);
+                            self.emit(HadronEvent::RfImpulseCompleted {
+                                run_id,
+                                ring: RingKind::Ps,
+                                role: ModelRole::MatterCoder,
+                                particle_id: Some(mp.id),
+                                module_name: mp.module_name.clone(),
+                                polarity: Polarity::Matter,
+                                model_id: matter_model.clone(),
+                                element_tier: matter_tier,
+                                coulomb_ignited: attempt >= 2
+                                    && reaction_plan.topology.has_coulomb_upshift(),
+                                tokens_used: rf.tokens_used,
+                            });
+                            let _ = self
+                                .sandbox
+                                .apply_owned_mutations(
+                                    &up_wt.matter_dir,
+                                    &mp.owned_paths,
+                                    &rf.files,
+                                    &rf.delete_files,
+                                )
+                                .await;
+                        }
+                    }
+
+                    // `S3*` Monotonicity Check #2: verify `up_wt.matter_dir` preserved every
+                    // pre-backtrack `super_overlay` `pub` item across all upstream `src/` files!
+                    let mut mono_ok = true;
+                    for (rel, old_bytes) in super_overlay.iter() {
+                        if rel.starts_with(&up_src_root)
+                            && rel.extension().is_some_and(|e| e == "rs")
+                        {
+                            let before_src = String::from_utf8_lossy(old_bytes);
+                            let after_src = std::fs::read_to_string(up_wt.matter_dir.join(rel))
+                                .unwrap_or_default();
+                            let betrayals = self.sandbox.verify_additive_monotonicity(
+                                &before_src,
+                                &after_src,
+                                rel,
+                            )?;
+                            if !betrayals.is_empty() {
+                                mono_ok = false;
+                                last_diags = betrayals
+                                    .into_iter()
+                                    .map(|b| StructuredDiagnostic {
+                                        code: Some("S3_STAR_MONOTONICITY".to_string()),
+                                        level: crate::model::DiagnosticLevel::BetrayalViolation,
+                                        file: b.file,
+                                        line: b.line,
+                                        message: b.detail,
+                                        rendered_span: String::new(),
+                                    })
+                                    .collect();
+                                break;
+                            }
+                        }
+                    }
+                    if !mono_ok {
+                        continue;
+                    }
+
+                    for f in &validated_rs {
+                        let owned_by_matter = up_stage.particles.iter().any(|p| {
+                            p.polarity == Polarity::Matter
+                                && !p.is_fissioned()
+                                && validate_particle_mutation_path(&f.path, &p.owned_paths).is_ok()
+                        });
+                        if !owned_by_matter {
+                            write_rel_file(&up_wt.collider_dir, &f.path, &f.content)?;
+                        }
+                    }
+                    self.sandbox
+                        .sync_collider_worktree(&up_wt, &up_matter_paths, &up_anti_paths)
+                        .await?;
+                    let col = self
+                        .sandbox
+                        .run_collimator_scoped(
+                            &up_wt.collider_dir,
+                            super_shared_target_dir,
+                            &touched_paths,
+                            Polarity::Matter,
+                            0,
+                            &up_stage.pkg_scope,
+                        )
+                        .await?;
+                    if col.compiled
+                        && col.ast_audit.betrayals.is_empty()
+                        && col.ast_audit.stub_fn_count == 0
+                    {
+                        let det = self
+                            .sandbox
+                            .run_detector_scoped(
+                                &up_wt.collider_dir,
+                                super_shared_target_dir,
+                                RingKind::Sps,
+                                &up_stage.pkg_scope,
+                            )
+                            .await?;
+                        if det.passed {
+                            patch_verified = true;
+                            break;
+                        }
+                        last_diags = det.diagnostics;
+                    } else {
+                        last_diags = col.diagnostics;
+                    }
+                }
+
+                if !patch_verified {
+                    let _ = self
+                        .sandbox
+                        .cleanup_bunch_worktrees(effective_root, &up_wt)
+                        .await;
+                    let msg = format!(
+                        "Cross-crate additive upstream patch on `{}` did not pass SPS within 2 bounded orbits; keeping previous upstream overlay intact",
+                        petition.upstream_package
+                    );
+                    agg_alerts.push(msg.clone());
+                    self.emit(HadronEvent::AlgedonicAlert {
+                        run_id,
+                        severity: "pain".to_string(),
+                        message: msg,
+                    });
+                    return Ok(Some(
+                        "Upstream additive patch failed verification; adapt downstream crate strictly to existing upstream public signatures."
+                            .to_string(),
+                    ));
+                }
+
+                let up_src_str = up_src_root.to_string_lossy().into_owned();
+                let up_tests_str = up_tests_root.to_string_lossy().into_owned();
+                let new_up_delta = snapshot_managed_tree_bytes(
+                    &up_wt.collider_dir,
+                    &[up_src_str.as_str(), up_tests_str.as_str()],
+                );
+                let _ = self
+                    .sandbox
+                    .cleanup_bunch_worktrees(effective_root, &up_wt)
+                    .await;
+
+                for (rel, bytes) in &new_up_delta {
+                    super_overlay.insert(rel.clone(), bytes.clone());
+                }
+                if let Some(up_mut) = completed_stages.get_mut(&petition.upstream_package) {
+                    up_mut.contract_files = candidate_contracts;
+                    up_mut.delta_files = new_up_delta;
+                    up_mut.touched_paths = touched_paths;
+                    up_mut.bunch.contract_epoch += 1;
+                    up_mut.bunch.s4_amendments_used += 1;
+                }
+
+                self.emit(HadronEvent::CrossCrateBacktrack {
+                    run_id,
+                    from_package: petition.from_package.clone(),
+                    upstream_package: petition.upstream_package.clone(),
+                    added_symbols: added_symbols.clone(),
+                    summary: rationale.clone(),
+                });
+
+                Ok(Some(format!(
+                    "Upstream package `{}` additively amended (`added_symbols={:?}`): {}. Consume the newly exported upstream API.",
+                    petition.upstream_package, added_symbols, rationale
+                )))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finalize_failed_super_bunch(
+        &self,
+        req: &RunRequest,
+        run_id: Uuid,
+        completed_stages: &BTreeMap<String, StagedBunchArtifact>,
+        stage_order: &[String],
+        current_level_staged: &[StagedBunchArtifact],
+        failed_bunch: Option<(Bunch, Vec<Particle>)>,
+        agg_orbits: u32,
+        agg_tokens: u64,
+        agg_alerts: Vec<String>,
+    ) -> Result<RunReport> {
+        let mut bunches = Vec::new();
+        let mut particles = Vec::new();
+        for name in stage_order {
+            if let Some(s) = completed_stages.get(name) {
+                bunches.push(s.bunch.clone());
+                particles.extend(s.particles.iter().cloned());
+            }
+        }
+        for s in current_level_staged {
+            bunches.push(s.bunch.clone());
+            particles.extend(s.particles.iter().cloned());
+        }
+        let mut final_ring = RingKind::Ps;
+        if let Some((b, ps)) = failed_bunch {
+            final_ring = b.current_ring;
+            bunches.push(b);
+            particles.extend(ps);
+        }
+        let snapshot = RunStateSnapshot {
+            run_id,
+            task: req.task.clone(),
+            workspace_path: req.workspace_path.clone(),
+            target_ring: req.target_ring,
+            reaction: req.reaction.clone(),
+            status: "apoptosed".to_string(),
+            bunches,
+            particles,
+            pid_output: 0.0,
+            active_permits: self.config.vsm.max_concurrent_permits,
+            current_diff_cap: self.config.vsm.initial_diff_line_cap,
+            total_tokens_used: agg_tokens,
+            extracted_branch: None,
+            algedonic_alerts: agg_alerts,
+            updated_at: Utc::now(),
+        };
+        save_run_snapshot(&self.config.data_dir, &snapshot)?;
+
+        self.emit(HadronEvent::RunCompleted {
+            run_id,
+            extracted: false,
+            branch_or_patch: None,
+            total_orbits: agg_orbits,
+            total_tokens: agg_tokens,
+            final_energy: None,
+            final_particles: Vec::new(),
+        });
+        if let Ok(mut guard) = self.active_flight.lock() {
+            *guard = None;
+        }
+
+        Ok(RunReport {
+            run_id,
+            extracted: false,
+            final_ring,
+            final_energy: EnergyVector::default(),
+            final_composite: 0.0,
+            total_orbits: agg_orbits,
+            total_tokens_used: agg_tokens,
+            extracted_diff: None,
+            snapshot,
+        })
+    }
+}
+
+struct SingleBunchBoot {
+    single_req: RunRequest,
+    worktrees: BunchWorktrees,
+    skeleton: RepoSkeleton,
+    pkg_scope: SandboxPackageScope,
+    effective_ws_root: PathBuf,
+    reaction_plan: ResolvedReactionPlan,
+    initial_tokens: u64,
+}
+
+struct MultiBunchBoot {
+    dag: WorkspaceDag,
+    super_plan: SuperBunchPlan,
+    reaction_plan: ResolvedReactionPlan,
+    planner_tokens: u64,
+}
+
+enum BootOutcome {
+    SingleBunch(Box<SingleBunchBoot>),
+    MultiBunch(Box<MultiBunchBoot>),
+}
+
+struct WavefrontBunchContext {
+    package_name: String,
+    wavefront_idx: usize,
+    upstream_packages: Vec<String>,
+    upstream_delta_skeletons: Option<String>,
+    shared_permits: Arc<tokio::sync::Semaphore>,
+    allow_cross_crate_backtrack: bool,
+    initial_s4_ruling: Option<String>,
+}
+
+struct StagedBunchArtifact {
+    package_name: String,
+    #[allow(dead_code)]
+    wavefront_idx: usize,
+    bunch: Bunch,
+    particles: Vec<Particle>,
+    skeleton: RepoSkeleton,
+    pkg_scope: SandboxPackageScope,
+    contract_files: BTreeMap<PathBuf, String>,
+    delta_files: BTreeMap<PathBuf, Vec<u8>>,
+    touched_paths: Vec<PathBuf>,
+    total_orbits: u32,
+    total_tokens: u64,
+    algedonic_alerts: Vec<String>,
+}
+
+enum BunchExecutionOutcome {
+    FinishedRun(RunReport),
+    StagedSps(Box<StagedBunchArtifact>),
+    FailedStagedSps {
+        bunch: Bunch,
+        particles: Vec<Particle>,
+        total_orbits: u32,
+        total_tokens: u64,
+        algedonic_alerts: Vec<String>,
+    },
+    NeedsCrossCrateBacktrack {
+        petition: CrossCrateAmendmentPetition,
+        deterministic_diagnostic: String,
+        downstream_contract_files: BTreeMap<PathBuf, String>,
+        total_orbits: u32,
+        total_tokens: u64,
+        algedonic_alerts: Vec<String>,
+    },
+}
+
+fn normalize_requested_packages(single: Option<&str>, multiple: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in single
+        .into_iter()
+        .chain(multiple.iter().map(String::as_str))
+    {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !out.iter().any(|existing| existing == part) {
+                out.push(part.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn is_integration_test_rel_path(rel: &Path) -> bool {
+    rel.components().any(|c| c.as_os_str() == "tests")
+}
+
+fn write_overlay_bytes_to_dir(
+    root: &Path,
+    overlay: &BTreeMap<PathBuf, Vec<u8>>,
+    include_tests: bool,
+) -> Result<()> {
+    for (rel, bytes) in overlay {
+        if !include_tests && is_integration_test_rel_path(rel) {
+            continue;
+        }
+        let dst = root.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(dst, bytes)?;
+    }
+    Ok(())
+}
+
+fn apply_super_overlay_to_bunch_worktrees(
+    wt: &BunchWorktrees,
+    super_overlay: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    if super_overlay.is_empty() {
+        return Ok(());
+    }
+    // Preserve `D3` physical blindness: `matter_dir` and `antimatter_dir` receive only upstream
+    // non-`tests/` files (`src/**`), while `collider_dir` receives all promoted files.
+    write_overlay_bytes_to_dir(&wt.matter_dir, super_overlay, false)?;
+    write_overlay_bytes_to_dir(&wt.antimatter_dir, super_overlay, false)?;
+    write_overlay_bytes_to_dir(&wt.collider_dir, super_overlay, true)?;
+    Ok(())
+}
+
+fn filter_focus_paths_for_package(
+    all_focus: &[PathBuf],
+    crate_rel_dir: &Path,
+    all_crate_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+    all_focus
+        .iter()
+        .filter(|fp| {
+            if !crate_rel_dir.as_os_str().is_empty() && fp.starts_with(crate_rel_dir) {
+                return true;
+            }
+            !all_crate_dirs
+                .iter()
+                .any(|other| !other.as_os_str().is_empty() && fp.starts_with(other))
+        })
+        .cloned()
+        .collect()
+}
+
+fn render_upstream_delta_skeletons(
+    sandbox: &dyn SandboxPort,
+    completed_stages: &BTreeMap<String, StagedBunchArtifact>,
+    stage_order: &[String],
+) -> Option<String> {
+    let mut out = String::new();
+    for pkg_name in stage_order {
+        let Some(stage) = completed_stages.get(pkg_name) else {
+            continue;
+        };
+        let src_root = stage.skeleton.src_root();
+        let mut changed_sources = BTreeMap::new();
+        for (rel, bytes) in &stage.delta_files {
+            if rel.starts_with(&src_root)
+                && rel.extension().is_some_and(|e| e == "rs")
+                && (!stage.skeleton.head_files.contains_key(rel)
+                    || stage.touched_paths.contains(rel)
+                    || stage.contract_files.contains_key(rel))
+            {
+                changed_sources.insert(rel.clone(), String::from_utf8_lossy(bytes).into_owned());
+            }
+        }
+        let stubs = sandbox
+            .extract_subcontract_signatures(&changed_sources)
+            .unwrap_or(changed_sources);
+        if stubs.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "### Upstream Crate `{}` (`use {}::...;`)\n",
+            pkg_name,
+            pkg_name.replace('-', "_")
+        ));
+        for (rel, stub) in stubs {
+            if !stub.trim().is_empty() {
+                out.push_str(&format!(
+                    "#### `{}`\n```rust\n{}\n```\n",
+                    rel.display(),
+                    stub.trim()
+                ));
+            }
+        }
+    }
+    (!out.trim().is_empty()).then_some(out)
+}
+
+fn try_parse_cross_crate_petition(
+    from_package: &str,
+    allowed_upstreams: &[String],
+    petition: &AmendmentPetition,
+) -> Option<CrossCrateAmendmentPetition> {
+    let combined = format!("{}: {}", petition.symbol, petition.rationale);
+    for candidate in [combined.as_str(), petition.rationale.as_str()] {
+        let trimmed = candidate.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("upstream:")
+            .or_else(|| trimmed.strip_prefix("UPSTREAM:"))
+        else {
+            continue;
+        };
+        let (raw_pkg, tail) = rest
+            .split_once(':')
+            .or_else(|| rest.split_once(' '))
+            .unwrap_or((rest, ""));
+        let wanted_norm = raw_pkg.trim().replace('_', "-").to_ascii_lowercase();
+        let Some(canon_up) = allowed_upstreams
+            .iter()
+            .find(|u| u.replace('_', "-").to_ascii_lowercase() == wanted_norm)
+        else {
+            continue;
+        };
+        let tail_trimmed = tail.trim();
+        let (sym, rat) = if let Some((s, r)) = tail_trimmed.split_once(':')
+            && !s.trim().is_empty()
+            && s.trim().len() <= 64
+        {
+            (s.trim().to_string(), r.trim().to_string())
+        } else {
+            (petition.symbol.clone(), tail_trimmed.to_string())
+        };
+        return Some(CrossCrateAmendmentPetition {
+            from_package: from_package.to_string(),
+            upstream_package: canon_up.clone(),
+            symbol_or_capability: sym,
+            compiler_code: petition.compiler_code.clone(),
+            rationale: if rat.is_empty() {
+                petition.rationale.clone()
+            } else {
+                rat
+            },
+        });
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_multi_bunch_snapshot(
+    req: &RunRequest,
+    run_id: Uuid,
+    status: &str,
+    completed_stages: &BTreeMap<String, StagedBunchArtifact>,
+    stage_order: &[String],
+    active_permits: usize,
+    current_diff_cap: usize,
+    total_tokens_used: u64,
+    extracted_branch: Option<String>,
+    algedonic_alerts: &[String],
+) -> RunStateSnapshot {
+    let mut bunches = Vec::with_capacity(stage_order.len());
+    let mut particles = Vec::new();
+    for pkg_name in stage_order {
+        if let Some(s) = completed_stages.get(pkg_name) {
+            bunches.push(s.bunch.clone());
+            particles.extend(s.particles.iter().cloned());
+        }
+    }
+    RunStateSnapshot {
+        run_id,
+        task: req.task.clone(),
+        workspace_path: req.workspace_path.clone(),
+        target_ring: req.target_ring,
+        reaction: req.reaction.clone(),
+        status: status.to_string(),
+        bunches,
+        particles,
+        pid_output: 0.0,
+        active_permits,
+        current_diff_cap,
+        total_tokens_used,
+        extracted_branch,
+        algedonic_alerts: algedonic_alerts.to_vec(),
+        updated_at: Utc::now(),
     }
 }
 
@@ -4099,6 +6037,7 @@ struct PsOrbitInput {
     coulomb_ignited: bool,
     s4_binding_ruling: Option<String>,
     repo_skeleton_summary: Option<String>,
+    upstream_delta_skeletons: Option<String>,
 }
 
 fn evaluate_ps_particle_tier_selection(
@@ -4957,6 +6896,8 @@ mod tests {
                 target_ring: RingKind::Lhc,
                 apply_on_extract: false,
                 target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
                 focus_paths: Vec::new(),
                 reaction: None,
             })
@@ -5064,6 +7005,8 @@ mod tests {
                     target_ring: RingKind::Lhc,
                     apply_on_extract: false,
                     target_package: None,
+                    target_packages: Vec::new(),
+                    wavefront_auto: false,
                     focus_paths: Vec::new(),
                     reaction: None,
                 })
@@ -5414,6 +7357,8 @@ mod tests {
                 target_ring: RingKind::Lhc,
                 apply_on_extract: false,
                 target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
                 focus_paths: Vec::new(),
                 reaction: Some("oxygen".to_string()),
             })
@@ -5483,6 +7428,701 @@ mod tests {
                 && tags[0].iter().any(|t| t == "coulomb:true"),
             "minted SPS repair skill must carry catalytic element:carbon & coulomb:true tags, got: {:?}",
             tags[0]
+        );
+    }
+
+    struct SuperBunchSimSandbox;
+
+    #[async_trait]
+    impl SandboxPort for SuperBunchSimSandbox {
+        fn landlock_status(&self) -> LandlockStatus {
+            LandlockStatus::Enforced { abi_version: 4 }
+        }
+
+        async fn index_workspace_dag(&self, workspace_path: &Path) -> Result<WorkspaceDag> {
+            use crate::wavefront::{CrateTargetKind, WorkspacePackageMeta};
+            Ok(WorkspaceDag {
+                workspace_root: workspace_path.to_path_buf(),
+                packages: vec![
+                    WorkspacePackageMeta {
+                        name: "core-lib".into(),
+                        manifest_rel_path: PathBuf::from("crates/core-lib/Cargo.toml"),
+                        crate_rel_dir: PathBuf::from("crates/core-lib"),
+                        entry_rel_path: PathBuf::from("crates/core-lib/src/lib.rs"),
+                        target_kind: CrateTargetKind::Lib {
+                            bin_names: Vec::new(),
+                        },
+                        description: Some("Core library".into()),
+                        workspace_deps: Vec::new(),
+                    },
+                    WorkspacePackageMeta {
+                        name: "cli-tool".into(),
+                        manifest_rel_path: PathBuf::from("crates/cli-tool/Cargo.toml"),
+                        crate_rel_dir: PathBuf::from("crates/cli-tool"),
+                        entry_rel_path: PathBuf::from("crates/cli-tool/src/main.rs"),
+                        target_kind: CrateTargetKind::BinOnly {
+                            bin_names: vec!["cli-tool".into()],
+                        },
+                        description: Some("CLI frontend".into()),
+                        workspace_deps: vec!["core-lib".into()],
+                    },
+                    WorkspacePackageMeta {
+                        name: "rpc-tool".into(),
+                        manifest_rel_path: PathBuf::from("crates/rpc-tool/Cargo.toml"),
+                        crate_rel_dir: PathBuf::from("crates/rpc-tool"),
+                        entry_rel_path: PathBuf::from("crates/rpc-tool/src/main.rs"),
+                        target_kind: CrateTargetKind::BinOnly {
+                            bin_names: vec!["rpc-tool".into()],
+                        },
+                        description: Some("RPC frontend".into()),
+                        workspace_deps: vec!["core-lib".into()],
+                    },
+                ],
+            })
+        }
+
+        async fn index_workspace(
+            &self,
+            workspace_path: &Path,
+            _task: &str,
+            target_package: Option<&str>,
+            focus_paths: &[PathBuf],
+        ) -> Result<RepoSkeleton> {
+            use crate::wavefront::CrateTargetKind;
+            let pkg = target_package.unwrap_or("core-lib");
+            let (crate_rel_dir, entry_rel, target_kind) = match pkg {
+                "cli-tool" => (
+                    PathBuf::from("crates/cli-tool"),
+                    PathBuf::from("crates/cli-tool/src/main.rs"),
+                    CrateTargetKind::BinOnly {
+                        bin_names: vec!["cli-tool".into()],
+                    },
+                ),
+                "rpc-tool" => (
+                    PathBuf::from("crates/rpc-tool"),
+                    PathBuf::from("crates/rpc-tool/src/main.rs"),
+                    CrateTargetKind::BinOnly {
+                        bin_names: vec!["rpc-tool".into()],
+                    },
+                ),
+                _ => (
+                    PathBuf::from("crates/core-lib"),
+                    PathBuf::from("crates/core-lib/src/lib.rs"),
+                    CrateTargetKind::Lib {
+                        bin_names: Vec::new(),
+                    },
+                ),
+            };
+            Ok(RepoSkeleton {
+                workspace_root: workspace_path.to_path_buf(),
+                target_package: pkg.to_string(),
+                manifest_rel_path: crate_rel_dir.join("Cargo.toml"),
+                crate_rel_dir,
+                target_kind,
+                is_brownfield: true,
+                is_multi_crate_workspace: true,
+                entry_rel_path: entry_rel,
+                head_files: BTreeMap::new(),
+                focus_files: focus_paths.to_vec(),
+                rendered_summary: format!("skeleton:{pkg}"),
+            })
+        }
+
+        async fn prepare_bunch_worktrees(
+            &self,
+            source_repo: &Path,
+            run_id: Uuid,
+            bunch_id: Uuid,
+        ) -> Result<BunchWorktrees> {
+            let root = source_repo
+                .join(".sim_wt")
+                .join(run_id.to_string())
+                .join(bunch_id.to_string());
+            let matter_dir = root.join("matter");
+            let antimatter_dir = root.join("antimatter");
+            let collider_dir = root.join("collider");
+            let shared_target_dir = source_repo.join(".sim_target");
+            for d in [
+                &matter_dir,
+                &antimatter_dir,
+                &collider_dir,
+                &shared_target_dir,
+            ] {
+                std::fs::create_dir_all(d)?;
+            }
+            Ok(BunchWorktrees {
+                bunch_id,
+                matter_dir,
+                antimatter_dir,
+                collider_dir,
+                shared_target_dir,
+            })
+        }
+
+        async fn apply_owned_mutations(
+            &self,
+            wt: &Path,
+            owned: &[PathBuf],
+            muts: &[FileMutation],
+            dels: &[PathBuf],
+        ) -> Result<()> {
+            SimSandbox
+                .apply_owned_mutations(wt, owned, muts, dels)
+                .await
+        }
+
+        async fn seed_contract_files(
+            &self,
+            wt: &BunchWorktrees,
+            files: &[FileMutation],
+        ) -> Result<()> {
+            SimSandbox.seed_contract_files(wt, files).await
+        }
+
+        async fn sync_collider_worktree(
+            &self,
+            wt: &BunchWorktrees,
+            m: &[PathBuf],
+            a: &[PathBuf],
+        ) -> Result<()> {
+            SimSandbox.sync_collider_worktree(wt, m, a).await
+        }
+
+        fn extract_subcontract_signatures(
+            &self,
+            source_files: &BTreeMap<PathBuf, String>,
+        ) -> Result<BTreeMap<PathBuf, String>> {
+            Ok(source_files.clone())
+        }
+
+        fn verify_additive_monotonicity(
+            &self,
+            before_src: &str,
+            after_src: &str,
+            rel_path: &Path,
+        ) -> Result<Vec<crate::model::BetrayalFinding>> {
+            if before_src.contains("pub fn compute_score(")
+                && !after_src.contains("pub fn compute_score(")
+            {
+                return Ok(vec![crate::model::BetrayalFinding {
+                    kind: crate::model::BetrayalKind::AmbientSymbolDeletion,
+                    file: rel_path.to_path_buf(),
+                    line: 1,
+                    detail: "deleted pre-existing `pub fn compute_score`".into(),
+                }]);
+            }
+            Ok(Vec::new())
+        }
+
+        async fn run_collimator(
+            &self,
+            worktree_dir: &Path,
+            _shared_target_dir: &Path,
+            audited_paths: &[PathBuf],
+            polarity: Polarity,
+            _baseline_assertions: usize,
+        ) -> Result<CollimatorReport> {
+            for p in audited_paths {
+                let body = std::fs::read_to_string(worktree_dir.join(p)).unwrap_or_default();
+                if polarity == Polarity::Matter && body.contains("NEEDS_UPSTREAM_HELPER") {
+                    let core_lib =
+                        std::fs::read_to_string(worktree_dir.join("crates/core-lib/src/lib.rs"))
+                            .unwrap_or_default();
+                    if !core_lib.contains("pub fn format_badge(") {
+                        return Ok(CollimatorReport {
+                            compiled: false,
+                            error_count: 1,
+                            warning_count: 0,
+                            diagnostics: vec![StructuredDiagnostic {
+                                code: Some("E0432".into()),
+                                level: DiagnosticLevel::Error,
+                                file: p.clone(),
+                                line: 1,
+                                message: "unresolved import `core_lib::format_badge`".into(),
+                                rendered_span: String::new(),
+                            }],
+                            ast_audit: AstAuditReport::default(),
+                        });
+                    }
+                }
+            }
+            Ok(CollimatorReport {
+                compiled: true,
+                error_count: 0,
+                warning_count: 0,
+                diagnostics: Vec::new(),
+                ast_audit: AstAuditReport {
+                    total_fn_count: 1,
+                    stub_fn_count: 0,
+                    assertion_count: if polarity == Polarity::Antimatter {
+                        3
+                    } else {
+                        0
+                    },
+                    loc: 20,
+                    file_locs: vec![20],
+                    branch_nodes: 1,
+                    canonical_ast_hash: 77,
+                    pub_api_hash: 88,
+                    betrayals: Vec::new(),
+                },
+            })
+        }
+
+        async fn run_detector(
+            &self,
+            _worktree_dir: &Path,
+            _shared_target_dir: &Path,
+            _ring: RingKind,
+        ) -> Result<DetectorReport> {
+            Ok(DetectorReport {
+                passed: true,
+                total_tests: 4,
+                passed_tests: 4,
+                failed_tests: 0,
+                timed_out: false,
+                diagnostics: Vec::new(),
+            })
+        }
+
+        fn audit_paths(
+            &self,
+            wt: &Path,
+            paths: &[PathBuf],
+            pol: Polarity,
+            base: usize,
+        ) -> Result<AstAuditReport> {
+            SimSandbox.audit_paths(wt, paths, pol, base)
+        }
+
+        async fn extract_verified_diff(
+            &self,
+            _source_repo: &Path,
+            collider_dir: &Path,
+            _run_id: Uuid,
+            _apply_to_source: bool,
+        ) -> Result<String> {
+            let core_ok = collider_dir.join("crates/core-lib/src/score.rs").is_file();
+            let cli_ok = collider_dir.join("crates/cli-tool/src/cmd.rs").is_file();
+            let rpc_ok = collider_dir.join("crates/rpc-tool/src/rpc.rs").is_file();
+            Ok(format!(
+                "super_lhc_atomic_diff(core={core_ok}, cli={cli_ok}, rpc={rpc_ok})"
+            ))
+        }
+
+        async fn cleanup_bunch_worktrees(&self, _src: &Path, wt: &BunchWorktrees) -> Result<()> {
+            if let Some(parent) = wt.matter_dir.parent() {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+            Ok(())
+        }
+    }
+
+    struct SuperBunchSimLlm {
+        emit_breaking_s4: bool,
+        rpc_linac_calls: std::sync::atomic::AtomicU32,
+        saw_upstream_skeleton_in_wf1: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl LlmPort for SuperBunchSimLlm {
+        async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+            Ok(Vec::new())
+        }
+
+        async fn plan_super_bunch(
+            &self,
+            _req: &crate::ports::SuperBunchPlannerRequest,
+        ) -> Result<crate::ports::SuperBunchPlannerResponse> {
+            let mut briefs = BTreeMap::new();
+            briefs.insert("core-lib".into(), "Expose `compute_score`".into());
+            briefs.insert("cli-tool".into(), "Wire CLI score command".into());
+            briefs.insert("rpc-tool".into(), "Wire RPC score handler".into());
+            Ok(crate::ports::SuperBunchPlannerResponse {
+                selected_packages: vec!["rpc-tool".into(), "core-lib".into(), "cli-tool".into()],
+                sub_task_briefs: briefs,
+                rationale: "3-crate 2-wavefront topology".into(),
+                tokens_used: 90,
+            })
+        }
+
+        async fn arbitrate_cross_crate_system4(
+            &self,
+            req: &crate::ports::CrossCrateSystem4Request,
+        ) -> Result<crate::ports::CrossCrateSystem4Response> {
+            assert_eq!(req.upstream_package, "core-lib");
+            assert_eq!(req.downstream_package, "cli-tool");
+            let updated_lib = if self.emit_breaking_s4 {
+                // Breaking edit: deletes `pub fn compute_score(`! Must be caught by S3* monotonicity!
+                "pub mod score;\npub fn format_badge(v: u32) -> String { format!(\"#{v}\") }\n"
+            } else {
+                // Strictly additive edit: preserves `pub fn compute_score` AND adds `pub fn format_badge`!
+                "pub mod score;\npub fn compute_score(x: u32) -> u32 { score::run(x) }\npub fn format_badge(v: u32) -> String { format!(\"#{v}\") }\n"
+            };
+            Ok(crate::ports::CrossCrateSystem4Response {
+                verdict: crate::ports::CrossCrateSystem4Verdict::AmendUpstreamAdditive {
+                    updated_upstream_contract_files: vec![FileMutation {
+                        path: PathBuf::from("crates/core-lib/src/lib.rs"),
+                        content: updated_lib.into(),
+                    }],
+                    added_symbols: vec!["format_badge".into()],
+                    rationale: "Added format_badge helper for cli-tool".into(),
+                },
+                tokens_used: 140,
+            })
+        }
+
+        async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+            let pkg = ctx.target_package.as_deref().unwrap_or("core-lib");
+            if pkg != "core-lib"
+                && ctx
+                    .upstream_delta_skeletons
+                    .as_deref()
+                    .is_some_and(|s| s.contains("compute_score"))
+            {
+                self.saw_upstream_skeleton_in_wf1
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            match (pkg, ctx.ring, ctx.role) {
+                ("core-lib", RingKind::Linac, _) => Ok(RfImpulseResponse {
+                    summary: "core-lib contract".into(),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/lib.rs"),
+                            content: "pub mod score;\npub fn compute_score(x: u32) -> u32 { score::run(x) }\n"
+                                .into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/score.rs"),
+                            content: "pub fn run(_x: u32) -> u32 { todo!() }\n".into(),
+                        },
+                    ],
+                    delete_files: Vec::new(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "core-lib".into(),
+                        contract_paths: vec![PathBuf::from("src/lib.rs")],
+                        modules: vec![PlannedModule {
+                            module_name: "score".into(),
+                            matter_paths: vec![PathBuf::from("src/score.rs")],
+                            antimatter_paths: vec![PathBuf::from("tests/score_adv.rs")],
+                            depends_on: Vec::new(),
+                        }],
+                    }),
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 100,
+                }),
+                ("core-lib", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
+                    summary: "core-lib matter".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/core-lib/src/score.rs"),
+                        content: "pub fn run(x: u32) -> u32 { x * 2 }\n".into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 80,
+                }),
+                ("core-lib", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "core-lib anti".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/core-lib/tests/score_adv.rs"),
+                            content: "#[test] fn t() { assert_eq!(2, 2); }\n".into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 80,
+                    })
+                }
+                ("rpc-tool", RingKind::Linac, _) => {
+                    self.rpc_linac_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(RfImpulseResponse {
+                        summary: "rpc-tool contract".into(),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("src/main.rs"),
+                                content: "mod rpc;\nfn main() { rpc::serve(); }\n".into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("src/rpc.rs"),
+                                content: "pub fn serve() {}\n".into(),
+                            },
+                        ],
+                        delete_files: Vec::new(),
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "rpc-tool".into(),
+                            contract_paths: vec![PathBuf::from("src/main.rs")],
+                            modules: vec![PlannedModule {
+                                module_name: "rpc".into(),
+                                matter_paths: vec![PathBuf::from("src/rpc.rs")],
+                                antimatter_paths: vec![PathBuf::from("tests/rpc_adv.rs")],
+                                depends_on: Vec::new(),
+                            }],
+                        }),
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 90,
+                    })
+                }
+                ("rpc-tool", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
+                    summary: "rpc-tool matter".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("crates/rpc-tool/src/rpc.rs"),
+                        content: "pub fn serve() {}\n".into(),
+                    }],
+                    delete_files: Vec::new(),
+                    bunch_plan: None,
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 70,
+                }),
+                ("rpc-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "rpc-tool anti".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/rpc-tool/tests/rpc_adv.rs"),
+                            content: "#[test] fn t() { assert!(true); }\n".into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 70,
+                    })
+                }
+                ("cli-tool", RingKind::Linac, _) => Ok(RfImpulseResponse {
+                    summary: "cli-tool contract".into(),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/main.rs"),
+                            content: "mod cmd;\nfn main() { cmd::exec(); }\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/cmd.rs"),
+                            content: "pub fn exec() {}\n".into(),
+                        },
+                    ],
+                    delete_files: Vec::new(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "cli-tool".into(),
+                        contract_paths: vec![PathBuf::from("src/main.rs")],
+                        modules: vec![PlannedModule {
+                            module_name: "cmd".into(),
+                            matter_paths: vec![PathBuf::from("src/cmd.rs")],
+                            antimatter_paths: vec![PathBuf::from("tests/cmd_adv.rs")],
+                            depends_on: Vec::new(),
+                        }],
+                    }),
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    tokens_used: 90,
+                }),
+                ("cli-tool", RingKind::Ps, ModelRole::MatterCoder | ModelRole::Healer) => {
+                    let s4_rejected_breaking = ctx
+                        .s4_binding_ruling
+                        .as_deref()
+                        .is_some_and(|r| r.contains("monotonicity guard blocked"));
+                    let body = if s4_rejected_breaking {
+                        "pub fn exec() { /* adapted without format_badge */ }\n"
+                    } else {
+                        "pub fn exec() { /* NEEDS_UPSTREAM_HELPER */ }\n"
+                    };
+                    Ok(RfImpulseResponse {
+                        summary: "cli-tool matter".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/cli-tool/src/cmd.rs"),
+                            content: body.into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: Some(
+                            "upstream:core-lib: format_badge: Need additive badge formatter in core-lib"
+                                .into(),
+                        ),
+                        tokens_used: 85,
+                    })
+                }
+                ("cli-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "cli-tool anti".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/cli-tool/tests/cmd_adv.rs"),
+                            content: "#[test] fn t() { assert!(true); }\n".into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        tokens_used: 70,
+                    })
+                }
+                _ => unreachable!("unexpected super-bunch call: {pkg} {:?} {:?}", ctx.ring, ctx.role),
+            }
+        }
+
+        async fn evaluate_coherence(&self, _req: &CoherenceRequest) -> Result<CoherenceVerdict> {
+            Ok(CoherenceVerdict {
+                coherence_score: 0.96,
+                rationale: "Super-LHC coherent across all 3 crates".into(),
+                tokens_used: 60,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn super_bunch_wavefront_auto_cascades_enforces_s3_monotonicity_and_executes_additive_cross_crate_backtrack()
+     {
+        // Case A: Additive cross-crate System 4 backtrack succeeds, preserves sibling `rpc-tool`
+        // (`rpc_linac_calls == 1`), emits `CrossCrateBacktrack`, and extracts all 3 crates at Super-LHC!
+        let tmp_a = tempfile::tempdir().unwrap();
+        let cfg_a = HadronConfig {
+            data_dir: tmp_a.path().join("hadron_data"),
+            ..Default::default()
+        };
+        let llm_a = Arc::new(SuperBunchSimLlm {
+            emit_breaking_s4: false,
+            rpc_linac_calls: std::sync::atomic::AtomicU32::new(0),
+            saw_upstream_skeleton_in_wf1: std::sync::atomic::AtomicBool::new(false),
+        });
+        let bus_a = Arc::new(BroadcastEventBus::default());
+        let mut rx_a = bus_a.subscribe();
+        let coord_a = OrganismCoordinator::new(
+            cfg_a,
+            Arc::new(SimMemory::default()),
+            Arc::new(SuperBunchSimSandbox),
+            llm_a.clone(),
+            bus_a,
+        );
+
+        let rep_a = coord_a
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Add score computation across core-lib, cli-tool, and rpc-tool".into(),
+                workspace_path: tmp_a.path().join("ws_a"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: true,
+                focus_paths: Vec::new(),
+                reaction: None,
+            })
+            .await
+            .unwrap();
+
+        assert!(rep_a.extracted);
+        assert_eq!(rep_a.final_ring, RingKind::Lhc);
+        assert_eq!(
+            rep_a.extracted_diff.as_deref(),
+            Some("super_lhc_atomic_diff(core=true, cli=true, rpc=true)")
+        );
+        assert_eq!(rep_a.snapshot.bunches.len(), 3);
+        assert!(
+            llm_a
+                .saw_upstream_skeleton_in_wf1
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "Wavefront 1 crates must receive `upstream_delta_skeletons` from Wavefront 0!"
+        );
+        assert_eq!(
+            llm_a
+                .rpc_linac_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "Healthy sibling `rpc-tool` in Wavefront 1 must NEVER be re-run when `cli-tool` backtracks to `core-lib`!"
+        );
+
+        let mut planned_wfs = Vec::new();
+        let mut backtracks = Vec::new();
+        while let Ok(ev) = rx_a.try_recv() {
+            match ev {
+                HadronEvent::SuperBunchPlanned { wavefronts, .. } => planned_wfs = wavefronts,
+                HadronEvent::CrossCrateBacktrack {
+                    from_package,
+                    upstream_package,
+                    added_symbols,
+                    ..
+                } => backtracks.push((from_package, upstream_package, added_symbols)),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            planned_wfs,
+            vec![
+                vec!["core-lib".to_string()],
+                vec!["cli-tool".to_string(), "rpc-tool".to_string()]
+            ]
+        );
+        assert_eq!(
+            backtracks,
+            vec![(
+                "cli-tool".to_string(),
+                "core-lib".to_string(),
+                vec!["format_badge".to_string()]
+            )]
+        );
+
+        // Case B: Breaking cross-crate System 4 upstream edit (deleting `pub fn compute_score`) is
+        // blocked by S3* `verify_additive_monotonicity` with an `AlgedonicAlert` and zero `CrossCrateBacktrack`!
+        let tmp_b = tempfile::tempdir().unwrap();
+        let cfg_b = HadronConfig {
+            data_dir: tmp_b.path().join("hadron_data"),
+            ..Default::default()
+        };
+        let llm_b = Arc::new(SuperBunchSimLlm {
+            emit_breaking_s4: true,
+            rpc_linac_calls: std::sync::atomic::AtomicU32::new(0),
+            saw_upstream_skeleton_in_wf1: std::sync::atomic::AtomicBool::new(false),
+        });
+        let bus_b = Arc::new(BroadcastEventBus::default());
+        let mut rx_b = bus_b.subscribe();
+        let coord_b = OrganismCoordinator::new(
+            cfg_b,
+            Arc::new(SimMemory::default()),
+            Arc::new(SuperBunchSimSandbox),
+            llm_b,
+            bus_b,
+        );
+
+        let rep_b = coord_b
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Add score computation across core-lib, cli-tool, and rpc-tool".into(),
+                workspace_path: tmp_b.path().join("ws_b"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: vec!["core-lib".into(), "cli-tool".into(), "rpc-tool".into()],
+                wavefront_auto: false,
+                focus_paths: Vec::new(),
+                reaction: None,
+            })
+            .await
+            .unwrap();
+        assert!(rep_b.extracted);
+        assert!(
+            rep_b
+                .snapshot
+                .algedonic_alerts
+                .iter()
+                .any(|a| a.contains("S3* monotonicity guard rejected")),
+            "expected S3* monotonicity rejection alert, got: {:?}",
+            rep_b.snapshot.algedonic_alerts
+        );
+        let mut saw_backtrack_b = false;
+        while let Ok(ev) = rx_b.try_recv() {
+            if matches!(ev, HadronEvent::CrossCrateBacktrack { .. }) {
+                saw_backtrack_b = true;
+            }
+        }
+        assert!(
+            !saw_backtrack_b,
+            "rejected breaking upstream System 4 edit must never emit CrossCrateBacktrack"
         );
     }
 }
