@@ -784,6 +784,44 @@ pub fn extract_head_file_baseline(source: &str, rel_path: &Path) -> Result<HeadF
     })
 }
 
+/// Fast single-parse symbol & module harvester for `D19.1` `< 50 ms` `WorkspaceDag` indexing.
+/// Skips `S3*` AST traversal and canonical token hashing on non-entry files.
+pub fn extract_fast_package_file_signals(
+    source: &str,
+    rel_path: &Path,
+    include_entry_stub: bool,
+) -> Option<(Vec<String>, Vec<String>, Option<String>)> {
+    let parsed: File = syn::parse_file(source).ok()?;
+    let is_main_entry = rel_path.file_name().and_then(|n| n.to_str()) == Some("main.rs");
+    let mut pub_symbols = Vec::new();
+    let mut mod_declarations = Vec::new();
+    collect_ambient_symbols(
+        &parsed.items,
+        "",
+        is_main_entry,
+        &mut pub_symbols,
+        &mut mod_declarations,
+    );
+    let stub = if include_entry_stub {
+        let mut signature_stub = extract_subcontract_stub(source, rel_path).unwrap_or_default();
+        if is_main_entry {
+            let bin_stub = extract_bin_entry_stub(&parsed.items);
+            if !bin_stub.is_empty() {
+                if signature_stub.is_empty() {
+                    signature_stub = bin_stub;
+                } else {
+                    signature_stub.push('\n');
+                    signature_stub.push_str(&bin_stub);
+                }
+            }
+        }
+        (!signature_stub.trim().is_empty()).then_some(signature_stub)
+    } else {
+        None
+    };
+    Some((pub_symbols, mod_declarations, stub))
+}
+
 fn collect_ambient_symbols(
     items: &[Item],
     prefix: &str,

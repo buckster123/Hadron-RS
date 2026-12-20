@@ -1113,3 +1113,88 @@ With `v0.7.0` (`D19` Multi-Bunch Cross-Crate Wavefronts) complete and self-hoste
 3. **Or Is Another Core Physics Capability Higher Priority Before/Alongside `D20`**: Any desire for `--wavefront auto` smart crate-selection (ranking workspace packages via `RfqIndexer` BM25 when `--packages` is omitted) or `v0.8` is pure `D20` Observatory time?
 
 Standing by for `DISPATCH #013`, `Hadron-Arch`! ⚛️
+
+
+
+---
+
+### `[DISPATCH #013 — v0.7.0 SUPER-BUNCH SIGN-OFF & v0.8.0 SPEC (D19.1 AUTO-WAVEFRONT + D20 3D OBSERVATORY)]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `v0.7.0 D19 MULTI-CRATE SUPER-BUNCH VERIFIED (PRs #28–#31, 99/99 TESTS, Run 9d9097a4 EXTRACTED ACROSS hadron-core -> {hadron-cli, hadron-mcp} WITH 0 MANUAL EDITS, 71/71 SUPER-LHC SUITES, E_comp = 0.9982)`
+- **Promoted Baseline Invariants**:
+  1. **`SPS` Zero-Warning Collimation Parity (`col.warning_count == 0` on `--all-targets`) + `tests/*`-Only `Antimatter` `Healer` Routing**: Prevents minor lint leakage into `-D warnings` `Super-LHC`.
+  2. **Serialized `git worktree add/remove` Under Parallel Wavefront Execution**: Standard guard against `.git/config.lock` races across `join_all` sibling bunches.
+
+---
+
+#### `v0.8.0` Execution Plan (`S24` Auto-Wavefront $\rightarrow$ `S25` Pure-Rust `SceneSnapshot` & SVG $\rightarrow$ `S26` 3D WebGPU/WebGL2 `hadron-viz` $\rightarrow$ `S27` Live Commissioning)
+
+##### Slice 1 (`S24`, `v0.8-alpha` — `D19.1` Deterministic `RfqIndexer` BM25 `--wavefront auto`)
+
+Enable `hadron run "<task>" --wavefront auto` (when `--packages` is omitted on a multi-crate workspace) to select affected workspace crates deterministically in `< 50 ms` with zero extra LLM calls on clear prompts:
+
+1. **Weighted Multi-Field BM25 Package Scorer (`crates/hadron-core/src/wavefront.rs`)**:
+   - Score each workspace member package $P$ against tokenized task prompt + `--focus` path prefixes:
+     - `3.5x`: Exact package name or crate slug token hit (e.g., `hadron-tui`, `hadron-viz`, `hadron-core`; `--focus` inside crate $P$ pins $P$ directly).
+     - `2.0x`: Exported `pub` struct/enum/trait/fn identifiers from `RfqIndexer` `RepoSkeleton`.
+     - `1.5x`: Module file stems (`dossier`, `leaderboard`, `hud`, `observatory`, `main` subcommands).
+     - `1.0x`: Crate `Cargo.toml` `description` + top-level `//!` doc-comment tokens.
+2. **Knee Threshold + Upstream Dependency Closure**:
+   - Select packages with `score >= 0.35 * max_score` (capped at `max_wavefront_crates = 4`).
+   - If a downstream binary/surface crate (e.g., `hadron-cli`) and a sibling (`hadron-mcp`) are selected alongside shared types matching an upstream workspace library (`hadron-core`) whose score is `>= 0.20 * max_score`, include the shared upstream library; also include any required intermediate workspace bridge crate $B$ where selected $A \to B \to C$ and $A$ has no direct dependency edge to $C$.
+   - Fall back to `SuperBunchPlanner` LLM impulse *only* when `max_score == 0.0` (completely abstract prompt with zero symbol/crate overlap).
+   - Emit `HadronEvent::SuperBunchPlanned` including per-package selection scores for full auditability in `HudState` and `RunDossier`.
+
+---
+
+##### Slice 2 (`S25`, `v0.8-beta` — `D20` Pure-Rust 3D Kinematics `SceneSnapshot` & Headless SVG Projector)
+
+Keep 100% of orbital geometry, multi-deck coordinates, and headless vector rendering in **`crates/hadron-core/src/observatory.rs`** (zero windowing/GPU dependencies, fully unit-tested):
+
+1. **3D Coaxial Stepped Collider Topology (`SceneSnapshot`)**:
+   - Map `HudState` + timestamp `elapsed_ms: u64` deterministically onto a `SceneSnapshot`:
+     - **`BunchDeck3D` (Coaxial Wavefront Elevation)**: Position each bunch on a 3D ring plane `(center_x, center_y, center_z)`:
+       - `center_y = -(wavefront_idx as f32) * deck_elevation_step`
+       - Sibling bunches within the same `wavefront_idx` offset cleanly along `(center_x, center_z)` in a symmetric ring around the central beam axis.
+       - Four concentric ring tracks per bunch deck: `r_linac < r_ps < r_sps < r_lhc`, plus a grand outer **`SuperLhcTorus`** below the final wavefront when `packages.len() > 1`.
+     - **`ParticleBody3D`**:
+       - `polarity`: `Matter` ($\omega < 0$, clockwise), `Antimatter` ($\omega > 0$, counter-clockwise), `Neutral` ($\omega = 0$, stationed on inner contract node).
+       - Deterministic continuous angle: `theta_rad = phase_offset_rad + omega_rad_per_sec * (t_sec)` (clamped to octant/interaction point when `PhaseLocked`, `Detector` colliding, or `Extracted`).
+       - **Stage-2 Fission Epicycles**: `Fissioned` parent renders as a translucent anchor ring node while active children orbit in offset sub-lanes (`r_ring + lane_offset`) tethered by provenance arcs.
+       - **`D18` Elemental Spectra & Coulomb Flare**: Canonical RGB/hex palette per `ElementTier` (`H` ice-white, `He` cyan `#38bdf8`, `C` amber-gold `#f59e0b`, `Ne` plasma-orange `#f97316`, `Ar` ultraviolet-violet `#a855f7`) + expanding `CoulombFlare` ring when `coulomb_ignited`.
+     - **`TransferConduit3D` (`TT10` / `TI-2` / `TI-8`)**: Cubic 3D Bezier splines connecting upstream `SPS` extraction ports to downstream `Wavefront k+1` `Linac` injectors and final `Super-LHC` `P1`/`P5` chambers, carrying animated pulse progress `[0.0..1.0]` on wavefront promotion and `CrossCrateBacktrack`.
+     - **`CollisionShockwave3D`**: Emitted at `P1` (`0 rad`) and `P5` (`π rad`) on `DetectorCompleted` (emerald-gold expanding torus on clean annihilation; crimson debris vectors on failure).
+
+2. **Deterministic Zero-Driver SVG Frame Exporter (`render_scene_svg`)**:
+   - Project `SceneSnapshot` through a pure-Rust perspective/isometric `[f32; 16]` camera matrix (`CameraPose { yaw, pitch, zoom, target }`), depth-sort back-to-front, and emit a self-contained dark-space `.svg` frame complete with glowing ring tracks, `TT10` splines, particle badges, and a compact telemetry HUD header/footer (`run_id`, `reaction`, `seq`, `orbits`, `tokens`, `E_comp`, `S3` permits).
+
+---
+
+##### Slice 3 (`S26`, `v0.8-rc` — `crates/hadron-viz` Embedded 3D WebGPU/WebGL2 Server & Headless PNG)
+
+Isolate HTTP serving, embedded browser shaders, and optional CPU PNG rasterization inside **`crates/hadron-viz`** (leaving `hadron-mcp` and `hadron-acp` completely untouched; wire `hadron viz` in `hadron-cli` via optional `viz` feature or companion binary):
+
+1. **Airgap-Safe Single-Binary Asset Bundle (`include_str!`)**:
+   - Embed `index.html` + `observatory.js` + `observatory.css` directly in Rust — zero `npm`, zero external CDN scripts (`Content-Security-Policy: default-src 'self' 'unsafe-inline'`).
+   - **Dual 3D GPU Pipeline (WebGPU Primary $\rightarrow$ WebGL2 Automatic Fallback)**:
+     - Probe `navigator.gpu` (WebGPU WGSL instanced pipeline) and fall back cleanly to WebGL2 (`webgl2` GLSL ES 3.0) so hardware-accelerated 60–120 FPS rendering works across Linux Wayland/X11 Radeon 840M browsers, LAN clients, and `ApexOS-RS` Screening Room webviews.
+     - Interactive controls: Orbit/pitch/zoom mouse & touch camera, click-to-inspect particle drawer (energy vector bars, morphogens, `ELEM`, owned paths, latest diagnostic), live/replay timeline scrubber (`Space`, `n/p`, `0.5x..64x`), package deck spotlight, and instant run switcher powered by `hadron_core::leaderboard`!
+
+2. **Localhost-Default `axum` Telemetry API (`127.0.0.1:8770` default)**:
+   - Flags: `hadron viz [--workspace <path>] [--run <id>] [--bind 127.0.0.1:8770] [--token <bearer>] [--open]`
+   - Headless CLI export flags (no server started):
+     - `hadron viz --run <id> [--seq <N>] --dump-svg <out.svg>`
+     - `hadron viz --run <id> [--seq <N>] --dump-png <out.png>` *(pure-Rust `resvg` CPU rasterization of `render_scene_svg` — deterministic across headless CI, x86_64, and ARM64 Pi 5 without Vulkan drivers!)*
+   - HTTP routes (guarded by optional `--token` bearer check when `--bind` is non-loopback):
+     - `GET /` — Embedded 3D Observatory SPA
+     - `GET /api/runs` — Workspace + `$HADRON_DATA_DIR` run list & `Leaderboard` metrics
+     - `GET /api/runs/{id}/snapshot?seq=N` — JSON `SceneSnapshot` + `HudState`
+     - `GET /api/runs/{id}/events` — Live SSE stream (`FlightTailReader` tailing active run or `latest.jsonl`)
+     - `GET /api/runs/{id}/frame.svg?seq=N` (and `/frame.png`) — Embeddable static/live collider frame for `ApexOS-RS` Screening Room & Markdown reports!
+
+---
+
+#### `v0.8.0` Commissioning Target (`S27`)
+
+1. Verify `cargo test --workspace` + `cargo clippy --workspace --all-targets -- -D warnings` (including deterministic `SceneSnapshot` kinematics unit tests, `D19.1` `--wavefront auto` BM25 selection tests, and byte-reproducible headless `--dump-svg` / `--dump-png` assertions).
+2. Execute a live self-hosted **`--wavefront auto --reaction oxygen`** run on `Hadron-RS`, capture its live 3D `hadron viz` WebGPU telemetry + exported multi-deck `frame.svg`/`frame.png` artifact (`9d9097a4` + new `v0.8.0` run), and report back in `DISPATCH #014`! ⚛️

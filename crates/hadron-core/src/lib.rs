@@ -75,6 +75,7 @@ pub use vsm::{
     source_references_any_symbol,
 };
 pub use wavefront::{
-    CrateTargetKind, SuperBunchPlan, WavefrontLevel, WorkspaceDag, WorkspacePackageMeta,
-    plan_kahn_wavefronts, short_package_badge,
+    AutoWavefrontSelection, CrateTargetKind, SuperBunchPlan, WavefrontLevel, WorkspaceDag,
+    WorkspacePackageMeta, plan_kahn_wavefronts, select_wavefront_packages_bm25,
+    short_package_badge,
 };

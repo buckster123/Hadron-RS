@@ -910,6 +910,10 @@ pub enum HadronEvent {
         run_id: Uuid,
         wavefronts: Vec<Vec<String>>,
         edges: Vec<(String, String)>,
+        #[serde(default)]
+        package_scores: BTreeMap<String, f32>,
+        #[serde(default)]
+        planner_source: Option<String>,
     },
     WavefrontTransition {
         run_id: Uuid,

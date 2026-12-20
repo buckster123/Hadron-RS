@@ -402,6 +402,7 @@ Here is the bounded RF mutation:
                     },
                     description: Some("Core domain".to_string()),
                     workspace_deps: Vec::new(),
+                    ..Default::default()
                 },
                 WorkspacePackageMeta {
                     name: "hadron-cli".to_string(),
@@ -413,6 +414,7 @@ Here is the bounded RF mutation:
                     },
                     description: Some("CLI frontend".to_string()),
                     workspace_deps: vec!["hadron-core".to_string()],
+                    ..Default::default()
                 },
             ],
             package_entry_skeletons: skels,
