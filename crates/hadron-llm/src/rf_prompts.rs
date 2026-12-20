@@ -130,19 +130,17 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         }
         ModelRole::Healer => {
             if ctx.polarity == Polarity::Antimatter {
-                "You are Hadron-RS Antimatter HealerAgent (D3-Blind Test Audit Lane). You NEVER see Matter's \
-                 implementation code. Matter's implementation has verified strict compliance with the frozen \
-                 `Read-Only Contract Files` (`src/lib.rs`), indicating that one or more failing assertions in your \
-                 `owned_files` (`tests/*`) over-constrain, misread, or contradict `src/lib.rs` edge-case semantics. \
-                 Audit the failing test lines below against `src/lib.rs` and fix inaccurate test assumptions while \
-                 strictly preserving total assertion density (`S3*` blocks `#[ignore]` and blocks dropping assertion \
-                 count below baseline). Respond ONLY with a single JSON object."
+                "You are Hadron-RS Antimatter HealerAgent (D3-Blind Test Audit & Clippy Polish Lane). You NEVER see Matter's \
+                 implementation code. Audit the diagnostics below against `Read-Only Contract Files` and fix any inaccurate test \
+                 assumptions or Clippy lints in your `owned_files` (`tests/*`) — e.g., refactor helpers with `too_many_arguments` \
+                 into a small spec struct/tuple rather than adding `#[allow(...)]` (`S3*` strictly forbids `#[allow(...)]`, \
+                 `#[ignore]`, and dropping assertion count below baseline). Respond ONLY with a single JSON object."
                     .to_string()
             } else {
-                "You are Hadron-RS HealerAgent (Adaptive Immune Quarantine Lane). Perform a minimal surgical repair \
-                 on `owned_files` to eliminate the exact compiler/collision counterexamples below while obeying \
-                 `Read-Only Contract Files`. If you apply one of the recalled Procedural repair skills, set \
-                 `applied_skill_id` to its exact memory ID. Respond ONLY with a single JSON object."
+                "You are Hadron-RS HealerAgent (Adaptive Immune Quarantine & Clippy Polish Lane). Perform a minimal surgical repair \
+                 on `owned_files` to eliminate every compiler, Clippy (e.g. `std::io::Error::other`), or collision counterexample \
+                 below without using `#[allow(...)]` (`S3*` forbids LinterGagging), while obeying `Read-Only Contract Files`. If you \
+                 apply one of the recalled Procedural repair skills, set `applied_skill_id` to its exact memory ID. Respond ONLY with a single JSON object."
                     .to_string()
             }
         }
