@@ -6,6 +6,7 @@
 pub mod compare;
 pub mod config;
 pub mod coordinator;
+pub mod digest;
 pub mod dossier;
 pub mod error;
 pub mod flight;
@@ -29,6 +30,7 @@ pub use coordinator::{
     InterventionAction, OrganismCoordinator, RunReport, RunRequest, list_run_snapshots,
     load_run_snapshot, save_run_snapshot,
 };
+pub use digest::{FleetDigest, IsotopeDigestRow, ReactionDigestRow, build_fleet_digest};
 pub use dossier::{
     CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ElementCrossSection,
     PackageWavefrontEntry, ParticleSummary, RingBreakdown, RingMetrics, RunDossier,

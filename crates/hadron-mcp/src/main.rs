@@ -1,3 +1,4 @@
+mod digest_tool;
 mod leaderboard_tool;
 
 use anyhow::Result;
@@ -938,6 +939,10 @@ async fn handle_abort(state: &ServerState, id: &Value, args: &Value) -> Value {
 }
 
 fn handle_status(state: &ServerState, id: &Value, args: &Value) -> Value {
+    if args["digest"].as_bool().unwrap_or(false) {
+        return digest_tool::handle_digest_status(&state.config.data_dir, id, args);
+    }
+
     if args["leaderboard"].as_bool().unwrap_or(false) {
         return leaderboard_tool::handle_leaderboard_status(&state.config.data_dir, id, args);
     }
@@ -1181,12 +1186,13 @@ fn advertised_tools() -> Value {
         },
         {
             "name": "hadron_status",
-            "description": "Inspect active or most recent Hadron accelerator run, rings, EnergyVectors, Morphogens, VSM S3 PID state, or deterministic multi-run leaderboard.",
+            "description": "Inspect active or most recent Hadron accelerator run, rings, EnergyVectors, Morphogens, VSM S3 PID state, deterministic multi-run leaderboard, or fleet and isotope digest.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "run_id": { "type": "string", "description": "Optional UUID of specific run" },
                     "leaderboard": { "type": "boolean", "description": "When true, return deterministic multi-run leaderboard across recorded flight logs" },
+                    "digest": { "type": "boolean", "description": "When true, return deterministic multi-run fleet and isotope digest across recorded flight logs" },
                     "limit": { "type": "integer", "description": "Optional top-N row truncation limit when leaderboard is true" },
                     "workspace_path": { "type": "string", "description": "Optional workspace path whose `.hadron/runs` flight logs are merged and preferred on run_id collision" }
                 }
