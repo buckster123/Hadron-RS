@@ -76,6 +76,8 @@ stagnation_min_delta = 0.01
 ast_hash_window = 8
 max_healer_attempts = 3
 max_s4_amendments = 2
+max_wavefront_crates = 4
+max_wavefront_backtracks = 1
 
 [vsm.pid]
 target_failure_rate = 0.15

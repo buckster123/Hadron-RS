@@ -236,6 +236,10 @@ impl RunDossier {
                 | HadronEvent::ParticleQuarantined { .. }
                 | HadronEvent::AlgedonicAlert { .. }
                 | HadronEvent::ContractAmended { .. }
+                | HadronEvent::SuperBunchPlanned { .. }
+                | HadronEvent::WavefrontTransition { .. }
+                | HadronEvent::BunchWavefrontAssigned { .. }
+                | HadronEvent::CrossCrateBacktrack { .. }
                 | HadronEvent::RunCompleted { .. } => ring_before,
             };
 

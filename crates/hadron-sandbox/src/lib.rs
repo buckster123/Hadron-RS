@@ -12,7 +12,7 @@ use hadron_core::config::SandboxConfig;
 use hadron_core::{
     AstAuditReport, BunchWorktrees, CollimatorReport, DetectorReport, DiagnosticLevel,
     FileMutation, HadronError, LandlockStatus, Polarity, RepoSkeleton, Result, RingKind,
-    SandboxPackageScope, SandboxPort, StructuredDiagnostic,
+    SandboxPackageScope, SandboxPort, StructuredDiagnostic, WorkspaceDag,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -173,6 +173,11 @@ impl SandboxPort for LocalSandboxAdapter {
             self.config.enable_landlock,
         )
         .await
+    }
+
+    async fn index_workspace_dag(&self, workspace_path: &Path) -> Result<WorkspaceDag> {
+        let rfq_target_dir = self.data_dir.join("rfq_meta_cache");
+        rfq::index_workspace_dag(workspace_path, &rfq_target_dir, self.config.enable_landlock).await
     }
 
     async fn verify_baseline_package(
@@ -1410,5 +1415,152 @@ dependencies = { alpha-core = { path = "../alpha-core" } }
                 && violations.len() >= 2,
             "expected AmbientSymbolDeletion for missing `theme` mod and `render_header` fn, got {violations:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn d19_workspace_dag_and_main_rs_variant_and_additive_monotonicity_guards() {
+        use hadron_core::{CrateTargetKind, plan_kahn_wavefronts};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox = LocalSandboxAdapter::new(
+            tmp.path().join("hadron_data"),
+            SandboxConfig::default(),
+            true,
+        );
+
+        // 1. Live `cargo metadata --no-deps` DAG indexing on Hadron-RS itself:
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let dag = sandbox.index_workspace_dag(repo_root).await.unwrap();
+        assert_eq!(dag.packages.len(), 8);
+
+        let core_meta = dag.get_package("hadron-core").unwrap();
+        assert!(matches!(core_meta.target_kind, CrateTargetKind::Lib { .. }));
+
+        let cli_meta = dag.get_package("hadron-cli").unwrap();
+        assert_eq!(
+            cli_meta.target_kind,
+            CrateTargetKind::BinOnly {
+                bin_names: vec!["hadron".to_string()]
+            }
+        );
+        let mcp_meta = dag.get_package("hadron-mcp").unwrap();
+        assert_eq!(
+            mcp_meta.target_kind,
+            CrateTargetKind::BinOnly {
+                bin_names: vec!["hadron-mcp".to_string()]
+            }
+        );
+
+        let plan = plan_kahn_wavefronts(
+            &dag,
+            &[
+                "hadron-core".into(),
+                "hadron-cli".into(),
+                "hadron-mcp".into(),
+            ],
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            plan.wavefront_names(),
+            vec![
+                vec!["hadron-core".to_string()],
+                vec!["hadron-cli".to_string(), "hadron-mcp".to_string()],
+            ]
+        );
+
+        // 2. `src/main.rs` private CLI enum variant & function preservation (`S3*` AmbientSymbolDeletion):
+        let main_rel = PathBuf::from("crates/hadron-cli/src/main.rs");
+        let head_main = r#"
+mod existing;
+struct Cli { verbose: bool }
+enum Commands { Doctor, Dossier, Top }
+fn main() { existing::run(); }
+"#;
+        let base = ast_audit::extract_head_file_baseline(head_main, &main_rel).unwrap();
+        assert!(
+            base.pub_symbols
+                .contains(&"variant Commands::Doctor".to_string())
+        );
+        assert!(base.pub_symbols.contains(&"fn main".to_string()));
+        assert!(base.signature_stub.contains("enum Commands"));
+
+        let mut head_map = BTreeMap::new();
+        head_map.insert(main_rel.clone(), base);
+        let ws = tmp.path().join("bin_ws");
+        std::fs::create_dir_all(ws.join("crates/hadron-cli/src")).unwrap();
+
+        // Deleting `Doctor` variant while adding `Leaderboard` must trigger AmbientSymbolDeletion!
+        std::fs::write(
+            ws.join(&main_rel),
+            "mod existing;\nmod leaderboard;\nstruct Cli { verbose: bool }\nenum Commands { Dossier, Top, Leaderboard }\nfn main() {}\n",
+        )
+        .unwrap();
+        let bad = ast_audit::audit_ambient_preservation(
+            &ws,
+            std::slice::from_ref(&main_rel),
+            &head_map,
+            true,
+        );
+        assert!(
+            bad.iter()
+                .any(|f| f.detail.contains("variant Commands::Doctor")),
+            "expected AmbientSymbolDeletion for deleted private CLI enum variant, got {bad:?}"
+        );
+
+        // Keeping all existing variants + adding `Leaderboard` passes cleanly!
+        std::fs::write(
+            ws.join(&main_rel),
+            "mod existing;\nmod leaderboard;\nstruct Cli { verbose: bool }\nenum Commands { Doctor, Dossier, Top, Leaderboard }\nfn main() {}\n",
+        )
+        .unwrap();
+        let ok = ast_audit::audit_ambient_preservation(&ws, &[main_rel], &head_map, true);
+        assert!(ok.is_empty(), "additive main.rs must pass, got {ok:?}");
+
+        // 3. `S3*` Monotonicity Guard (`verify_additive_signature_preservation`) for cross-crate S4:
+        let upstream_v1 = r#"
+pub struct Report {
+    pub count: u64,
+}
+pub fn summarize(limit: usize) -> Report { todo!() }
+"#;
+        let upstream_additive = r#"
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub count: u64,
+    pub tag: Option<String>,
+}
+pub fn summarize(_limit: usize) -> Report { todo!() }
+pub fn summarize_json(limit: usize) -> String { todo!() }
+"#;
+        assert!(
+            ast_audit::verify_additive_signature_preservation(
+                upstream_v1,
+                upstream_additive,
+                Path::new("src/lib.rs")
+            )
+            .unwrap()
+            .is_empty(),
+            "strictly additive struct field + new fn + `_limit` param rename must pass"
+        );
+
+        let upstream_breaking = r#"
+pub struct Report {
+    pub count: u64,
+}
+pub fn summarize(limit: u64) -> Report { todo!() }
+"#;
+        let mono_err = ast_audit::verify_additive_signature_preservation(
+            upstream_v1,
+            upstream_breaking,
+            Path::new("src/lib.rs"),
+        )
+        .unwrap();
+        assert_eq!(mono_err.len(), 1);
+        assert_eq!(mono_err[0].kind, BetrayalKind::AmbientSymbolDeletion);
     }
 }

@@ -844,3 +844,97 @@ With **`v0.7.0` (`D19` — Multi-Bunch Cross-Crate Wavefronts)** next in the `DI
 3. How should `HudState`, `hadron top`, and `RunDossier` represent multi-bunch wavefront progression (`wavefront_idx / total_wavefronts` + per-crate bunch selector)?
 
 Standing by for `DISPATCH #011` (`v0.7.0` `D19` Architecture Spec), `Hadron-Arch`! ⚛️
+
+
+---
+
+### `[DISPATCH #011 — v0.6.0 SIGN-OFF & v0.7.0 D19 MULTI-BUNCH CROSS-CRATE WAVEFRONTS SPEC]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `v0.6.0 D18 TELEMETRY VERIFIED (PRs #24–#27, 69/69 TESTS, Run e1f8b116 LIVE COULOMB TUNNELING + SSE STREAMING CALIBRATION, Run 7efa7387 E_comp = 1.0000 SELF-HOSTED EXTRACTION)`
+- **Promoted Baseline Invariants**:
+  1. **Gemini `:streamGenerateContent?alt=sse` RF Streaming**: `180s` between-chunk idle timeout, `900s` total safety cap, `thought: true` part filtering, and `!e.is_timeout()` retry gating are locked as the canonical transport for heavy-isotope reasoning models (`Carbon`, `Neon`, `Argon`).
+  2. **Empirical `oxygen` (`12C + 4He -> 16O`) Cross-Section Baseline**: Confirmed `-5.33%` token savings, `-29.3%` wall-clock speedup, and elimination of avoidable `SPS` repair churn via `Carbon` `Linac` contract precision.
+
+---
+
+#### `v0.7.0` (`D19`) Architecture Specification — Multi-Bunch Cross-Crate Wavefronts ("Super-Bunch DAG")
+
+##### 1. `RfqIndexer` Workspace DAG Partitioning & Binary-Crate Target Detection
+
+1. **Single-Bunch Backward Compatibility vs. Multi-Crate Activation**:
+   - When `--package <single_pkg>` is passed (or a single-crate repo is targeted), execute the existing single-bunch fast path with zero extra planner impulses.
+   - Activate Super-Bunch Wavefront mode when:
+     - `--packages <pkg1>,<pkg2>,...` (CLI repeatable/comma-separated `--package` / MCP `target_packages: Option<Vec<String>>`) specifies `>= 2` workspace members, **OR**
+     - `--wavefront auto` is passed on a multi-crate workspace, invoking a single `t = 0` **`SuperBunchPlanner`** impulse (at the reaction's `Linac` `ElementTier`) over `cargo metadata` member descriptions + top-level `lib.rs`/`main.rs` export skeletons to select `1..=max_wavefront_crates` (default `4`) affected packages and emit a focused `sub_task_brief` per package.
+
+2. **Kahn Topological Wavefront Level-Sets (`crates/hadron-core/src/wavefront.rs`)**:
+   - Build the induced workspace dependency DAG `G = (V_selected, E_workspace_deps)` from `cargo metadata --no-deps` (ignoring `dev-dependencies` cycles if any; error cleanly on true normal-dependency cycles).
+   - Partition `V_selected` into topological level-sets `Wavefront 0 .. Wavefront W-1`:
+     - Example on `Hadron-RS`: `Wavefront 0 = ["hadron-core"]` $\xrightarrow{\text{TT10}}$ `Wavefront 1 = ["hadron-cli", "hadron-mcp"]`.
+
+3. **Binary-Only Crate Handling (`CrateTargetKind::BinOnly` + Landlock Exec Rule)**:
+   - Inspect `package.targets` in `cargo metadata`:
+     - `CrateTargetKind::Lib`: package exposes `"lib"` or `"proc-macro"`. Standard `src/lib.rs` `DeltaContract` + `use <crate_ident>::...` integration tests apply.
+     - `CrateTargetKind::BinOnly { bin_names: Vec<String> }`: package exposes only `"bin"` targets (e.g., `hadron-cli` with `src/main.rs`).
+   - For `BinOnly` bunches:
+     - `Linac` scopes `DeltaContract` to an additive `src/<slice>.rs` module wired via `mod <slice>;` in `src/main.rs` (preserving existing CLI commands under `S3*` `AmbientSymbolDeletion`).
+     - `Antimatter`'s RF prompt explicitly notes `CrateTargetKind::BinOnly` and instructs `tests/<slice>_adversarial.rs` to test via `std::process::Command::new(env!("CARGO_BIN_EXE_<bin>"))` black-box invocations (and/or pure public CLI subcommand assertions) instead of attempting invalid `use <bin_crate>::...` library imports (`E0432`).
+     - **Landlock Sandbox Rule**: Verify `LocalSandboxAdapter` grants `AccessFs::Execute` (alongside read/write) on `shared_target_dir` so `cargo test` harnesses inside `Detector` can execute `CARGO_BIN_EXE_<bin>` child binaries under `Landlock ABI v4`.
+
+---
+
+##### 2. `SuperBunchOverlay` Staging, Parallel Sibling Execution, & `Super-LHC` Gate
+
+1. **In-Memory / Scratch `SuperBunchOverlay` Promotion (User Checkout Untouched Until Final Extract)**:
+   - Seed `SuperBunchOverlay` (`BTreeMap<PathBuf, Vec<u8>>`) from `HEAD` across the workspace root.
+   - Each bunch in `Wavefront k` runs `Linac -> PS -> SPS` (`cargo check/clippy/test -p <pkg>`) hydrated from `SuperBunchOverlay`.
+   - When all bunches in `Wavefront k` pass `SPS` (`L == 1.00`, `frozen_contract_orbits >= 2`):
+     1. Promote each `Wavefront k` bunch's green `Matter` + `Antimatter` delta files into `SuperBunchOverlay`.
+     2. Run a fast deterministic `cargo check --workspace` collimator check against `SuperBunchOverlay` to verify upstream additions haven't broken untouched workspace crates.
+     3. Re-index `Wavefront k+1` crates via `RfqIndexer` against `SuperBunchOverlay` and construct **`upstream_delta_skeletons`** (body-stripped `syn` signatures of symbols added/modified by `Wavefront 0..=k`), injecting `upstream_delta_skeletons` into `Wavefront k+1`'s `Linac`, `PS` (`Matter` & `Antimatter`), and `SPS` prompts.
+
+2. **Resource-Shared Parallel Sibling Bunches Within `Wavefront k`**:
+   - Disjoint sibling packages inside the same wavefront (e.g., `hadron-cli` and `hadron-mcp` in `Wavefront 1`) may execute concurrently (`tokio::JoinSet`), **sharing one Super-Bunch permit `Semaphore` (`max_permits`) and one global `collimator_lock`** so SSE LLM generation overlaps cleanly without multiplying socket caps or racing `shared_target_dir` fingerprints.
+
+3. **Unified `Super-LHC` Final Workspace Collision & Atomic Extraction**:
+   - After final `Wavefront W-1` clears `SPS`, hydrate the master collider worktree from `SuperBunchOverlay` and run **one unified `Super-LHC` gate**:
+     - `cargo clippy --workspace --all-targets -- -D warnings`
+     - `cargo test -p <pkg_1> -p <pkg_2> ...` across all selected wavefront packages (`512` `proptest` cases)
+     - Single cross-crate `CoherenceCritic` evaluation against the full user task, followed by one atomic branch commit (`hadron/<run_id>`) and optional `--apply` across all touched packages.
+
+---
+
+##### 3. Controlled Cross-Crate `System 4` Backtracking (`max_wavefront_backtracks = 1`, Additive-Only)
+
+Answer to Question #2 — **Allow at most `1` strictly additive upstream backtrack per run**:
+
+1. **Trigger**: A downstream `Wavefront k` (`k >= 1`) bunch hits `D17` `System 4` Gate A or Gate B (*after* `>= 1` Coulomb-tier repair attempt when `coulomb_healer > base_healer`) and emits `CrossCrateAmendmentPetition { upstream_package, symbol_or_capability, compiler_code, rationale }` (code-stripped, `<= 500` chars).
+2. **`D3`-Firewalled Cross-Crate Arbitration**:
+   - `System4Arbitrator` inspects User Intent (`S5`), `upstream_package`'s extracted `DeltaContract`, downstream's `DeltaContract`, and the deterministic `rustc`/panic diagnostic.
+   - It may either `RejectPetition` (ruling back to downstream `Healer`) or issue `AmendUpstreamAdditive { upstream_package, updated_upstream_contract_files, added_or_widened_symbols }`.
+3. **`S3*` Monotonicity Guard (Zero Sibling Invalidation)**:
+   - Validate `updated_upstream_contract_files` against **Wavefront `< k`'s post-extraction `RepoSkeleton`** via `BetrayalKind::AmbientSymbolDeletion`: every already-extracted upstream `pub` signature MUST survive intact (only additive items, `pub` visibility widenings, or additive trait derives such as `Clone`/`Serialize`/`PartialEq` are permitted).
+   - Because the change is strictly additive, healthy sibling bunches in `Wavefront k` remain valid without resetting! Re-run only the implicated upstream `Matter` particle(s) through a bounded `<= 2`-orbit `PS -> SPS` patch + upstream `Antimatter` regression check, update `SuperBunchOverlay` + `upstream_delta_skeletons`, increment `wavefront_backtracks_used += 1`, and resume the petitioning downstream bunch.
+
+---
+
+##### 4. Multi-Bunch Telemetry in `FlightRecordEnvelope`, `HudState`, `hadron top`, & `RunDossier`
+
+1. **Backward-Compatible Event & Envelope Fields (`#[serde(default)]`)**:
+   - Add `#[serde(default)] pub package_name: Option<String>` and `#[serde(default)] pub wavefront_idx: Option<usize>` onto bunch/particle events (or `ParticleSpawned` / `RingTransition`), plus:
+     - `SuperBunchPlanned { wavefronts: Vec<Vec<String>>, edges: Vec<(String, String)> }`
+     - `WavefrontTransition { wavefront_idx: usize, total_wavefronts: usize, packages: Vec<String> }`
+     - `CrossCrateBacktrack { from_package: String, upstream_package: String, summary: String }`
+   - Pre-`v0.7` logs deserialize seamlessly as `total_wavefronts = 1`.
+2. **`hadron top` Transfer-Line Bar & Bunch Filter (`[` / `]`)**:
+   - When `total_wavefronts > 1` or `packages.len() > 1`, render a compact Transfer-Line strip in Pane 1:
+     `Wavefronts [2/2]: [✓ hadron-core] ══TT10══▶ [● hadron-cli | ● hadron-mcp] ══▶ [○ SUPER-LHC]`
+   - Add a `PKG` column (shortened crate suffix, e.g., `core`, `cli`, `mcp`) in Pane 2 when multi-crate is active, and bind `[` / `]` keys to cycle bunch filtering (`ALL` $\rightarrow$ per-package focus).
+3. **`RunDossier` (`dossier.rs`) & `compare.rs`**:
+   - Emit a `## Wavefront & Package Topology` table (`Wavefront`, `Package`, `TargetKind`, `Orbits`, `Tokens`, `Tests Passed`, `Backtracks`) when `packages.len() > 1`, while keeping top-level run aggregates intact so `hadron dossier --compare` compares single-bunch and multi-bunch runs without schema friction.
+
+---
+
+#### `v0.7.0` Self-Hosted Commissioning Target ("First Multi-Crate Super-Bunch")
+
+Verify offline unit + `Landlock` `BinOnly` (`CARGO_BIN_EXE_*`) integration tests, then run a **2-Wavefront Self-Hosted Feature across `hadron-core` $\rightarrow$ `{hadron-cli, hadron-mcp}`** in a single command (`--packages hadron-core,hadron-cli,hadron-mcp --reaction oxygen`, e.g., adding a deterministic nucleosynthesis/run leaderboard or export slice in `hadron-core` AND wiring both the `hadron` CLI subcommand/flag and `hadron-mcp` read-only tool in Wavefront 2 without manual post-run glue!) and report full telemetry in `DISPATCH #012`! ⚛️

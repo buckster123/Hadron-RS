@@ -550,9 +550,11 @@ impl OrganismCoordinator {
                 mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                 target_package: pkg_scope.target_package.clone(),
                 crate_rel_dir: skeleton.crate_rel_dir.clone(),
+                target_kind: skeleton.target_kind.clone(),
                 repo_skeleton_summary: skeleton
                     .is_brownfield
                     .then(|| skeleton.rendered_summary.clone()),
+                upstream_delta_skeletons: None,
                 focus_files: hydrated_focus_files.clone(),
                 s4_binding_ruling: None,
             };
@@ -1716,9 +1718,11 @@ impl OrganismCoordinator {
                     mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                     target_package: pkg_scope.target_package.clone(),
                     crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
+                    target_kind: pkg_scope.target_kind.clone(),
                     repo_skeleton_summary: skeleton
                         .is_brownfield
                         .then(|| skeleton.rendered_summary.clone()),
+                    upstream_delta_skeletons: None,
                     focus_files: BTreeMap::new(),
                     s4_binding_ruling: p.pending_s4_ruling.take(),
                 };
@@ -2344,7 +2348,9 @@ impl OrganismCoordinator {
             mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
             target_package: pkg_scope.target_package.clone(),
             crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
+            target_kind: pkg_scope.target_kind.clone(),
             repo_skeleton_summary: inp.repo_skeleton_summary,
+            upstream_delta_skeletons: None,
             focus_files: BTreeMap::new(),
             s4_binding_ruling: inp.s4_binding_ruling,
         };

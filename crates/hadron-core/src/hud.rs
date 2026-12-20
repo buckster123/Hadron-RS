@@ -931,6 +931,54 @@ impl HudState {
                     row.coulomb_active = *coulomb_ignited;
                 }
             }
+            HadronEvent::SuperBunchPlanned { wavefronts, .. } => {
+                let summary: Vec<String> = wavefronts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pkgs)| format!("W{i}=[{}]", pkgs.join(",")))
+                    .collect();
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    true,
+                    format!("Super-Bunch DAG planned: {}", summary.join(" ──▶ ")),
+                );
+            }
+            HadronEvent::WavefrontTransition {
+                wavefront_idx,
+                total_wavefronts,
+                packages,
+                ..
+            } => {
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    true,
+                    format!(
+                        "Wavefront [{}/{}]: [{}]",
+                        wavefront_idx + 1,
+                        total_wavefronts,
+                        packages.join(" | ")
+                    ),
+                );
+            }
+            HadronEvent::BunchWavefrontAssigned { .. } => {}
+            HadronEvent::CrossCrateBacktrack {
+                from_package,
+                upstream_package,
+                summary,
+                ..
+            } => {
+                self.push_feed(
+                    env,
+                    HudFeedKind::Ring,
+                    true,
+                    format!(
+                        "[S4 CROSS-CRATE] `{from_package}` ──▶ `{upstream_package}`: {}",
+                        truncate_one_line(summary, 68)
+                    ),
+                );
+            }
             HadronEvent::RunCompleted {
                 extracted,
                 branch_or_patch,
