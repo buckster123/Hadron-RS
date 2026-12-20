@@ -295,6 +295,8 @@ mod tests {
                     vec!["hadron-cli".into(), "hadron-mcp".into()],
                 ],
                 edges: vec![("hadron-core".into(), "hadron-cli".into())],
+                package_scores: Default::default(),
+                planner_source: Some("rfq_bm25".into()),
             },
             HadronEvent::WavefrontTransition {
                 run_id,

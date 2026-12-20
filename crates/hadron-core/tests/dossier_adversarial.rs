@@ -5,6 +5,7 @@ use hadron_core::{
     S3HomeostatSummary, build_run_dossier,
 };
 use proptest::prelude::*;
+use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -143,6 +144,8 @@ fn sample_dossier() -> RunDossier {
             },
         ],
         wavefronts: Vec::new(),
+        wavefront_planner_source: None,
+        wavefront_package_scores: BTreeMap::new(),
         particles: ParticleSummary {
             active_particle_count: 3,
             fissioned_parent_count: 2,
@@ -379,6 +382,8 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
         rings: RingBreakdown::default(),
         cross_sections: Vec::new(),
         wavefronts: Vec::new(),
+        wavefront_planner_source: None,
+        wavefront_package_scores: BTreeMap::new(),
         particles: ParticleSummary {
             active_particle_count: 0,
             fissioned_parent_count: 5,
@@ -418,6 +423,8 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
             skills_minted: u64::MAX,
         }],
         wavefronts: Vec::new(),
+        wavefront_planner_source: None,
+        wavefront_package_scores: BTreeMap::new(),
         particles: ParticleSummary {
             active_particle_count: 1,
             fissioned_parent_count: 0,
@@ -558,6 +565,8 @@ proptest! {
             rings: RingBreakdown::default(),
             cross_sections: Vec::new(),
             wavefronts: Vec::new(),
+            wavefront_planner_source: None,
+            wavefront_package_scores: BTreeMap::new(),
             particles: ParticleSummary {
                 active_particle_count: usize::from(min_comp > 0),
                 fissioned_parent_count: 1,
@@ -1091,6 +1100,11 @@ fn dossier_folds_multi_bunch_wavefronts_tests_and_cross_crate_backtracks() {
                 run_id,
                 wavefronts: vec![vec!["hadron-core".into()], vec!["hadron-cli".into()]],
                 edges: vec![("hadron-core".into(), "hadron-cli".into())],
+                package_scores: BTreeMap::from([
+                    ("hadron-core".into(), 5.25),
+                    ("hadron-cli".into(), 12.50),
+                ]),
+                planner_source: Some("rfq_bm25".into()),
             },
         },
         FlightRecordEnvelope {
@@ -1253,6 +1267,8 @@ fn dossier_folds_multi_bunch_wavefronts_tests_and_cross_crate_backtracks() {
 
     let md = dossier.to_markdown();
     assert!(md.contains("## Wavefront & Package Topology"));
+    assert!(md.contains("- **Wavefront Planner**: `rfq_bm25`"));
+    assert!(md.contains("`hadron-cli=12.50`"));
     assert!(md.contains("| 0 | `hadron-core` | `lib` | 1 | 18 | 0 |"));
     assert!(md.contains("| 1 | `hadron-cli` | `bin` | 1 | 7 | 1 |"));
     assert!(md.contains("- **Cross-Crate S4 Backtracks**: `1`"));

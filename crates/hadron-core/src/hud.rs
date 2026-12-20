@@ -12,7 +12,7 @@ use crate::topology::ElementTier;
 use crate::wavefront::CrateTargetKind;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -149,6 +149,10 @@ pub struct HudState {
     #[serde(default)]
     pub wavefront_edges: Vec<(String, String)>,
     #[serde(default)]
+    pub wavefront_package_scores: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub wavefront_planner_source: Option<String>,
+    #[serde(default)]
     pub active_wavefront_idx: usize,
     #[serde(default)]
     pub total_wavefronts: usize,
@@ -213,6 +217,8 @@ impl HudState {
             coulomb_ignitions: 0,
             wavefronts: Vec::new(),
             wavefront_edges: Vec::new(),
+            wavefront_package_scores: BTreeMap::new(),
+            wavefront_planner_source: None,
             active_wavefront_idx: 0,
             total_wavefronts: 0,
             cross_crate_backtracks: 0,
@@ -1058,21 +1064,43 @@ impl HudState {
                 }
             }
             HadronEvent::SuperBunchPlanned {
-                wavefronts, edges, ..
+                wavefronts,
+                edges,
+                package_scores,
+                planner_source,
+                ..
             } => {
                 self.wavefronts = wavefronts.clone();
                 self.wavefront_edges = edges.clone();
+                self.wavefront_package_scores = package_scores.clone();
+                self.wavefront_planner_source = planner_source.clone();
                 self.total_wavefronts = wavefronts.len();
                 let summary: Vec<String> = wavefronts
                     .iter()
                     .enumerate()
-                    .map(|(i, pkgs)| format!("W{i}=[{}]", pkgs.join(",")))
+                    .map(|(i, pkgs)| {
+                        let items: Vec<String> = pkgs
+                            .iter()
+                            .map(|p| match package_scores.get(p) {
+                                Some(&sc) if sc > 0.0 => format!("{p}({sc:.1})"),
+                                _ => p.clone(),
+                            })
+                            .collect();
+                        format!("W{i}=[{}]", items.join(","))
+                    })
                     .collect();
+                let src_tag = planner_source
+                    .as_deref()
+                    .map(|s| format!(" [{s}]"))
+                    .unwrap_or_default();
                 self.push_feed(
                     env,
                     HudFeedKind::Ring,
                     true,
-                    format!("Super-Bunch DAG planned: {}", summary.join(" ══TT10══▶ ")),
+                    format!(
+                        "Super-Bunch DAG planned{src_tag}: {}",
+                        summary.join(" ══TT10══▶ ")
+                    ),
                 );
             }
             HadronEvent::WavefrontTransition {
@@ -1715,6 +1743,12 @@ mod tests {
                     ("hadron-core".into(), "hadron-cli".into()),
                     ("hadron-core".into(), "hadron-mcp".into()),
                 ],
+                package_scores: BTreeMap::from([
+                    ("hadron-core".into(), 6.4),
+                    ("hadron-cli".into(), 14.2),
+                    ("hadron-mcp".into(), 13.8),
+                ]),
+                planner_source: Some("rfq_bm25".into()),
             },
             HadronEvent::WavefrontTransition {
                 run_id,

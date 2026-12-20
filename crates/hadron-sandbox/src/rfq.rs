@@ -252,6 +252,9 @@ pub async fn index_workspace_dag(
         workspace_deps.sort();
         workspace_deps.dedup();
 
+        let (exported_symbols, module_stems, crate_doc, entry_signature_stub) =
+            harvest_package_bm25_signals(&ws_root, &crate_rel_dir, &entry_rel_path);
+
         packages.push(WorkspacePackageMeta {
             name: pkg.name.clone(),
             manifest_rel_path,
@@ -260,6 +263,10 @@ pub async fn index_workspace_dag(
             target_kind,
             description: pkg.description.clone(),
             workspace_deps,
+            exported_symbols,
+            module_stems,
+            crate_doc,
+            entry_signature_stub,
         });
     }
     packages.sort_by(|a, b| a.name.cmp(&b.name));
@@ -268,6 +275,85 @@ pub async fn index_workspace_dag(
         workspace_root: ws_root,
         packages,
     })
+}
+
+fn harvest_package_bm25_signals(
+    ws_root: &Path,
+    crate_rel_dir: &Path,
+    entry_rel_path: &Path,
+) -> (Vec<String>, Vec<String>, Option<String>, Option<String>) {
+    let src_rel_dir = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("src")
+    } else {
+        crate_rel_dir.join("src")
+    };
+
+    let mut rs_files = Vec::new();
+    collect_rs_files_recursive(ws_root, &src_rel_dir, &mut rs_files);
+    if !rs_files.contains(&entry_rel_path.to_path_buf()) && ws_root.join(entry_rel_path).is_file() {
+        rs_files.push(entry_rel_path.to_path_buf());
+    }
+    rs_files.sort();
+    rs_files.dedup();
+
+    let mut exported_symbols = Vec::new();
+    let mut module_stems = Vec::new();
+    let mut crate_doc = None;
+    let mut entry_signature_stub = None;
+
+    for rel in &rs_files {
+        if let Some(stem) = rel.file_stem().and_then(|s| s.to_str())
+            && !matches!(stem, "lib" | "main" | "mod")
+        {
+            module_stems.push(stem.to_string());
+        }
+        let full = ws_root.join(rel);
+        let Ok(src) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        if rel == entry_rel_path {
+            let doc_lines: Vec<&str> = src
+                .lines()
+                .map(str::trim)
+                .filter_map(|line| line.strip_prefix("//!"))
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .take(24)
+                .collect();
+            if !doc_lines.is_empty() {
+                crate_doc = Some(doc_lines.join(" "));
+            }
+        }
+        let is_entry = rel == entry_rel_path;
+        if let Some((pub_symbols, mod_declarations, stub_opt)) =
+            ast_audit::extract_fast_package_file_signals(&src, rel, is_entry)
+        {
+            if is_entry {
+                entry_signature_stub = stub_opt;
+            }
+            for m in mod_declarations {
+                module_stems.push(m);
+            }
+            for sym in pub_symbols {
+                let ident = sym.split_whitespace().last().unwrap_or(&sym);
+                if ident != "placeholder" {
+                    exported_symbols.push(ident.to_string());
+                }
+            }
+        }
+    }
+
+    exported_symbols.sort();
+    exported_symbols.dedup();
+    module_stems.sort();
+    module_stems.dedup();
+
+    (
+        exported_symbols,
+        module_stems,
+        crate_doc,
+        entry_signature_stub,
+    )
 }
 
 fn discover_outermost_cargo_root(start: &Path) -> PathBuf {

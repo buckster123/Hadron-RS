@@ -1725,6 +1725,49 @@ dependencies = { alpha-core = { path = "../alpha-core" } }
             ]
         );
 
+        // 1b. `D19.1` Multi-Field BM25 `--wavefront auto` selector on live Hadron-RS workspace (`< 50 ms`):
+        assert!(
+            core_meta
+                .exported_symbols
+                .iter()
+                .any(|s| s == "RunLeaderboard")
+        );
+        assert!(core_meta.module_stems.iter().any(|s| s == "leaderboard"));
+        assert!(
+            cli_meta
+                .exported_symbols
+                .iter()
+                .any(|s| s.contains("Leaderboard"))
+        );
+        assert!(
+            mcp_meta
+                .module_stems
+                .iter()
+                .any(|s| s == "leaderboard_tool")
+        );
+
+        let t_bm25 = std::time::Instant::now();
+        let auto_sel = hadron_core::select_wavefront_packages_bm25(
+            &dag,
+            "Add CSV export flag to RunLeaderboard across hadron-cli and hadron-mcp",
+            &[],
+            4,
+        );
+        assert!(
+            t_bm25.elapsed() < std::time::Duration::from_millis(50),
+            "BM25 auto-wavefront selection took {:?}, exceeding 50 ms budget",
+            t_bm25.elapsed()
+        );
+        assert!(!auto_sel.requires_llm_fallback);
+        assert_eq!(
+            auto_sel.selected_packages,
+            vec![
+                "hadron-cli".to_string(),
+                "hadron-core".to_string(),
+                "hadron-mcp".to_string(),
+            ]
+        );
+
         // 2. `src/main.rs` private CLI enum variant & function preservation (`S3*` AmbientSymbolDeletion):
         let main_rel = PathBuf::from("crates/hadron-cli/src/main.rs");
         let head_main = r#"

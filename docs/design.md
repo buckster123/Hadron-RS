@@ -196,10 +196,26 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 - **Kahn Topological Level-Sets (`crates/hadron-core/src/wavefront.rs`)**:
   - Partitions selected workspace packages over normal/build workspace dependencies (`cargo metadata --no-deps`) into `Wavefront 0..W-1` (`CrateTargetKind::Lib` vs. `CrateTargetKind::BinOnly { bin_names }`).
 - **Wire Event Extensions (`HadronEvent`, all backward-compatible via `#[serde(default)]`)**:
-  - `SuperBunchPlanned { run_id, wavefronts: Vec<Vec<String>>, edges: Vec<(String, String)> }`.
+  - `SuperBunchPlanned { run_id, wavefronts: Vec<Vec<String>>, edges: Vec<(String, String)>, package_scores: BTreeMap<String, f32>, planner_source: Option<String> }` (`planner_source` in `{"explicit", "rfq_bm25", "llm_fallback"}` — `D19.1`).
   - `WavefrontTransition { run_id, wavefront_idx: usize, total_wavefronts: usize, packages: Vec<String> }`.
   - `BunchWavefrontAssigned { run_id, bunch_id: Uuid, package_name: String, target_kind: CrateTargetKind, wavefront_idx: usize, total_wavefronts: usize }`.
   - `CrossCrateBacktrack { run_id, from_package: String, upstream_package: String, added_symbols: Vec<String>, summary: String }` (capped at `vsm.max_wavefront_backtracks = 1`, guarded by `S3*` additive signature monotonicity).
+
+---
+
+## 4.9 `v0.8` Auto-Wavefront BM25 Selector (`D19.1`) & 3D Observatory Contract (`D20`)
+
+- **Deterministic `--wavefront auto` Selector (`crates/hadron-core/src/wavefront.rs`, `< 50 ms`)**:
+  - Multi-field BM25F weights over `WorkspacePackageMeta`: `3.5x` package identity / distinctive slug / `--focus` path pin, `2.0x` exported `pub` symbols & CLI subcommands, `1.5x` module stems, `1.0x` `Cargo.toml` `description` + `//!` crate doc comments.
+  - Selects `score >= 0.35 * max_score` (capped at `vsm.max_wavefront_crates = 4`), closes over shared upstream `Lib` crates (`score >= 0.20 * max_score` across `>= 2` selected dependents) and required intermediate workspace bridges $B$ ($A \to B \to C$ without direct $A \to C$ edge), and falls back to `SuperBunchPlanner` LLM strictly when `max_score == 0.0`.
+- **3D Collider Observatory (`crates/hadron-core/src/observatory.rs` + `crates/hadron-viz`, `D20`)**:
+  - Pure-Rust `SceneSnapshot` (`BunchDeck3D`, `ParticleBody3D`, `TransferConduit3D`, `CollisionShockwave3D`, `SuperLhcTorus`) + `render_scene_svg(&SceneSnapshot, &CameraPose) -> String`.
+  - `hadron viz` CLI & HTTP API (default bind `127.0.0.1:7520` avoiding `apex-tts` `:8770`; optional `--token <bearer>` for non-loopback binds; headless `--dump-svg <path>` and `--dump-png <path>` via `resvg`):
+    - `GET /` — Airgap-safe embedded WebGPU (primary) $\rightarrow$ WebGL2 (automatic fallback) 3D Observatory SPA (`CSP: default-src 'self' 'unsafe-inline'`)
+    - `GET /api/runs` — Workspace + `$HADRON_DATA_DIR` run list & `RunLeaderboard`
+    - `GET /api/runs/{id}/snapshot?seq=N&elapsed_ms=T` — JSON `SceneSnapshot` + `HudState`
+    - `GET /api/runs/{id}/events` — Live SSE stream (`FlightTailReader`)
+    - `GET /api/runs/{id}/frame.svg?seq=N` & `GET /api/runs/{id}/frame.png?seq=N` — Embeddable collider frame
 
 ---
 

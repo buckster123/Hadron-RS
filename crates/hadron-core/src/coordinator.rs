@@ -242,13 +242,16 @@ impl OrganismCoordinator {
                     });
                 }
 
-                // Multi-bunch Cross-Crate Wavefront Planning (`D19`):
+                // Multi-bunch Cross-Crate Wavefront Planning (`D19` & `D19.1`):
                 if requested_packages.len() >= 2 || req.wavefront_auto {
                     let dag = self.sandbox.index_workspace_dag(&req.workspace_path).await?;
                     if !dag.packages.is_empty() {
                         let max_wf_crates = self.config.vsm.max_wavefront_crates.max(1);
                         let mut sub_task_briefs = BTreeMap::new();
                         let mut planner_tokens = 0u64;
+                        let mut package_scores = BTreeMap::new();
+                        let planner_source: Option<String>;
+
                         let selected_raw = if !requested_packages.is_empty() {
                             if requested_packages.len() > max_wf_crates {
                                 return Err(HadronError::Config(format!(
@@ -256,65 +259,91 @@ impl OrganismCoordinator {
                                     requested_packages.len()
                                 )));
                             }
+                            planner_source = Some("explicit".to_string());
                             requested_packages.clone()
                         } else if dag.packages.len() > 1 {
-                            let ws_root = if dag.workspace_root.as_os_str().is_empty() {
-                                &req.workspace_path
+                            let auto_sel = crate::wavefront::select_wavefront_packages_bm25(
+                                &dag,
+                                &req.task,
+                                &req.focus_paths,
+                                max_wf_crates,
+                            );
+                            package_scores = auto_sel.package_scores;
+
+                            if !auto_sel.requires_llm_fallback
+                                && !auto_sel.selected_packages.is_empty()
+                            {
+                                planner_source = Some("rfq_bm25".to_string());
+                                auto_sel.selected_packages
                             } else {
-                                &dag.workspace_root
-                            };
-                            let mut package_entry_skeletons = BTreeMap::new();
-                            for pkg in &dag.packages {
-                                if let Ok(skel) = self
-                                    .sandbox
-                                    .index_workspace(ws_root, &req.task, Some(&pkg.name), &[])
-                                    .await
-                                    && let Some(entry_base) =
-                                        skel.head_files.get(&skel.entry_rel_path)
-                                {
-                                    package_entry_skeletons
-                                        .insert(pkg.name.clone(), entry_base.signature_stub.clone());
+                                // `max_score == 0.0` abstract prompt fallback (`D19.1`):
+                                let ws_root = if dag.workspace_root.as_os_str().is_empty() {
+                                    &req.workspace_path
+                                } else {
+                                    &dag.workspace_root
+                                };
+                                let mut package_entry_skeletons = BTreeMap::new();
+                                for pkg in &dag.packages {
+                                    if let Some(cached) = &pkg.entry_signature_stub {
+                                        package_entry_skeletons
+                                            .insert(pkg.name.clone(), cached.clone());
+                                    } else if let Ok(skel) = self
+                                        .sandbox
+                                        .index_workspace(ws_root, &req.task, Some(&pkg.name), &[])
+                                        .await
+                                        && let Some(entry_base) =
+                                            skel.head_files.get(&skel.entry_rel_path)
+                                    {
+                                        package_entry_skeletons.insert(
+                                            pkg.name.clone(),
+                                            entry_base.signature_stub.clone(),
+                                        );
+                                    }
                                 }
+                                let (linac_tier, linac_model_ref) = reaction_plan
+                                    .select_role_tier_and_model(
+                                        ModelRole::SpecArchitect,
+                                        false,
+                                        false,
+                                        false,
+                                    );
+                                let model_id = linac_model_ref.to_string();
+                                let plan_resp = self
+                                    .llm
+                                    .plan_super_bunch(&SuperBunchPlannerRequest {
+                                        model_id: model_id.clone(),
+                                        task_goal: req.task.clone(),
+                                        max_crates: max_wf_crates,
+                                        packages: dag.packages.clone(),
+                                        package_entry_skeletons,
+                                    })
+                                    .await?;
+                                planner_tokens += u64::from(plan_resp.tokens_used);
+                                self.emit(HadronEvent::RfImpulseCompleted {
+                                    run_id,
+                                    ring: RingKind::Linac,
+                                    role: ModelRole::SpecArchitect,
+                                    particle_id: None,
+                                    module_name: "planner::super_bunch".to_string(),
+                                    polarity: Polarity::Neutral,
+                                    model_id,
+                                    element_tier: linac_tier,
+                                    coulomb_ignited: false,
+                                    tokens_used: plan_resp.tokens_used,
+                                });
+                                sub_task_briefs = plan_resp.sub_task_briefs;
+                                planner_source = Some("llm_fallback".to_string());
+                                plan_resp.selected_packages
                             }
-                            let (linac_tier, linac_model_ref) = reaction_plan
-                                .select_role_tier_and_model(
-                                    ModelRole::SpecArchitect,
-                                    false,
-                                    false,
-                                    false,
-                                );
-                            let model_id = linac_model_ref.to_string();
-                            let plan_resp = self
-                                .llm
-                                .plan_super_bunch(&SuperBunchPlannerRequest {
-                                    model_id: model_id.clone(),
-                                    task_goal: req.task.clone(),
-                                    max_crates: max_wf_crates,
-                                    packages: dag.packages.clone(),
-                                    package_entry_skeletons,
-                                })
-                                .await?;
-                            planner_tokens += u64::from(plan_resp.tokens_used);
-                            self.emit(HadronEvent::RfImpulseCompleted {
-                                run_id,
-                                ring: RingKind::Linac,
-                                role: ModelRole::SpecArchitect,
-                                particle_id: None,
-                                module_name: "planner::super_bunch".to_string(),
-                                polarity: Polarity::Neutral,
-                                model_id,
-                                element_tier: linac_tier,
-                                coulomb_ignited: false,
-                                tokens_used: plan_resp.tokens_used,
-                            });
-                            sub_task_briefs = plan_resp.sub_task_briefs;
-                            plan_resp.selected_packages
                         } else {
+                            planner_source = Some("rfq_bm25".to_string());
                             vec![dag.packages[0].name.clone()]
                         };
 
-                        let super_plan =
+                        let mut super_plan =
                             plan_kahn_wavefronts(&dag, &selected_raw, sub_task_briefs)?;
+                        super_plan.package_scores = package_scores;
+                        super_plan.planner_source = planner_source;
                         if super_plan.total_packages() >= 2 {
                             return Ok(BootOutcome::MultiBunch(Box::new(MultiBunchBoot {
                                 dag,
@@ -4483,6 +4512,8 @@ impl OrganismCoordinator {
             run_id,
             wavefronts: super_plan.wavefront_names(),
             edges: super_plan.edges.clone(),
+            package_scores: super_plan.package_scores.clone(),
+            planner_source: super_plan.planner_source.clone(),
         });
 
         let master_wt = self
@@ -7484,6 +7515,7 @@ mod tests {
                         },
                         description: Some("Core library".into()),
                         workspace_deps: Vec::new(),
+                        ..Default::default()
                     },
                     WorkspacePackageMeta {
                         name: "cli-tool".into(),
@@ -7495,6 +7527,7 @@ mod tests {
                         },
                         description: Some("CLI frontend".into()),
                         workspace_deps: vec!["core-lib".into()],
+                        ..Default::default()
                     },
                     WorkspacePackageMeta {
                         name: "rpc-tool".into(),
@@ -7506,6 +7539,7 @@ mod tests {
                         },
                         description: Some("RPC frontend".into()),
                         workspace_deps: vec!["core-lib".into()],
+                        ..Default::default()
                     },
                 ],
             })
@@ -8068,10 +8102,21 @@ mod tests {
         );
 
         let mut planned_wfs = Vec::new();
+        let mut planned_src = None;
+        let mut planned_scores = BTreeMap::new();
         let mut backtracks = Vec::new();
         while let Ok(ev) = rx_a.try_recv() {
             match ev {
-                HadronEvent::SuperBunchPlanned { wavefronts, .. } => planned_wfs = wavefronts,
+                HadronEvent::SuperBunchPlanned {
+                    wavefronts,
+                    package_scores,
+                    planner_source,
+                    ..
+                } => {
+                    planned_wfs = wavefronts;
+                    planned_scores = package_scores;
+                    planned_src = planner_source;
+                }
                 HadronEvent::CrossCrateBacktrack {
                     from_package,
                     upstream_package,
@@ -8081,6 +8126,10 @@ mod tests {
                 _ => {}
             }
         }
+        assert_eq!(planned_src.as_deref(), Some("rfq_bm25"));
+        assert!(planned_scores.get("core-lib").copied().unwrap_or(0.0) > 0.0);
+        assert!(planned_scores.get("cli-tool").copied().unwrap_or(0.0) > 0.0);
+        assert!(planned_scores.get("rpc-tool").copied().unwrap_or(0.0) > 0.0);
         assert_eq!(
             planned_wfs,
             vec![
@@ -8154,5 +8203,50 @@ mod tests {
             !saw_backtrack_b,
             "rejected breaking upstream System 4 edit must never emit CrossCrateBacktrack"
         );
+
+        // Case C (`D19.1`): Abstract prompt with zero package/symbol/stem/doc overlap (`max_score == 0.0`)
+        // falls back cleanly to `LlmPort::plan_super_bunch` and records `planner_source == "llm_fallback"`.
+        let tmp_c = tempfile::tempdir().unwrap();
+        let cfg_c = HadronConfig {
+            data_dir: tmp_c.path().join("hadron_data"),
+            ..Default::default()
+        };
+        let llm_c = Arc::new(SuperBunchSimLlm {
+            emit_breaking_s4: false,
+            rpc_linac_calls: std::sync::atomic::AtomicU32::new(0),
+            saw_upstream_skeleton_in_wf1: std::sync::atomic::AtomicBool::new(false),
+        });
+        let bus_c = Arc::new(BroadcastEventBus::default());
+        let mut rx_c = bus_c.subscribe();
+        let coord_c = OrganismCoordinator::new(
+            cfg_c,
+            Arc::new(SimMemory::default()),
+            Arc::new(SuperBunchSimSandbox),
+            llm_c,
+            bus_c,
+        );
+        let rep_c = coord_c
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Synthesize abstract quantum harmony".into(),
+                workspace_path: tmp_c.path().join("ws_c"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: true,
+                focus_paths: Vec::new(),
+                reaction: None,
+            })
+            .await
+            .unwrap();
+        assert!(rep_c.extracted);
+        let mut fallback_src = None;
+        while let Ok(ev) = rx_c.try_recv() {
+            if let HadronEvent::SuperBunchPlanned { planner_source, .. } = ev {
+                fallback_src = planner_source;
+            }
+        }
+        assert_eq!(fallback_src.as_deref(), Some("llm_fallback"));
     }
 }

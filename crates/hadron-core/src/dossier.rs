@@ -169,6 +169,10 @@ pub struct RunDossier {
     pub cross_sections: Vec<ElementCrossSection>,
     #[serde(default)]
     pub wavefronts: Vec<PackageWavefrontEntry>,
+    #[serde(default)]
+    pub wavefront_planner_source: Option<String>,
+    #[serde(default)]
+    pub wavefront_package_scores: BTreeMap<String, f32>,
     pub particles: ParticleSummary,
     pub s3_homeostat: S3HomeostatSummary,
     pub amendments: ContractAmendmentSummary,
@@ -195,6 +199,8 @@ impl RunDossier {
                 rings: RingBreakdown::default(),
                 cross_sections: Vec::new(),
                 wavefronts: Vec::new(),
+                wavefront_planner_source: None,
+                wavefront_package_scores: BTreeMap::new(),
                 particles: ParticleSummary::default(),
                 s3_homeostat: S3HomeostatSummary::default(),
                 amendments: ContractAmendmentSummary::default(),
@@ -225,6 +231,8 @@ impl RunDossier {
         let mut cross_crate_backtracks = 0_u64;
         let mut bunch_to_pkg: HashMap<Uuid, String> = HashMap::new();
         let mut pkg_wavefronts: BTreeMap<String, PackageWavefrontEntry> = BTreeMap::new();
+        let mut wf_planner_source: Option<String> = None;
+        let mut wf_package_scores: BTreeMap<String, f32> = BTreeMap::new();
         let mut min_ts: Option<DateTime<Utc>> = None;
         let mut max_ts: Option<DateTime<Utc>> = None;
         let mut saw_run_started = false;
@@ -268,7 +276,18 @@ impl RunDossier {
             rm.event_count = rm.event_count.saturating_add(1);
 
             match &env.event {
-                HadronEvent::SuperBunchPlanned { wavefronts, .. } => {
+                HadronEvent::SuperBunchPlanned {
+                    wavefronts,
+                    package_scores,
+                    planner_source,
+                    ..
+                } => {
+                    if planner_source.is_some() {
+                        wf_planner_source = planner_source.clone();
+                    }
+                    if !package_scores.is_empty() {
+                        wf_package_scores = package_scores.clone();
+                    }
                     for (wf_idx, pkgs) in wavefronts.iter().enumerate() {
                         for pkg in pkgs {
                             pkg_wavefronts.entry(pkg.clone()).or_insert_with(|| {
@@ -537,6 +556,8 @@ impl RunDossier {
             rings,
             cross_sections,
             wavefronts,
+            wavefront_planner_source: wf_planner_source,
+            wavefront_package_scores: wf_package_scores,
             particles,
             s3_homeostat: s3,
             amendments,
@@ -587,9 +608,26 @@ impl RunDossier {
         let _ = writeln!(out, "- **Event Count**: `{}`\n", self.event_count);
 
         if !self.wavefronts.is_empty() {
+            let _ = writeln!(out, "## Wavefront & Package Topology");
+            if let Some(src) = &self.wavefront_planner_source {
+                let _ = writeln!(out, "- **Wavefront Planner**: `{src}`");
+            }
+            if !self.wavefront_package_scores.is_empty() {
+                let mut scored: Vec<(&String, &f32)> =
+                    self.wavefront_package_scores.iter().collect();
+                scored.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+                let rendered: Vec<String> = scored
+                    .into_iter()
+                    .filter(|(_, sc)| **sc > 0.0)
+                    .map(|(pkg, sc)| format!("`{pkg}={sc:.2}`"))
+                    .collect();
+                if !rendered.is_empty() {
+                    let _ = writeln!(out, "- **BM25 Selection Scores**: {}", rendered.join(", "));
+                }
+            }
             let _ = writeln!(
                 out,
-                "## Wavefront & Package Topology\n| Wavefront | Package | Target | Orbits | Tests Passed | Backtracks |"
+                "| Wavefront | Package | Target | Orbits | Tests Passed | Backtracks |"
             );
             let _ = writeln!(out, "| ---: | --- | --- | ---: | ---: | ---: |");
             for wf in &self.wavefronts {
