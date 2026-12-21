@@ -57,7 +57,12 @@ pub fn handle_digest_status(data_dir: &Path, id: &Value, args: &Value) -> Value 
         json!({
             "total_runs": digest.total_runs,
             "extracted_runs": digest.extracted_runs,
+            "extraction_rate": digest.extraction_rate,
             "total_tokens": digest.total_tokens,
+            "cloud_tokens": digest.cloud_tokens,
+            "local_tokens": digest.local_tokens,
+            "local_offload_pct": digest.local_offload_pct,
+            "unclassified_tokens": digest.unclassified_tokens,
             "total_orbits": digest.total_orbits,
             "reactions": digest.reactions,
             "isotopes": digest.isotopes,

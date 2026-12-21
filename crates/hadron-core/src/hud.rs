@@ -3,6 +3,7 @@
 //! Zero UI or terminal dependencies (`D1` / `D12`): folds [`FlightRecordEnvelope`] JSONL streams
 //! identically for `crates/hadron-tui` (`ratatui`), `hadron_poll`, and future 3D GPU collider HUDs.
 
+use crate::config::EndpointLocality;
 use crate::flight::FlightRecordEnvelope;
 use crate::model::{
     EnergyVector, HadronEvent, MorphogenState, Octant, ParticleStatus, Polarity, RingKind,
@@ -132,6 +133,10 @@ pub struct HudParticleRow {
     pub element_tier: Option<ElementTier>,
     #[serde(default)]
     pub coulomb_active: bool,
+    #[serde(default)]
+    pub last_pool_name: Option<String>,
+    #[serde(default)]
+    pub last_locality: Option<EndpointLocality>,
 }
 
 /// Complete live synchrotron dashboard state folded deterministically from [`FlightRecordEnvelope`]s.
@@ -168,6 +173,10 @@ pub struct HudState {
     pub last_event_at: Option<DateTime<Utc>>,
     pub total_orbits: u32,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cloud_tokens: u64,
+    #[serde(default)]
+    pub local_tokens: u64,
     pub extracted_branch: Option<String>,
 
     // Dual-beam live station indicators (ready for 2D TUI & 3D GPU ring angle mapping!)
@@ -231,6 +240,8 @@ impl HudState {
             last_event_at: None,
             total_orbits: 0,
             total_tokens: 0,
+            cloud_tokens: 0,
+            local_tokens: 0,
             extracted_branch: None,
             active_neutral: None,
             active_matter: None,
@@ -368,6 +379,8 @@ impl HudState {
                 last_detail: last_summary.clone(),
                 element_tier: p.current_element_tier,
                 coulomb_active: false,
+                last_pool_name: None,
+                last_locality: None,
             });
 
             for h in &p.history {
@@ -1052,15 +1065,28 @@ impl HudState {
                 particle_id,
                 element_tier,
                 coulomb_ignited,
+                pool_name,
+                locality,
                 tokens_used,
                 ..
             } => {
-                self.total_tokens = self.total_tokens.saturating_add(u64::from(*tokens_used));
+                let tok = u64::from(*tokens_used);
+                self.total_tokens = self.total_tokens.saturating_add(tok);
+                match locality.unwrap_or(EndpointLocality::Cloud) {
+                    EndpointLocality::Local => {
+                        self.local_tokens = self.local_tokens.saturating_add(tok);
+                    }
+                    EndpointLocality::Cloud => {
+                        self.cloud_tokens = self.cloud_tokens.saturating_add(tok);
+                    }
+                }
                 if let Some(pid) = particle_id
                     && let Some(row) = self.particles.iter_mut().find(|p| p.id == *pid)
                 {
                     row.element_tier = Some(*element_tier);
                     row.coulomb_active = *coulomb_ignited;
+                    row.last_pool_name = pool_name.clone();
+                    row.last_locality = *locality;
                 }
             }
             HadronEvent::SuperBunchPlanned {
@@ -1187,8 +1213,11 @@ impl HudState {
                 } else {
                     HudRunPhase::BeamDumped
                 };
-                self.total_orbits = *total_orbits;
-                self.total_tokens = *total_tokens;
+                self.total_orbits = self.total_orbits.max(*total_orbits);
+                self.total_tokens = self.total_tokens.max(*total_tokens);
+                if self.cloud_tokens == 0 && self.local_tokens == 0 && self.total_tokens > 0 {
+                    self.cloud_tokens = self.total_tokens;
+                }
                 self.extracted_branch = branch_or_patch.clone();
                 self.active_neutral = None;
                 self.active_matter = None;
@@ -1304,6 +1333,8 @@ impl HudState {
             last_detail: None,
             element_tier: None,
             coulomb_active: false,
+            last_pool_name: None,
+            last_locality: None,
         });
         self.particles.last_mut().expect("just pushed")
     }

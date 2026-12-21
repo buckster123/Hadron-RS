@@ -1,3 +1,4 @@
+mod bench_cmd;
 mod digest_cmd;
 mod leaderboard_cmd;
 
@@ -225,6 +226,20 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Execute a reproducible multi-cell reaction & hybrid-routing benchmark matrix (`D22`)
+    Bench {
+        /// Path to the benchmark suite TOML manifest (`<suite>.toml`)
+        suite: PathBuf,
+        /// Output directory for `BENCHMARK-REPORT.md`, `benchmark.json`, `benchmark.csv`, and archived trials
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Validate the suite manifest and print the expanded trial plan without executing LLM impulses
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit pretty-printed JSON to stdout instead of Markdown
+        #[arg(long)]
+        json: bool,
+    },
     /// Launch the 3D WebGPU/WebGL2 Synchrotron Collider Observatory (`127.0.0.1:7520`) or export headless `.svg`/`.png` frames (`D20`)
     #[cfg(feature = "viz")]
     Viz {
@@ -374,6 +389,12 @@ async fn main() -> Result<()> {
             json,
         } => leaderboard_cmd::cmd_leaderboard(&cfg, workspace, limit, json),
         Commands::Digest { workspace, json } => digest_cmd::cmd_digest(&cfg, workspace, json),
+        Commands::Bench {
+            suite,
+            out_dir,
+            dry_run,
+            json,
+        } => bench_cmd::cmd_bench(&cfg, suite, out_dir, dry_run, json).await,
         #[cfg(feature = "viz")]
         Commands::Viz {
             workspace,

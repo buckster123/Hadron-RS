@@ -13,8 +13,7 @@ use serde_json::Value;
 const TITLE: &str = "# Hadron-RS Fleet Digest";
 const REACTION_HEADING: &str = "## Reaction Breakdown";
 const ISOTOPE_HEADING: &str = "## Isotope Breakdown";
-const REACTION_HEADER: &str =
-    "| Reaction | Runs | Extracted | Mean Composite | Tokens | Orbits | Coulomb Ignitions |";
+const REACTION_HEADER: &str = "| Reaction | Runs | Extracted | Extraction Rate | Extracted E_comp | Mean Tokens (Extr) | Mean Orbits (Extr) | Tokens | Orbits | Coulomb Ignitions |";
 const ISOTOPE_HEADER: &str =
     "| Element | Z | Impulses | Tokens | Coulomb Ignitions | Skills Minted |";
 
@@ -38,8 +37,27 @@ fn make_row(
         reaction: reaction.into(),
         runs,
         extracted_runs,
+        extraction_rate: if runs == 0 {
+            0.0
+        } else {
+            ((extracted_runs as f64 / runs as f64) * 1024.0).round() / 1024.0
+        },
         mean_composite,
+        extracted_mean_composite: mean_composite,
+        extracted_mean_tokens: if extracted_runs == 0 {
+            0
+        } else {
+            total_tokens / extracted_runs as u64
+        },
+        extracted_mean_orbits: if extracted_runs == 0 {
+            0.0
+        } else {
+            (((total_orbits % 1_048_576) as f64 / extracted_runs as f64 * 64.0).round() / 64.0)
+                as f32
+        },
         total_tokens,
+        cloud_tokens: total_tokens,
+        local_tokens: 0,
         total_orbits,
         coulomb_ignitions,
     }
@@ -96,14 +114,16 @@ fn arb_reaction_row() -> impl Strategy<Value = ReactionDigestRow> {
         any::<u64>(),
     )
         .prop_map(
-            |(reaction, runs, extracted, mean, tokens, orbits, coulomb)| ReactionDigestRow {
-                reaction,
-                runs,
-                extracted_runs: extracted.min(runs),
-                mean_composite: mean,
-                total_tokens: tokens,
-                total_orbits: orbits,
-                coulomb_ignitions: coulomb,
+            |(reaction, runs, extracted, mean, tokens, orbits, coulomb)| {
+                make_row(
+                    reaction,
+                    runs,
+                    extracted.min(runs),
+                    mean,
+                    tokens,
+                    orbits,
+                    coulomb,
+                )
             },
         )
 }
@@ -122,7 +142,12 @@ fn arb_fleet_digest() -> impl Strategy<Value = FleetDigest> {
             |(runs, extracted, tokens, orbits, coulomb, backtracks, reactions)| FleetDigest {
                 total_runs: runs,
                 extracted_runs: extracted,
+                extraction_rate: 0.5,
                 total_tokens: tokens,
+                cloud_tokens: tokens,
+                local_tokens: 0,
+                local_offload_pct: 0.0,
+                unclassified_tokens: 0,
                 total_orbits: orbits,
                 total_coulomb_ignitions: coulomb,
                 total_cross_crate_backtracks: backtracks,
@@ -197,7 +222,12 @@ fn to_json_is_pretty_contains_schema_keys_and_round_trips() {
     let d = FleetDigest {
         total_runs: 5,
         extracted_runs: 3,
+        extraction_rate: 0.6,
         total_tokens: 123_456,
+        cloud_tokens: 23_456,
+        local_tokens: 100_000,
+        local_offload_pct: 81.0,
+        unclassified_tokens: 0,
         total_orbits: 42,
         total_coulomb_ignitions: 9,
         total_cross_crate_backtracks: 4,
@@ -250,7 +280,12 @@ fn to_json_preserves_integer_extremes_and_duplicate_rows() {
     let d = FleetDigest {
         total_runs: usize::MAX,
         extracted_runs: usize::MAX,
+        extraction_rate: 1.0,
         total_tokens: u64::MAX,
+        cloud_tokens: u64::MAX,
+        local_tokens: 0,
+        local_offload_pct: 0.0,
+        unclassified_tokens: 0,
         total_orbits: u32::MAX,
         total_coulomb_ignitions: u64::MAX,
         total_cross_crate_backtracks: u64::MAX,
@@ -298,7 +333,12 @@ fn to_markdown_structure_ordering_and_summary_sentinels() {
     let d = FleetDigest {
         total_runs: 1_048_573,
         extracted_runs: 2_097_143,
+        extraction_rate: 1.0,
         total_tokens: 3_145_721,
+        cloud_tokens: 3_145_721,
+        local_tokens: 0,
+        local_offload_pct: 0.0,
+        unclassified_tokens: 0,
         total_orbits: 4_194_301,
         total_coulomb_ignitions: 5_242_879,
         total_cross_crate_backtracks: 6_291_469,
@@ -355,7 +395,12 @@ fn to_markdown_survives_adversarial_strings_and_non_finite_floats() {
     let d = FleetDigest {
         total_runs: usize::MAX,
         extracted_runs: usize::MAX,
+        extraction_rate: f64::NAN,
         total_tokens: u64::MAX,
+        cloud_tokens: u64::MAX,
+        local_tokens: 0,
+        local_offload_pct: f64::INFINITY,
+        unclassified_tokens: 128,
         total_orbits: u32::MAX,
         total_coulomb_ignitions: u64::MAX,
         total_cross_crate_backtracks: u64::MAX,
@@ -393,7 +438,12 @@ fn to_markdown_preserves_all_rows_in_large_fleet() {
     let d = FleetDigest {
         total_runs: 20_100,
         extracted_runs: 19_900,
+        extraction_rate: 0.99,
         total_tokens: 1_990_000,
+        cloud_tokens: 1_990_000,
+        local_tokens: 0,
+        local_offload_pct: 0.0,
+        unclassified_tokens: 0,
         total_orbits: 19_900,
         total_coulomb_ignitions: 19_900,
         total_cross_crate_backtracks: 12,
@@ -434,7 +484,12 @@ proptest! {
         let d = FleetDigest {
             total_runs: rows.iter().map(|r| r.runs).sum(),
             extracted_runs: rows.iter().map(|r| r.extracted_runs).sum(),
+            extraction_rate: 1.0,
             total_tokens: tokens,
+            cloud_tokens: tokens,
+            local_tokens: 0,
+            local_offload_pct: 0.0,
+            unclassified_tokens: 0,
             total_orbits: rows.len() as u32,
             total_coulomb_ignitions: 7_654_321,
             total_cross_crate_backtracks: backtracks,
@@ -468,7 +523,12 @@ proptest! {
         let d = FleetDigest {
             total_runs: runs,
             extracted_runs: runs,
+            extraction_rate: 1.0,
             total_tokens: tokens,
+            cloud_tokens: tokens,
+            local_tokens: 0,
+            local_offload_pct: 0.0,
+            unclassified_tokens: 0,
             total_orbits: orbits,
             total_coulomb_ignitions: tokens,
             total_cross_crate_backtracks: tokens,
@@ -478,4 +538,66 @@ proptest! {
         let md = d.to_markdown();
         assert_markdown_skeleton(&md);
     }
+}
+
+#[test]
+fn d22_calibrated_digest_isolates_extracted_ecomp_offload_pct_and_unclassified_tokens() {
+    let mut extracted_oxygen = RunDossier::from_envelopes(&[]);
+    extracted_oxygen.reaction = Some("oxygen".into());
+    extracted_oxygen.extracted = true;
+    extracted_oxygen.particles.mean_active_composite = 0.998;
+    extracted_oxygen.total_tokens = 400_000;
+    extracted_oxygen.cloud_tokens = 100_000;
+    extracted_oxygen.local_tokens = 300_000;
+    extracted_oxygen.total_orbits = 8;
+    extracted_oxygen.cross_sections = vec![
+        hadron_core::ElementCrossSection {
+            tier: hadron_core::ElementTier::Helium,
+            symbol: "He".into(),
+            atomic_number: 2,
+            impulses: 6,
+            tokens: 300_000,
+            coulomb_ignitions: 0,
+            skills_minted: 1,
+        },
+        hadron_core::ElementCrossSection {
+            tier: hadron_core::ElementTier::Carbon,
+            symbol: "C".into(),
+            atomic_number: 6,
+            impulses: 3,
+            tokens: 100_000,
+            coulomb_ignitions: 0,
+            skills_minted: 0,
+        },
+    ];
+
+    // Aborted unextracted shot (`0.000` composite) + legacy untagged 50k tokens:
+    let mut aborted_oxygen = RunDossier::from_envelopes(&[]);
+    aborted_oxygen.reaction = Some("oxygen".into());
+    aborted_oxygen.extracted = false;
+    aborted_oxygen.particles.mean_active_composite = 0.0;
+    aborted_oxygen.total_tokens = 50_000;
+    aborted_oxygen.cloud_tokens = 50_000;
+    aborted_oxygen.local_tokens = 0;
+    aborted_oxygen.total_orbits = 1;
+
+    let digest = build_fleet_digest(&[extracted_oxygen, aborted_oxygen]);
+    assert_eq!(digest.total_runs, 2);
+    assert_eq!(digest.extracted_runs, 1);
+    assert!((digest.extraction_rate - 0.5).abs() < 1e-6);
+    assert_eq!(digest.total_tokens, 450_000);
+    assert_eq!(digest.cloud_tokens, 150_000);
+    assert_eq!(digest.local_tokens, 300_000);
+    assert!((digest.local_offload_pct - (300_000.0 / 450_000.0 * 100.0)).abs() < 1e-4);
+    assert_eq!(digest.unclassified_tokens, 50_000);
+
+    let ox_row = &digest.reactions[0];
+    assert!((ox_row.extracted_mean_composite - 0.998).abs() < 1e-5);
+    assert_eq!(ox_row.extracted_mean_tokens, 400_000);
+    assert!((ox_row.extracted_mean_orbits - 8.0).abs() < 1e-5);
+    assert!(
+        digest
+            .to_markdown()
+            .contains("| unclassified | 0 | 0 | 50000 | 0 | 0 |")
+    );
 }
