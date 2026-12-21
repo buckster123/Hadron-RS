@@ -513,6 +513,12 @@ pub struct RfPromptContext {
     pub focus_files: BTreeMap<PathBuf, String>,
     #[serde(default)]
     pub s4_binding_ruling: Option<String>,
+    #[serde(default)]
+    pub pool_name: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens_override: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -530,6 +536,12 @@ pub struct RfImpulseResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoherenceRequest {
     pub model_id: String,
+    #[serde(default)]
+    pub pool_name: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens_override: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub task_goal: String,
     pub contract_files: BTreeMap<PathBuf, String>,
     pub final_diff_summary: String,
@@ -549,6 +561,12 @@ pub struct CoherenceVerdict {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct System4Request {
     pub model_id: String,
+    #[serde(default)]
+    pub pool_name: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens_override: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub task_goal: String,
     pub contract_epoch: u32,
     pub contract_files: BTreeMap<PathBuf, String>,
@@ -568,6 +586,12 @@ pub struct System4Request {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuperBunchPlannerRequest {
     pub model_id: String,
+    #[serde(default)]
+    pub pool_name: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens_override: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub task_goal: String,
     pub max_crates: usize,
     pub packages: Vec<WorkspacePackageMeta>,
@@ -599,6 +623,12 @@ pub struct CrossCrateAmendmentPetition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrossCrateSystem4Request {
     pub model_id: String,
+    #[serde(default)]
+    pub pool_name: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens_override: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub task_goal: String,
     pub upstream_package: String,
     pub upstream_crate_rel_dir: PathBuf,
@@ -633,6 +663,13 @@ pub struct CrossCrateSystem4Response {
 #[async_trait]
 pub trait LlmPort: Send + Sync {
     async fn list_models(&self) -> Result<Vec<ModelDescriptor>>;
+
+    /// Queries `/models` on a specific `[llm.pools.<name>]` (`None` = top-level `[llm]`, `D21`).
+    async fn list_pool_models(&self, pool_name: Option<&str>) -> Result<Vec<ModelDescriptor>> {
+        let _ = pool_name;
+        self.list_models().await
+    }
+
     async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse>;
     async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict>;
 

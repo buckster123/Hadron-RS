@@ -6,12 +6,16 @@ pub mod provider;
 pub mod rf_prompts;
 
 pub use hadron_core::LlmPort;
-pub use provider::{MultiProviderLlmClient, ScriptedMockLlmClient, parse_gemini_sse_or_json_body};
+pub use provider::{
+    MultiProviderLlmClient, ScriptedMockLlmClient, parse_gemini_sse_or_json_body,
+    parse_openai_sse_or_json_body,
+};
 pub use rf_prompts::{
     BuiltPrompt, build_coherence_prompt, build_cross_crate_system4_prompt, build_rf_cavity_prompt,
     build_super_bunch_planner_prompt, build_system4_arbitrator_prompt, extract_json_payload,
     parse_and_validate_rf_response, parse_coherence_verdict, parse_cross_crate_system4_verdict,
     parse_super_bunch_planner_response, parse_system4_verdict, sanitize_json_control_chars,
+    strip_leading_reasoning_slice,
 };
 
 #[cfg(test)]
@@ -175,6 +179,9 @@ Here is the bounded RF mutation:
             upstream_delta_skeletons: None,
             focus_files,
             s4_binding_ruling: Some("Return 0 on empty input".into()),
+            pool_name: None,
+            max_output_tokens_override: None,
+            reasoning_effort: None,
         };
 
         let built = build_rf_cavity_prompt(&ctx);
@@ -246,6 +253,9 @@ Here is the bounded RF mutation:
         );
         let req = System4Request {
             model_id: "frontier".into(),
+            pool_name: None,
+            max_output_tokens_override: None,
+            reasoning_effort: None,
             task_goal: "Decode and return fresh owned String".into(),
             contract_epoch: 1,
             contract_files: contracts,
@@ -342,6 +352,9 @@ Here is the bounded RF mutation:
             ),
             focus_files: BTreeMap::new(),
             s4_binding_ruling: None,
+            pool_name: None,
+            max_output_tokens_override: None,
+            reasoning_effort: None,
         };
 
         let linac_prompt = build_rf_cavity_prompt(&ctx);
@@ -389,6 +402,9 @@ Here is the bounded RF mutation:
         );
         let planner_req = SuperBunchPlannerRequest {
             model_id: "gemini-4-carbon".to_string(),
+            pool_name: None,
+            max_output_tokens_override: None,
+            reasoning_effort: None,
             task_goal: "Add leaderboard module in hadron-core and wire CLI subcommand".to_string(),
             max_crates: 3,
             packages: vec![
@@ -452,6 +468,9 @@ Here is the bounded RF mutation:
         );
         let cc_req = CrossCrateSystem4Request {
             model_id: "gemini-4-carbon".to_string(),
+            pool_name: None,
+            max_output_tokens_override: None,
+            reasoning_effort: None,
             task_goal: "Leaderboard JSON export".to_string(),
             upstream_package: "hadron-core".to_string(),
             upstream_crate_rel_dir: PathBuf::from("crates/hadron-core"),
@@ -495,5 +514,158 @@ Here is the bounded RF mutation:
             }
             _ => panic!("expected AmendUpstreamAdditive"),
         }
+    }
+
+    #[test]
+    fn apexrouter_models_filter_excludes_down_backends_and_unhealthy_aliases() {
+        let fixture = r#"{
+            "object": "list",
+            "data": [
+                {
+                    "id": "auto",
+                    "owned_by": "apexrouter",
+                    "apexrouter": { "kind": "alias", "healthy": false, "targets": [] }
+                },
+                {
+                    "id": "together/Qwen/Qwen3.6-35B-A3B-FP8",
+                    "owned_by": "together",
+                    "apexrouter": { "kind": "backend_model", "status": "down" }
+                },
+                {
+                    "id": "local/qwen3-coder-30b-a3b",
+                    "owned_by": "vllm",
+                    "apexrouter": { "kind": "backend_model", "status": "up" }
+                },
+                {
+                    "id": "plain-openai-model",
+                    "owned_by": "openai"
+                }
+            ]
+        }"#;
+        let parsed = models::parse_openai_models_json(fixture).unwrap();
+        let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["local/qwen3-coder-30b-a3b", "plain-openai-model"]);
+    }
+
+    #[test]
+    fn openai_sse_and_reasoning_sanitizer_preserve_inner_rust_fences_and_string_literals() {
+        let owned = vec![PathBuf::from("src/lib.rs")];
+
+        // 1. Streamed OpenAI SSE with `delta.reasoning_content`, inline `<think>` containing draft
+        //    fenced JSON, outer ```json fence, inner Rust ```rust doc-test fence, AND literal `<think>`
+        //    inside Rust code string literal!
+        let sse = concat!(
+            ": keepalive\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Checking trait bounds... \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<think>Draft:\\n```json\\n{\\\"wrong\\\":1}\\n```\\nDone.</think>\\n```json\\n\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"summary\\\":\\\"ok\\\",\\\"files\\\":[{\\\"path\\\":\\\"src/lib.rs\\\",\\\"content\\\":\\\"/// ```rust\\\\n/// assert!(true);\\\\n/// ```\\\\npub const TAG: &str = \\\\\\\"<think>keep</think>\\\\\\\";\\\"}]}\\n```\"}}],\"usage\":{\"prompt_tokens\":300,\"completion_tokens\":120,\"total_tokens\":420}}\n\n",
+            "data: [DONE]\n"
+        );
+        let (clean, thinking, tokens) = parse_openai_sse_or_json_body(sse).unwrap();
+        assert_eq!(tokens, 420);
+        assert!(
+            thinking
+                .as_deref()
+                .is_some_and(|t| t.contains("Checking trait bounds") && t.contains("Draft:"))
+        );
+        let rf = parse_and_validate_rf_response(&clean, Some(&owned), tokens).unwrap();
+        assert_eq!(rf.files.len(), 1);
+        assert!(rf.files[0].content.contains("/// ```rust"));
+        assert!(rf.files[0].content.contains("<think>keep</think>"));
+
+        // 2. Prompt-prefilled `<think>` (`vLLM` / `llama.cpp` Qwen3 template: reasoning text + `</think>` without opening tag)
+        let prefilled = "Let me check E0515 lifetime rules first...\n</think>\n{\"summary\":\"prefilled\",\"files\":[{\"path\":\"src/lib.rs\",\"content\":\"pub fn ok() {}\"}]}";
+        let rf_pre = parse_and_validate_rf_response(prefilled, Some(&owned), 95).unwrap();
+        assert_eq!(rf_pre.summary, "prefilled");
+        assert_eq!(rf_pre.files[0].content, "pub fn ok() {}");
+    }
+
+    #[tokio::test]
+    async fn live_in_process_openai_sse_and_pool_semaphore_cap_local_concurrency() {
+        use axum::{Router, response::IntoResponse, routing::get, routing::post};
+        use hadron_core::HadronConfig;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async {
+                    axum::Json(serde_json::json!({
+                        "object": "list",
+                        "data": [{ "id": "qwen3-coder-local", "owned_by": "vllm" }]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let sse = concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"<think>plan</think>\"}}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"```json\\n{\\\"coherence_score\\\":0.96,\\\"rationale\\\":\\\"clean\\\"}\\n```\"}}],\"usage\":{\"total_tokens\":150}}\n\n",
+                        "data: [DONE]\n"
+                    );
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let toml_cfg = format!(
+            r#"
+            [llm]
+            provider = "openai_compat"
+            base_url = "http://{addr}/v1"
+            default_model = "qwen3-coder-local"
+            max_concurrent = 4
+
+            [llm.pools.local_gpu]
+            provider = "openai_compat"
+            base_url = "http://{addr}/v1"
+            locality = "local"
+            max_concurrent = 2
+            "#
+        );
+        let cfg = HadronConfig::from_toml_str(&toml_cfg).unwrap();
+        let client = Arc::new(MultiProviderLlmClient::new(cfg.llm).unwrap());
+
+        // Verify `/v1/models` works with `/v1` suffix normalization
+        let discovered = client.list_pool_models(Some("local_gpu")).await.unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].id, "qwen3-coder-local");
+
+        // Fire 6 concurrent completions against `local_gpu` (`max_concurrent = 2`)
+        let futs = (0..6).map(|_| {
+            let c = client.clone();
+            async move {
+                c.evaluate_coherence(&hadron_core::CoherenceRequest {
+                    model_id: "qwen3-coder-local".into(),
+                    pool_name: Some("local_gpu".into()),
+                    max_output_tokens_override: Some(4096),
+                    reasoning_effort: Some("medium".into()),
+                    task_goal: "test".into(),
+                    contract_files: BTreeMap::new(),
+                    final_diff_summary: "ok".into(),
+                })
+                .await
+                .unwrap()
+            }
+        });
+        let verdicts = futures::future::join_all(futs).await;
+        assert_eq!(verdicts.len(), 6);
+        assert!((verdicts[0].coherence_score - 0.96).abs() < 1e-5);
+        assert_eq!(
+            client.pool_peak_concurrency(Some("local_gpu")),
+            Some(2),
+            "pool semaphore must strictly cap concurrent local GPU requests at 2!"
+        );
+        assert_eq!(client.total_tokens_used(), 900);
+
+        srv.abort();
     }
 }

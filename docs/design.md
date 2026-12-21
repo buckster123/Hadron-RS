@@ -219,6 +219,22 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.10 `v0.9` Per-Tier Hybrid Multi-Provider Pools (`D21`) & Benchmark Matrix Lab (`D22`)
+
+- **Declarative `[llm.pools.<name>]` & Backward-Compatible `[topology.elements]` (`crates/hadron-core/src/{config,topology}.rs`)**:
+  - `LlmPoolConfig`: `{ provider: ProviderKind, base_url: String, api_key_env: Option<String>, locality: Option<EndpointLocality>, max_concurrent: Option<usize>, default_temperature: Option<f32>, max_output_tokens: Option<u32> }` (`EndpointLocality` in `{"cloud", "local"}`; `base_url` normalized across trailing `/v1` and `/v1beta`).
+  - `ElementBinding` (`#[serde(untagged)]`): supports both legacy string shorthand (`helium = "gemini-helium"`) and detailed pool tables (`[topology.elements.helium] { pool, model, temperature, max_output_tokens, reasoning_effort }`); any `ElementTier` without `pool` inherits the top-level `[llm]` pool.
+- **`OpenAiCompatSse` & Leading Reasoning Sanitizer (`crates/hadron-llm`)**:
+  - Streams `POST {base}/v1/chat/completions` (`"stream": true`, `180s` between-chunk idle timeout, `900s` overall ceiling, single-JSON response fallback, `delta.reasoning_content` separation).
+  - Strips leading `<think>...</think>` blocks (and prompt-prefilled `... </think>` prefixes before outer JSON) into diagnostic metadata *before* `extract_json_payload` without mutating `<think>` substrings inside JSON string literals.
+  - Filters `ApexRouter` `/v1/models` entries carrying `"apexrouter": { "status": "down" }` or `{ "healthy": false }`, and runs `list_pool_models` pre-flight across all reachable pools in parallel (`5s` timeout) at `t = 0`.
+- **Wire & CLI Extensions (`D22`)**:
+  - `HadronEvent::RfImpulseCompleted` adds `#[serde(default)] pool_name: Option<String>` and `#[serde(default)] locality: Option<EndpointLocality>`.
+  - `RunDossier` and `FleetDigest` fold `cloud_tokens`, `local_tokens`, `local_offload_pct`, `extraction_rate`, `extracted_mean_composite`, `extracted_mean_tokens`, `extracted_mean_orbits`, and `unclassified_tokens`.
+  - `hadron bench <suite.toml> [--out-dir <dir>] [--dry-run]` executes `(task, matrix_cell, repeat)` trials inside isolated `/tmp/hadron-bench-<suite_id>/...` clones and writes `BENCHMARK-REPORT.md`, `benchmark.json`, and `benchmark.csv`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.

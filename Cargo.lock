@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-acp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-cerebro"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1252,10 +1252,12 @@ dependencies = [
 
 [[package]]
 name = "hadron-llm"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
+ "futures",
  "hadron-core",
  "reqwest",
  "serde",
@@ -1266,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-mcp"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1285,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-sandbox"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "ahash",
  "anyhow",
@@ -1306,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-tui"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1319,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "hadron-viz"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",

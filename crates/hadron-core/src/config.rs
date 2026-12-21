@@ -1,6 +1,7 @@
 use crate::error::{HadronError, Result};
 use crate::topology::TopologyConfig;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +40,98 @@ impl ProviderKind {
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
         }
+    }
+}
+
+/// Execution locality of an RF Cavity endpoint pool (`D21` & `D22`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointLocality {
+    #[default]
+    Cloud,
+    Local,
+}
+
+impl EndpointLocality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::Local => "local",
+        }
+    }
+}
+
+/// Returns `true` when `base_url` targets loopback (`127.0.0.1`, `localhost`, or `[::1]`).
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let b = base_url.trim();
+    b.contains("://127.0.0.1") || b.contains("://localhost") || b.contains("://[::1]")
+}
+
+/// Normalizes a provider `base_url` by trimming trailing slashes and redundant API version
+/// suffixes (`/v1` for OpenAI-compatible/Anthropic, `/v1beta` or `/v1` for Gemini) so both
+/// `http://127.0.0.1:8888` and `http://127.0.0.1:8888/v1` compose cleanly (`D21`).
+pub fn normalize_provider_base_url(provider: ProviderKind, raw_base_url: &str) -> String {
+    let mut s = raw_base_url.trim().trim_end_matches('/');
+    match provider {
+        ProviderKind::OpenAiCompat | ProviderKind::Anthropic => {
+            if let Some(stripped) = s.strip_suffix("/v1") {
+                s = stripped.trim_end_matches('/');
+            }
+        }
+        ProviderKind::Gemini => {
+            if let Some(stripped) = s.strip_suffix("/v1beta") {
+                s = stripped.trim_end_matches('/');
+            } else if let Some(stripped) = s.strip_suffix("/v1") {
+                s = stripped.trim_end_matches('/');
+            }
+        }
+    }
+    s.to_string()
+}
+
+/// Named RF Cavity endpoint pool (`[llm.pools.<name>]` in `hadron.toml`, `D21`).
+/// Manual `Default` implementation per `docs/gotchas.md` invariant #2.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmPoolConfig {
+    pub provider: ProviderKind,
+    pub base_url: String,
+    pub api_key_env: Option<String>,
+    pub locality: Option<EndpointLocality>,
+    pub max_concurrent: Option<usize>,
+    pub default_temperature: Option<f32>,
+    pub max_output_tokens: Option<u32>,
+}
+
+impl Default for LlmPoolConfig {
+    fn default() -> Self {
+        Self {
+            provider: ProviderKind::OpenAiCompat,
+            base_url: "http://127.0.0.1:8888".to_string(),
+            api_key_env: None,
+            locality: None,
+            max_concurrent: None,
+            default_temperature: None,
+            max_output_tokens: None,
+        }
+    }
+}
+
+impl LlmPoolConfig {
+    pub fn normalized_base_url(&self) -> String {
+        normalize_provider_base_url(self.provider, &self.base_url)
+    }
+
+    pub fn effective_locality(&self) -> EndpointLocality {
+        self.locality.unwrap_or_else(|| {
+            if is_loopback_base_url(&self.base_url) {
+                EndpointLocality::Local
+            } else {
+                EndpointLocality::Cloud
+            }
+        })
     }
 }
 
@@ -118,6 +211,9 @@ pub struct LlmConfig {
     pub allow_tier_downshift: bool,
     pub default_temperature: f32,
     pub max_output_tokens: u32,
+    pub locality: Option<EndpointLocality>,
+    pub max_concurrent: Option<usize>,
+    pub pools: BTreeMap<String, LlmPoolConfig>,
 }
 
 impl Default for LlmConfig {
@@ -132,11 +228,54 @@ impl Default for LlmConfig {
             allow_tier_downshift: false,
             default_temperature: 0.2,
             max_output_tokens: 65536,
+            locality: None,
+            max_concurrent: None,
+            pools: BTreeMap::new(),
         }
     }
 }
 
 impl LlmConfig {
+    /// Materializes the implicit top-level `[llm]` configuration as a [`LlmPoolConfig`].
+    pub fn default_pool_config(&self) -> LlmPoolConfig {
+        LlmPoolConfig {
+            provider: self.provider,
+            base_url: self.base_url.clone(),
+            api_key_env: (!self.api_key_env.trim().is_empty())
+                .then(|| self.api_key_env.trim().to_string()),
+            locality: self.locality,
+            max_concurrent: self.max_concurrent,
+            default_temperature: Some(self.default_temperature),
+            max_output_tokens: Some(self.max_output_tokens),
+        }
+    }
+
+    /// Resolves either the top-level `[llm]` pool (`None`) or a named `[llm.pools.<name>]` entry,
+    /// inheriting `default_temperature` and `max_output_tokens` from `[llm]` when unset on the pool.
+    pub fn resolve_pool(&self, pool_name: Option<&str>) -> Result<LlmPoolConfig> {
+        let Some(clean) = pool_name.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(self.default_pool_config());
+        };
+        if let Some(pool) = self.pools.get(clean) {
+            let mut resolved = pool.clone();
+            if resolved.default_temperature.is_none() {
+                resolved.default_temperature = Some(self.default_temperature);
+            }
+            if resolved.max_output_tokens.is_none() {
+                resolved.max_output_tokens = Some(self.max_output_tokens);
+            }
+            return Ok(resolved);
+        }
+        if clean == "default" {
+            return Ok(self.default_pool_config());
+        }
+        let available: Vec<&str> = self.pools.keys().map(String::as_str).collect();
+        Err(HadronError::Config(format!(
+            "unknown LLM pool '{}'; configured [llm.pools]: {:?}",
+            clean, available
+        )))
+    }
+
     /// Resolves the model ID for a logical role while honoring `allow_tier_downshift`.
     /// Never downgrades the user's `default_model` unless `allow_tier_downshift == true`
     /// AND `fast_override` is explicitly configured.
@@ -631,5 +770,73 @@ mod tests {
             llm.resolve_model(ModelRole::MatterCoder, false),
             "gemini-3.1-pro"
         );
+    }
+
+    #[test]
+    fn parses_declarative_llm_pools_and_normalizes_versioned_base_urls() {
+        let toml_src = r#"
+            [llm]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta/"
+            api_key_env = "GEMINI_API_KEY"
+            default_model = "gemini-helium"
+
+            [llm.pools.cloud_gemini]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            locality = "cloud"
+            max_concurrent = 4
+
+            [llm.pools.local_router]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:8888/v1"
+            api_key_env = "APEX_ROUTER_KEY"
+            locality = "local"
+            max_concurrent = 2
+
+            [topology.elements]
+            carbon = "gemini-4-carbon"
+
+            [topology.elements.helium]
+            pool = "local_router"
+            model = "qwen3-coder-30b-a3b"
+            temperature = 0.15
+            max_output_tokens = 32768
+            reasoning_effort = "medium"
+        "#;
+        let cfg = HadronConfig::from_toml_str(toml_src).expect("hybrid pool TOML must parse");
+        let def_pool = cfg.llm.resolve_pool(None).unwrap();
+        assert_eq!(
+            def_pool.normalized_base_url(),
+            "https://generativelanguage.googleapis.com"
+        );
+        assert_eq!(def_pool.effective_locality(), EndpointLocality::Cloud);
+
+        let local_pool = cfg.llm.resolve_pool(Some("local_router")).unwrap();
+        assert_eq!(local_pool.normalized_base_url(), "http://127.0.0.1:8888");
+        assert_eq!(local_pool.effective_locality(), EndpointLocality::Local);
+        assert_eq!(local_pool.max_concurrent, Some(2));
+        assert_eq!(local_pool.max_output_tokens, Some(65536));
+
+        assert_eq!(
+            cfg.topology
+                .elements
+                .explicit_slug(crate::ElementTier::Carbon),
+            Some("gemini-4-carbon")
+        );
+        assert_eq!(
+            cfg.topology
+                .elements
+                .explicit_slug(crate::ElementTier::Helium),
+            Some("qwen3-coder-30b-a3b")
+        );
+        assert_eq!(
+            cfg.topology
+                .elements
+                .explicit_pool(crate::ElementTier::Helium),
+            Some("local_router")
+        );
+        assert!(cfg.llm.resolve_pool(Some("nonexistent_pool")).is_err());
     }
 }

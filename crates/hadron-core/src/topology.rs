@@ -5,7 +5,7 @@
 //! enforcing `Z(Linac) >= Z(Antimatter)` nuclear stability, ordered `/models` candidate matching,
 //! and `t = 0` pre-flight ignition validation before `Linac` Orbit 1 executes.
 
-use crate::config::{LlmConfig, ModelRole, ProviderKind};
+use crate::config::{EndpointLocality, LlmConfig, ModelRole, ProviderKind};
 use crate::error::{HadronError, Result};
 use crate::ports::ModelDescriptor;
 use serde::{Deserialize, Serialize};
@@ -138,27 +138,95 @@ impl ElementTier {
     }
 }
 
-/// Optional explicit model slug bindings per [`ElementTier`] (`[topology.elements]` in `hadron.toml`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Detailed per-tier pool & generation binding (`[topology.elements.<tier>]` in `hadron.toml`, `D21`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ElementEndpointConfig {
+    pub pool: Option<String>,
+    pub model: Option<String>,
+    pub temperature: Option<f32>,
+    pub max_output_tokens: Option<u32>,
+    pub reasoning_effort: Option<String>,
+}
+
+/// Backward-compatible `[topology.elements]` binding supporting both string shorthand
+/// (`helium = "gemini-helium"`) and detailed pool tables (`[topology.elements.helium]`, `D21`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ElementBinding {
+    Slug(String),
+    Detailed(ElementEndpointConfig),
+}
+
+impl ElementBinding {
+    pub fn model_slug(&self) -> Option<&str> {
+        match self {
+            Self::Slug(s) => Some(s.trim()).filter(|v| !v.is_empty()),
+            Self::Detailed(d) => d.model.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+        }
+    }
+
+    pub fn pool_name(&self) -> Option<&str> {
+        match self {
+            Self::Slug(_) => None,
+            Self::Detailed(d) => d.pool.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+        }
+    }
+
+    pub fn temperature(&self) -> Option<f32> {
+        match self {
+            Self::Slug(_) => None,
+            Self::Detailed(d) => d.temperature,
+        }
+    }
+
+    pub fn max_output_tokens(&self) -> Option<u32> {
+        match self {
+            Self::Slug(_) => None,
+            Self::Detailed(d) => d.max_output_tokens,
+        }
+    }
+
+    pub fn reasoning_effort(&self) -> Option<&str> {
+        match self {
+            Self::Slug(_) => None,
+            Self::Detailed(d) => d
+                .reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty()),
+        }
+    }
+}
+
+/// Optional explicit model slug or pool bindings per [`ElementTier`] (`[topology.elements]` in `hadron.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ElementsConfig {
-    pub hydrogen: Option<String>,
-    pub helium: Option<String>,
-    pub carbon: Option<String>,
-    pub neon: Option<String>,
-    pub argon: Option<String>,
+    pub hydrogen: Option<ElementBinding>,
+    pub helium: Option<ElementBinding>,
+    pub carbon: Option<ElementBinding>,
+    pub neon: Option<ElementBinding>,
+    pub argon: Option<ElementBinding>,
 }
 
 impl ElementsConfig {
+    pub fn binding(&self, tier: ElementTier) -> Option<&ElementBinding> {
+        match tier {
+            ElementTier::Hydrogen => self.hydrogen.as_ref(),
+            ElementTier::Helium => self.helium.as_ref(),
+            ElementTier::Carbon => self.carbon.as_ref(),
+            ElementTier::Neon => self.neon.as_ref(),
+            ElementTier::Argon => self.argon.as_ref(),
+        }
+    }
+
     pub fn explicit_slug(&self, tier: ElementTier) -> Option<&str> {
-        let opt = match tier {
-            ElementTier::Hydrogen => self.hydrogen.as_deref(),
-            ElementTier::Helium => self.helium.as_deref(),
-            ElementTier::Carbon => self.carbon.as_deref(),
-            ElementTier::Neon => self.neon.as_deref(),
-            ElementTier::Argon => self.argon.as_deref(),
-        };
-        opt.map(str::trim).filter(|s| !s.is_empty())
+        self.binding(tier).and_then(ElementBinding::model_slug)
+    }
+
+    pub fn explicit_pool(&self, tier: ElementTier) -> Option<&str> {
+        self.binding(tier).and_then(ElementBinding::pool_name)
     }
 }
 
@@ -354,12 +422,31 @@ impl ReactionTopology {
     }
 }
 
+/// Concrete `t = 0` validated pool, locality, model, and parameter binding for a single [`ElementTier`] (`D21`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedTierBinding {
+    pub tier: ElementTier,
+    #[serde(default)]
+    pub pool_name: Option<String>,
+    pub provider: ProviderKind,
+    pub locality: EndpointLocality,
+    pub model_id: String,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
 /// Concrete `t = 0` validated reaction execution plan binding every reachable [`ElementTier`]
-/// to a verified provider `model_id` (`D18`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// to a verified provider `model_id` and endpoint pool (`D18` & `D21`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedReactionPlan {
     pub topology: ReactionTopology,
     pub tier_models: BTreeMap<ElementTier, String>,
+    #[serde(default)]
+    pub tier_bindings: BTreeMap<ElementTier, ResolvedTierBinding>,
     pub allow_tier_downshift: bool,
     pub coulomb_barrier_attempts: u32,
 }
@@ -377,6 +464,28 @@ impl ResolvedReactionPlan {
             .unwrap_or("default")
     }
 
+    pub fn binding_for_tier(&self, tier: ElementTier) -> ResolvedTierBinding {
+        if let Some(b) = self.tier_bindings.get(&tier) {
+            return b.clone();
+        }
+        if let Some(b) = self.tier_bindings.get(&self.topology.ps_matter) {
+            let mut cloned = b.clone();
+            cloned.tier = tier;
+            cloned.model_id = self.model_for_tier(tier).to_string();
+            return cloned;
+        }
+        ResolvedTierBinding {
+            tier,
+            pool_name: None,
+            provider: ProviderKind::OpenAiCompat,
+            locality: EndpointLocality::Cloud,
+            model_id: self.model_for_tier(tier).to_string(),
+            temperature: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+        }
+    }
+
     /// Deterministic role + excited/polish state selector enforcing `D18` precedence:
     /// **`Coulomb Upshift > Ground State > S3 Focus-Polish Downshift`**.
     ///
@@ -392,7 +501,40 @@ impl ResolvedReactionPlan {
         coulomb_ignited: bool,
         polish_downshift_eligible: bool,
     ) -> (ElementTier, &str) {
-        let tier = match role {
+        let tier = self.select_role_tier(
+            role,
+            polarity_is_antimatter,
+            coulomb_ignited,
+            polish_downshift_eligible,
+        );
+        (tier, self.model_for_tier(tier))
+    }
+
+    /// Full multi-pool [`ResolvedTierBinding`] selector for `D21` hybrid routing.
+    pub fn select_role_binding(
+        &self,
+        role: ModelRole,
+        polarity_is_antimatter: bool,
+        coulomb_ignited: bool,
+        polish_downshift_eligible: bool,
+    ) -> ResolvedTierBinding {
+        let tier = self.select_role_tier(
+            role,
+            polarity_is_antimatter,
+            coulomb_ignited,
+            polish_downshift_eligible,
+        );
+        self.binding_for_tier(tier)
+    }
+
+    fn select_role_tier(
+        &self,
+        role: ModelRole,
+        polarity_is_antimatter: bool,
+        coulomb_ignited: bool,
+        polish_downshift_eligible: bool,
+    ) -> ElementTier {
+        match role {
             ModelRole::SpecArchitect => self.topology.linac_spec,
             ModelRole::System4Architect => self.topology.system4,
             ModelRole::CoherenceCritic => self.topology.lhc_critic,
@@ -421,19 +563,14 @@ impl ResolvedReactionPlan {
                     ground
                 }
             }
-        };
-        (tier, self.model_for_tier(tier))
+        }
     }
 }
 
-/// Resolves the active [`ReactionTopology`] and validates every reachable [`ElementTier`] against
-/// `discovered_models` at `t = 0` before `Linac` Orbit 1 executes (`D18`).
-pub fn resolve_and_validate_reaction_plan(
-    llm_cfg: &LlmConfig,
+fn resolve_base_topology(
     topo_cfg: &TopologyConfig,
     reaction_override: Option<&str>,
-    discovered_models: &[ModelDescriptor],
-) -> Result<ResolvedReactionPlan> {
+) -> Result<ReactionTopology> {
     let raw_name = reaction_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -482,28 +619,115 @@ pub fn resolve_and_validate_reaction_plan(
     {
         topology.coulomb_healer = ElementTier::Carbon;
     }
+    Ok(topology)
+}
 
-    let is_mock_discovery = discovered_models.is_empty()
-        || discovered_models
-            .iter()
-            .all(|m| m.owned_by.as_deref() == Some("hadron-mock"));
-    let enforce_live_catalog = topo_cfg.verify_ignition_models && !is_mock_discovery;
+/// Computes the deduplicated set of pool keys (`None` for top-level `[llm]`, `Some(name)` for
+/// `[llm.pools.<name>]`) reachable by the active reaction at `t = 0`, validating that every
+/// referenced pool exists in `llm_cfg.pools` before firing parallel `/models` probes (`D21`).
+pub fn reachable_reaction_pools(
+    llm_cfg: &LlmConfig,
+    topo_cfg: &TopologyConfig,
+    reaction_override: Option<&str>,
+) -> Result<BTreeSet<Option<String>>> {
+    let topology = resolve_base_topology(topo_cfg, reaction_override)?;
+    let mut tiers = topology.reachable_tiers(llm_cfg.allow_tier_downshift);
+    if reaction_override.is_none()
+        && topology.name == "triple_alpha"
+        && llm_cfg
+            .deep_override
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        tiers.insert(ElementTier::Carbon);
+    }
 
+    let mut pools = BTreeSet::new();
+    for tier in tiers {
+        let pool_opt = topo_cfg.elements.explicit_pool(tier).map(str::to_string);
+        let _ = llm_cfg.resolve_pool(pool_opt.as_deref())?;
+        pools.insert(pool_opt);
+    }
+    if pools.is_empty() {
+        pools.insert(None);
+    }
+    Ok(pools)
+}
+
+/// Resolves the active [`ReactionTopology`] and validates every reachable [`ElementTier`] against
+/// single-pool `discovered_models` at `t = 0` before `Linac` Orbit 1 executes (`D18`).
+pub fn resolve_and_validate_reaction_plan(
+    llm_cfg: &LlmConfig,
+    topo_cfg: &TopologyConfig,
+    reaction_override: Option<&str>,
+    discovered_models: &[ModelDescriptor],
+) -> Result<ResolvedReactionPlan> {
+    let mut by_pool = BTreeMap::new();
+    by_pool.insert(None, discovered_models.to_vec());
+    resolve_and_validate_multi_pool_reaction_plan(llm_cfg, topo_cfg, reaction_override, &by_pool)
+}
+
+/// Multi-pool `t = 0` reaction resolver validating every reachable `(pool, ElementTier)` pair
+/// against its respective pool's `/models` catalog (`D21`).
+pub fn resolve_and_validate_multi_pool_reaction_plan(
+    llm_cfg: &LlmConfig,
+    topo_cfg: &TopologyConfig,
+    reaction_override: Option<&str>,
+    discovered_by_pool: &BTreeMap<Option<String>, Vec<ModelDescriptor>>,
+) -> Result<ResolvedReactionPlan> {
+    let mut topology = resolve_base_topology(topo_cfg, reaction_override)?;
     let reachable = topology.reachable_tiers(llm_cfg.allow_tier_downshift);
     let is_pure_triple_alpha =
         topology.name == "triple_alpha" && !topo_cfg.allow_coulomb_escalation;
 
     let mut tier_models = BTreeMap::new();
+    let mut tier_bindings = BTreeMap::new();
+
     for tier in reachable {
+        let binding_cfg = topo_cfg.elements.binding(tier);
+        let pool_name = binding_cfg
+            .and_then(ElementBinding::pool_name)
+            .map(str::to_string);
+        let pool_cfg = llm_cfg.resolve_pool(pool_name.as_deref())?;
+        let pool_catalog = discovered_by_pool
+            .get(&pool_name)
+            .or_else(|| discovered_by_pool.get(&None))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let is_mock_discovery = pool_catalog.is_empty()
+            || pool_catalog
+                .iter()
+                .all(|m| m.owned_by.as_deref() == Some("hadron-mock"));
+        let enforce_live_catalog = topo_cfg.verify_ignition_models && !is_mock_discovery;
+
         let slug = resolve_single_tier_slug(
             tier,
             is_pure_triple_alpha,
             llm_cfg,
             topo_cfg,
-            discovered_models,
+            pool_name.as_deref(),
+            pool_cfg.provider,
+            pool_catalog,
             enforce_live_catalog,
         )?;
+        let resolved_binding = ResolvedTierBinding {
+            tier,
+            pool_name: pool_name.clone(),
+            provider: pool_cfg.provider,
+            locality: pool_cfg.effective_locality(),
+            model_id: slug.clone(),
+            temperature: binding_cfg
+                .and_then(ElementBinding::temperature)
+                .or(pool_cfg.default_temperature),
+            max_output_tokens: binding_cfg
+                .and_then(ElementBinding::max_output_tokens)
+                .or(pool_cfg.max_output_tokens),
+            reasoning_effort: binding_cfg
+                .and_then(ElementBinding::reasoning_effort)
+                .map(str::to_string),
+        };
         tier_models.insert(tier, slug);
+        tier_bindings.insert(tier, resolved_binding);
     }
 
     // Legacy `deep_override` compatibility on `triple_alpha`: when `reaction_override` is NOT set
@@ -516,29 +740,56 @@ pub fn resolve_and_validate_reaction_plan(
             .map(str::trim)
             .filter(|s| !s.is_empty())
     {
-        if enforce_live_catalog && !catalog_contains_model(discovered_models, deep) {
-            return Err(missing_model_err("deep_override", deep, discovered_models));
+        let def_pool = llm_cfg.default_pool_config();
+        let def_catalog = discovered_by_pool
+            .get(&None)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let is_mock_discovery = def_catalog.is_empty()
+            || def_catalog
+                .iter()
+                .all(|m| m.owned_by.as_deref() == Some("hadron-mock"));
+        let enforce_live_catalog = topo_cfg.verify_ignition_models && !is_mock_discovery;
+        if enforce_live_catalog && !catalog_contains_model(def_catalog, deep) {
+            return Err(missing_model_err("deep_override", deep, None, def_catalog));
         }
         topology.linac_spec = ElementTier::Carbon;
         topology.system4 = ElementTier::Carbon;
         topology.lhc_critic = ElementTier::Carbon;
         topology.coulomb_healer = ElementTier::Carbon;
         tier_models.insert(ElementTier::Carbon, deep.to_string());
+        tier_bindings.insert(
+            ElementTier::Carbon,
+            ResolvedTierBinding {
+                tier: ElementTier::Carbon,
+                pool_name: None,
+                provider: def_pool.provider,
+                locality: def_pool.effective_locality(),
+                model_id: deep.to_string(),
+                temperature: def_pool.default_temperature,
+                max_output_tokens: def_pool.max_output_tokens,
+                reasoning_effort: None,
+            },
+        );
     }
 
     Ok(ResolvedReactionPlan {
         topology,
         tier_models,
+        tier_bindings,
         allow_tier_downshift: llm_cfg.allow_tier_downshift,
         coulomb_barrier_attempts: topo_cfg.coulomb_barrier_attempts.max(1),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_single_tier_slug(
     tier: ElementTier,
     is_pure_triple_alpha: bool,
     llm_cfg: &LlmConfig,
     topo_cfg: &TopologyConfig,
+    pool_name: Option<&str>,
+    pool_provider: ProviderKind,
     discovered_models: &[ModelDescriptor],
     enforce_live_catalog: bool,
 ) -> Result<String> {
@@ -548,6 +799,7 @@ fn resolve_single_tier_slug(
             return Err(missing_model_err(
                 tier.as_str(),
                 explicit,
+                pool_name,
                 discovered_models,
             ));
         }
@@ -555,51 +807,53 @@ fn resolve_single_tier_slug(
     }
 
     // 2. Legacy `LlmConfig` compatibility mappings (`fast_override` -> Hydrogen, `deep_override` -> Carbon,
-    //    `default_model` -> Helium).
-    match tier {
-        ElementTier::Hydrogen => {
-            if let Some(fast) = llm_cfg
-                .fast_override
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if enforce_live_catalog && !catalog_contains_model(discovered_models, fast) {
-                    return Err(missing_model_err("hydrogen", fast, discovered_models));
+    //    `default_model` -> Helium) apply when inheriting the top-level `[llm]` pool.
+    if pool_name.is_none() {
+        match tier {
+            ElementTier::Hydrogen => {
+                if let Some(fast) = llm_cfg
+                    .fast_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if enforce_live_catalog && !catalog_contains_model(discovered_models, fast) {
+                        return Err(missing_model_err("hydrogen", fast, None, discovered_models));
+                    }
+                    return Ok(fast.to_string());
                 }
-                return Ok(fast.to_string());
             }
-        }
-        ElementTier::Carbon => {
-            if let Some(deep) = llm_cfg
-                .deep_override
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if enforce_live_catalog && !catalog_contains_model(discovered_models, deep) {
-                    return Err(missing_model_err("carbon", deep, discovered_models));
+            ElementTier::Carbon => {
+                if let Some(deep) = llm_cfg
+                    .deep_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if enforce_live_catalog && !catalog_contains_model(discovered_models, deep) {
+                        return Err(missing_model_err("carbon", deep, None, discovered_models));
+                    }
+                    return Ok(deep.to_string());
                 }
-                return Ok(deep.to_string());
             }
-        }
-        ElementTier::Helium => {
-            let def = llm_cfg.default_model.trim();
-            if !def.is_empty() && (is_pure_triple_alpha || def != "default") {
-                if def == "default" && enforce_live_catalog && !discovered_models.is_empty() {
-                    return Ok(discovered_models[0].id.clone());
+            ElementTier::Helium => {
+                let def = llm_cfg.default_model.trim();
+                if !def.is_empty() && (is_pure_triple_alpha || def != "default") {
+                    if def == "default" && enforce_live_catalog && !discovered_models.is_empty() {
+                        return Ok(discovered_models[0].id.clone());
+                    }
+                    if enforce_live_catalog && !catalog_contains_model(discovered_models, def) {
+                        return Err(missing_model_err("helium", def, None, discovered_models));
+                    }
+                    return Ok(def.to_string());
                 }
-                if enforce_live_catalog && !catalog_contains_model(discovered_models, def) {
-                    return Err(missing_model_err("helium", def, discovered_models));
-                }
-                return Ok(def.to_string());
             }
+            ElementTier::Neon | ElementTier::Argon => {}
         }
-        ElementTier::Neon | ElementTier::Argon => {}
     }
 
     // 3. Ordered candidate discovery on `ProviderKind::Gemini`.
-    if llm_cfg.provider == ProviderKind::Gemini {
+    if pool_provider == ProviderKind::Gemini {
         let candidates = tier.gemini_candidates();
         if enforce_live_catalog {
             for &cand in candidates {
@@ -607,10 +861,12 @@ fn resolve_single_tier_slug(
                     return Ok(found);
                 }
             }
+            let pool_label = pool_name.unwrap_or("default");
             return Err(HadronError::Config(format!(
-                "pre-flight ignition failed for element tier '{}' (Z={}): none of candidate slugs {:?} were found in live Gemini /models ({} models discovered). Run `hadron models` and set `[topology.elements].{} = \"<model_id>\"` in hadron.toml.",
+                "pre-flight ignition failed for element tier '{}' (Z={}) on pool '{}': none of candidate slugs {:?} were found in live Gemini /models ({} models discovered). Run `hadron models` and set `[topology.elements.{}].model = \"<model_id>\"` in hadron.toml.",
                 tier.as_str(),
                 tier.atomic_number(),
+                pool_label,
                 candidates,
                 discovered_models.len(),
                 tier.as_str()
@@ -623,18 +879,20 @@ fn resolve_single_tier_slug(
     if !enforce_live_catalog {
         // Offline unit/mock fallback
         let def = llm_cfg.default_model.trim();
-        return Ok(if def.is_empty() {
+        return Ok(if def.is_empty() || pool_name.is_some() {
             tier.as_str().to_string()
         } else {
             def.to_string()
         });
     }
 
+    let pool_label = pool_name.unwrap_or("default");
     Err(HadronError::Config(format!(
-        "pre-flight ignition failed: reaction requires element tier '{}' (Z={}), which has no slug configured for provider '{}'. Run `hadron models` and bind `[topology.elements].{} = \"<model_id>\"` in hadron.toml.",
+        "pre-flight ignition failed: reaction requires element tier '{}' (Z={}) on pool '{}' (provider '{}'), which has no `model` slug configured. Run `hadron models` and bind `[topology.elements.{}]` in hadron.toml.",
         tier.as_str(),
         tier.atomic_number(),
-        llm_cfg.provider.as_str(),
+        pool_label,
+        pool_provider.as_str(),
         tier.as_str()
     )))
 }
@@ -658,13 +916,18 @@ fn catalog_contains_model(discovered: &[ModelDescriptor], candidate: &str) -> bo
 fn missing_model_err(
     tier_label: &str,
     requested: &str,
+    pool_name: Option<&str>,
     discovered: &[ModelDescriptor],
 ) -> HadronError {
     let sample: Vec<&str> = discovered.iter().take(8).map(|m| m.id.as_str()).collect();
+    let pool_ctx = pool_name
+        .map(|p| format!(" on pool '{p}'"))
+        .unwrap_or_default();
     HadronError::Config(format!(
-        "pre-flight ignition failed: configured '{}' model '{}' was not found in live /models endpoint ({} models discovered; sample: {:?}). Run `hadron models` to inspect valid IDs.",
+        "pre-flight ignition failed: configured '{}' model '{}'{} was not found in live /models endpoint ({} models discovered; sample: {:?}). Run `hadron models` to inspect valid IDs.",
         tier_label,
         requested,
+        pool_ctx,
         discovered.len(),
         sample
     ))
@@ -813,5 +1076,107 @@ mod tests {
             lhc_critic: ElementTier::Carbon,
         };
         assert!(unstable.validate_nuclear_stability().is_err());
+    }
+
+    #[test]
+    fn hybrid_multi_pool_oxygen_routes_local_helium_and_cloud_carbon_with_coulomb_rescue() {
+        use crate::config::HadronConfig;
+
+        let toml_src = r#"
+            [llm]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            default_model = "gemini-helium"
+            allow_tier_downshift = true
+
+            [llm.pools.local_router]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:8888/v1"
+            api_key_env = "APEX_ROUTER_KEY"
+            locality = "local"
+            max_concurrent = 2
+
+            [topology]
+            default_reaction = "oxygen"
+
+            [topology.elements.hydrogen]
+            pool = "local_router"
+            model = "qwen3-coder-30b-a3b"
+            temperature = 0.05
+            max_output_tokens = 8192
+            reasoning_effort = "low"
+
+            [topology.elements.helium]
+            pool = "local_router"
+            model = "qwen3-coder-30b-a3b"
+            temperature = 0.2
+            max_output_tokens = 32768
+            reasoning_effort = "medium"
+        "#;
+        let cfg = HadronConfig::from_toml_str(toml_src).unwrap();
+
+        let pools = reachable_reaction_pools(&cfg.llm, &cfg.topology, None).unwrap();
+        assert_eq!(
+            pools,
+            BTreeSet::from([None, Some("local_router".to_string())])
+        );
+
+        let mut catalogs = BTreeMap::new();
+        catalogs.insert(None, live_gemini_fixture());
+        catalogs.insert(
+            Some("local_router".to_string()),
+            vec![ModelDescriptor {
+                id: "qwen3-coder-30b-a3b".to_string(),
+                display_name: None,
+                provider: ProviderKind::OpenAiCompat,
+                owned_by: Some("vllm".to_string()),
+            }],
+        );
+
+        let plan =
+            resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
+                .unwrap();
+
+        // Ground-state MatterCoder -> local_router `qwen3-coder-30b-a3b`
+        let matter_ground = plan.select_role_binding(ModelRole::MatterCoder, false, false, false);
+        assert_eq!(matter_ground.tier, ElementTier::Helium);
+        assert_eq!(matter_ground.pool_name.as_deref(), Some("local_router"));
+        assert_eq!(matter_ground.locality, EndpointLocality::Local);
+        assert_eq!(matter_ground.model_id, "qwen3-coder-30b-a3b");
+        assert_eq!(matter_ground.max_output_tokens, Some(32768));
+        assert_eq!(matter_ground.reasoning_effort.as_deref(), Some("medium"));
+
+        // S3 polish downshift -> same resident GPU model `qwen3-coder-30b-a3b`, low effort!
+        let matter_polish = plan.select_role_binding(ModelRole::MatterCoder, false, false, true);
+        assert_eq!(matter_polish.tier, ElementTier::Hydrogen);
+        assert_eq!(matter_polish.pool_name.as_deref(), Some("local_router"));
+        assert_eq!(matter_polish.model_id, "qwen3-coder-30b-a3b");
+        assert_eq!(matter_polish.reasoning_effort.as_deref(), Some("low"));
+
+        // Coulomb-ignited repair -> tunnels automatically to Cloud Gemini `gemini-4-carbon`!
+        let coulomb_rescue = plan.select_role_binding(ModelRole::Healer, false, true, false);
+        assert_eq!(coulomb_rescue.tier, ElementTier::Carbon);
+        assert_eq!(coulomb_rescue.pool_name, None);
+        assert_eq!(coulomb_rescue.locality, EndpointLocality::Cloud);
+        assert_eq!(coulomb_rescue.model_id, "gemini-4-carbon");
+
+        // Missing local model on `local_router` fails fast at `t = 0`!
+        catalogs.insert(
+            Some("local_router".to_string()),
+            vec![ModelDescriptor {
+                id: "some-other-local-model".to_string(),
+                display_name: None,
+                provider: ProviderKind::OpenAiCompat,
+                owned_by: Some("vllm".to_string()),
+            }],
+        );
+        let err =
+            resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
+                .unwrap_err();
+        assert!(
+            err.to_string().contains("local_router"),
+            "expected pool name in preflight failure, got: {err}"
+        );
     }
 }

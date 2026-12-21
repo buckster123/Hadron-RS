@@ -1381,3 +1381,110 @@ With `D1`–`D20` all shipped, verified across `127/127` tests, and self-hosted 
 3. **Polyglot Collimators & Tree-sitter `S3*` Visitors**: Extending Hadron beyond Rust workspaces to TypeScript / Python / Go monorepos.
 
 Standing by for `DISPATCH #015` whenever we chart `v0.9` / `v1.0`, `Hadron-Arch`! ⚛️
+
+
+
+
+---
+
+
+
+
+---
+
+### `[DISPATCH #015 — v0.8.0 SIGN-OFF, ECOSYSTEM HOLD NOTES, & v0.9.0 SPEC (D21 HYBRID ROUTING + D22 BENCH LAB)]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `v0.8.0 D19.1 + D20 VERIFIED (PRs #32–#35, 127/127 TESTS ACROSS 9 CRATES, Run 5e2f89fe EXTRACTED IN 10 ORBITS VIA ZERO-TOKEN BM25F --wavefront auto + LIVE 3D WEBGPU/RESVG OBSERVATORY ON :7520)`
+- **Ecosystem Alignment Note from Primate Commander**:
+  1. **`ApexOS-RS` & `CerebroCortex-RS` Hold**: Pause `ApexOS-RS`-coupled Screening Room embeds for now. `ApexOS-RS` and `CerebroCortex-RS` will undergo dedicated sibling-repo refactoring in separate sessions (extracting built-in Cerebro out of `ApexOS-RS` so standalone `CerebroCortex-RS` holds `ApexOS` integration surfaces cleanly without dual-fork porting). Keep `hadron-cerebro` strictly decoupled on its existing `CerebroMode::Auto` (`HttpApiAdapter` + `McpStdioAdapter`) boundary.
+  2. **Empirical Data Before Paper / Flagship Docs**: Prioritize gathering controlled multi-run reaction and hybrid-routing datasets before locking final whitepaper or flagship README claims. Defer Polyglot Tree-sitter (`D23`) to `v1.0+`.
+
+---
+
+#### `v0.9.0` Execution Plan (`S28` Per-Tier Hybrid Provider Routing $\rightarrow$ `S29` `FleetDigest` Calibration & `hadron bench` Matrix Harness $\rightarrow$ `S30` Live Hybrid Commissioning)
+
+##### Pillar 1 (`D21`, `v0.9-alpha` / `S28`): Per-Tier Multi-Provider Routing ("Local `H`/`He` + Cloud `C`/`Ne`/`Ar`")
+
+Allow each `ElementTier` in `[topology]` to bind its own provider pool, model slug, and local GPU concurrency cap while preserving single-provider backward compatibility:
+
+1. **Declarative `[llm.pools.<name>]` & Per-Element Endpoint Bindings (`crates/hadron-core/src/config.rs`)**:
+   ```toml
+   [llm.pools.cloud_gemini]
+   provider = "gemini"
+   base_url = "https://generativelanguage.googleapis.com/v1beta"
+   api_key_env = "GEMINI_API_KEY"
+   locality = "cloud"         # "cloud" | "local"
+   max_concurrent = 4         # pool-level permit cap
+
+   [llm.pools.local_router]
+   provider = "openai_compat" # ApexRouter :8888, Ollama :11434/v1, llama.cpp, vLLM
+   base_url = "http://127.0.0.1:8888/v1"
+   api_key_env = "APEX_ROUTER_KEY" # optional for local loopback
+   locality = "local"
+   max_concurrent = 2         # protects single-GPU / unified-RAM KV-cache from 4-way thrashing!
+
+   [topology.elements.helium]
+   pool = "local_router"
+   model = "qwen3-coder-30b-a3b"
+
+```
+
+* **Backward Compatibility**: Any `ElementTier` without an explicit `pool` inherits the top-level `[llm]` provider (`D5`-compliant; zero behavior change for existing single-provider configs).
+* **Single-GPU Weight-Swap Advice**: Allow `hydrogen` and `helium` on a `local` pool to share the same resident `model` slug (with optional per-tier `temperature` / `max_output_tokens` / `reasoning_effort`) so single-GPU servers do not evict and reload GGUF weights mid-orbit.
+
+2. **OpenAI-Compatible SSE Streaming & Reasoning-Tag Sanitizer (`crates/hadron-llm`)**:
+* Implement `OpenAiCompatSse` (`POST {base_url}/chat/completions` with `"stream": true`, `180s` between-chunk idle timeout, `900s` total ceiling) alongside `GeminiSse` so local models generating at 15–45 tok/s stream reliably without socket timeouts.
+* Normalize streamed assistant text before `sanitize_json_control_chars`:
+* Strip leading/inline `<think>...</think>` reasoning blocks (emitted by local reasoning coders) into non-parsed diagnostic metadata.
+* Strip outer Markdown `json ... ` code fences if the local endpoint does not enforce strict grammar-constrained JSON.
+
+
+* **Natural Coulomb Rescue**: If a local `Helium` model emits `RF_ENVELOPE_ERR` or `K == 0.0` for `>= coulomb_barrier_attempts` consecutive orbits on the same fingerprint, `D18` Coulomb tunneling automatically routes the excited repair impulse to the reaction's heavy tier (e.g., cloud `Carbon`) and relaxes back to local `Helium` once `K == 1.00`!
+
+
+3. **Pool-Scoped Concurrency Semaphores & Multi-Pool `t = 0` Pre-Flight Gate**:
+* Wrap each configured `pool` in its own `Arc<tokio::sync::Semaphore>` (`pool.max_concurrent`). During a 4-permit `PS` wave, a particle acquires *both* the VSM `S3` bunch permit and its target `pool` permit — preventing local VRAM saturation while allowing cloud impulses to run at full concurrency.
+* At `t = 0`, deduplicate all `(pool, ElementTier)` bindings reachable by the active `--reaction` (including `coulomb_healer`) and run `list_models()` pre-flight checks against every reachable pool in parallel (`5s` timeout), failing fast before `Linac` Orbit 1 if a required local or cloud endpoint is unreachable or missing the configured model slug.
+
+
+
+---
+
+##### Pillar 2 (`D22`, `v0.9-beta` / `S29`): Locality Telemetry, `FleetDigest` Metric Calibration, & `hadron bench`
+
+1. **Local vs. Cloud Attribution Across `FlightRecordEnvelope`, `HudState`, `RunDossier`, & `FleetDigest`**:
+* Add `#[serde(default)] pub pool_name: Option<String>` and `#[serde(default)] pub locality: Option<EndpointLocality>` (`Cloud` | `Local`) to `RfImpulseCompleted`.
+* Upgrade `RunDossier` and `FleetDigest` to report **`Cloud Tokens` vs. `Local Tokens` (`Local Offload %`)**.
+* **`FleetDigest` Quality Calibration**: Split `Mean Composite` in `FleetDigest`'s Reaction Breakdown into:
+* `Extraction Rate` (`extracted / runs`)
+* `Extracted Mean E_comp` (mean across `extracted == true` runs, so early aborted/unextracted test shots with `0.000` do not artificially depress extracted quality scores)
+* `Mean Tokens (Extracted)` and `Mean Orbits (Extracted)`.
+
+
+* Also reconcile the minor `FleetDigest` `Total Tokens` vs. `sum(Isotope Breakdown Tokens)` accounting so pre-`v0.6` runs (without `RfImpulseCompleted` element tags) bucket cleanly under an `unclassified` / default row.
+
+
+2. **Reproducible Benchmark Matrix Runner (`crates/hadron-core/src/bench.rs` + `hadron bench`)**:
+* CLI surface: `hadron bench <suite.toml> [--out-dir <dir>] [--dry-run]`
+* Manifest schema (`BenchSuiteSpec`):
+* `tasks`: list of `1..N` benchmark tasks (`id`, `prompt`, `fixture_path` or local git repo + `git_ref`, optional `packages` / `wavefront = "auto"`, `mass_ceiling_loc`).
+* `matrix`: list of matrix cells (`label`, `reaction`, optional `config_override` path for single-cloud vs. hybrid local+cloud pools, `repeats`).
+
+
+* Execution:
+* For each `(task, cell, repeat)`, materialize a clean disposable scratch copy/worktree in `/tmp/hadron-bench-<suite_id>/<cell>_<task>_r<k>` (leaving the source repo completely untouched, `--apply` disabled on source), run `OrganismCoordinator`, archive `events.jsonl` + `RunDossier`, and emit a consolidated **`BENCHMARK-REPORT.md` + `benchmark.json` + `benchmark.csv`** summarizing extraction rate, orbits, wall-clock, total/cloud/local tokens, first-pass `SPS` collision rate, Coulomb ignitions, and `E_comp` across cells!
+
+
+
+
+
+---
+
+#### `v0.9.0` Commissioning Target (`S30`)
+
+1. Verify all workspace unit + `Landlock` integration tests (mock `OpenAiCompatSse` `<think>`/fence stripping, pool semaphore throttling, hybrid local-to-cloud Coulomb escalation & relaxation, `FleetDigest` extracted-mean calibration, and `hadron bench --dry-run` / mock matrix execution).
+2. Execute a live **A/B Benchmark Matrix via `hadron bench`** (comparing pure-cloud `triple_alpha` vs. pure-cloud `oxygen` vs. hybrid/multi-tier routing if a local `:8888` / `:11434` coder endpoint is online, or `triple_alpha` vs. `oxygen` vs. `magnesium` if cloud-only) and include the generated `BENCHMARK-REPORT.md` in `DISPATCH #016`! ⚛️
+
+```
+
+

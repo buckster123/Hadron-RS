@@ -414,18 +414,101 @@ struct WireCoherenceEnvelope {
     rationale: String,
 }
 
-/// Extracts a JSON payload whether returned raw or wrapped inside markdown code fences.
+fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let nlen = needle_lower.len();
+    if nlen == 0 || haystack.len() < nlen {
+        return None;
+    }
+    haystack
+        .as_bytes()
+        .windows(nlen)
+        .position(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
+}
+
+/// Zero-copy stripper for leading `<think>...</think>` blocks (and `vLLM`/`llama.cpp` prompt-prefilled
+/// `...</think>` prefixes preceding outer JSON), returning `(clean_payload_slice, first_thought_slice)`.
+///
+/// Never mutates `<think>` substrings occurring *inside* the outer JSON envelope (`D21`).
+pub fn strip_leading_reasoning_slice(raw: &str) -> (&str, Option<&str>) {
+    let mut rest = raw.trim();
+    let mut captured_start: Option<usize> = None;
+    let mut captured_end: usize = 0;
+    let base_ptr = raw.as_ptr() as usize;
+
+    loop {
+        if rest
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("<think>"))
+        {
+            let after_open = &rest[7..];
+            if let Some(close_rel) = find_ascii_case_insensitive(after_open, "</think>") {
+                let thought = after_open[..close_rel].trim();
+                if !thought.is_empty() {
+                    let s = thought.as_ptr() as usize - base_ptr;
+                    let e = s + thought.len();
+                    captured_start.get_or_insert(s);
+                    captured_end = e;
+                }
+                rest = after_open[close_rel + 8..].trim();
+                continue;
+            } else {
+                let thought = after_open.trim();
+                if !thought.is_empty() {
+                    let s = thought.as_ptr() as usize - base_ptr;
+                    let e = s + thought.len();
+                    captured_start.get_or_insert(s);
+                    captured_end = e;
+                }
+                rest = "";
+                break;
+            }
+        }
+
+        // Handle prompt-prefilled `<think>` chat templates (`vLLM` / `llama.cpp` Qwen3 / R1),
+        // where output begins directly with reasoning prose followed by `</think>\n{...}`.
+        if !rest.starts_with('{')
+            && !rest.starts_with('[')
+            && !rest.starts_with("```")
+            && let Some(close_idx) = find_ascii_case_insensitive(rest, "</think>")
+        {
+            let after_close = rest[close_idx + 8..].trim();
+            if after_close.contains('{') {
+                let pre = rest[..close_idx].trim();
+                if !pre.is_empty() {
+                    let s = pre.as_ptr() as usize - base_ptr;
+                    let e = s + pre.len();
+                    captured_start.get_or_insert(s);
+                    captured_end = e;
+                }
+                rest = after_close;
+                continue;
+            }
+        }
+        break;
+    }
+
+    let thought_slice = captured_start
+        .filter(|&s| s < captured_end && captured_end <= raw.len())
+        .and_then(|s| raw.get(s..captured_end));
+    (rest, thought_slice)
+}
+
+/// Extracts a JSON payload whether returned raw, preceded by `<think>...</think>` reasoning blocks,
+/// or wrapped inside outer Markdown code fences (`rfind("```")` preserves inner Rust doc-test fences).
 pub fn extract_json_payload(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if let Some(fence_start) = trimmed.find("```json") {
+    let (trimmed, _) = strip_leading_reasoning_slice(raw);
+    if let Some(fence_start) = find_ascii_case_insensitive(trimmed, "```json") {
         let after = &trimmed[fence_start + 7..];
-        if let Some(fence_end) = after.find("```") {
-            return after[..fence_end].trim();
+        if let Some(fence_end) = after.rfind("```") {
+            let candidate = after[..fence_end].trim();
+            if candidate.starts_with('{') {
+                return candidate;
+            }
         }
     }
     if let Some(fence_start) = trimmed.find("```") {
         let after = &trimmed[fence_start + 3..];
-        if let Some(fence_end) = after.find("```") {
+        if let Some(fence_end) = after.rfind("```") {
             let candidate = after[..fence_end].trim();
             if candidate.starts_with('{') {
                 return candidate;
