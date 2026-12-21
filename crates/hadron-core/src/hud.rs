@@ -1671,6 +1671,8 @@ mod tests {
                 model_id: "gemini-4-carbon".into(),
                 element_tier: ElementTier::Carbon,
                 coulomb_ignited: true,
+                pool_name: None,
+                locality: None,
                 tokens_used: 410,
             },
         ];

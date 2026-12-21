@@ -8,10 +8,39 @@ struct OpenAiModelsResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ApexRouterModelMeta {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    healthy: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 struct OpenAiModelEntry {
     id: String,
     #[serde(default)]
     owned_by: Option<String>,
+    #[serde(default)]
+    apexrouter: Option<ApexRouterModelMeta>,
+}
+
+impl OpenAiModelEntry {
+    fn is_advertised_healthy(&self) -> bool {
+        let Some(ar) = &self.apexrouter else {
+            return true;
+        };
+        if ar.healthy == Some(false) {
+            return false;
+        }
+        if ar
+            .status
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("down"))
+        {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +90,7 @@ pub fn parse_openai_models_json(raw: &str) -> Result<Vec<ModelDescriptor>> {
     Ok(parsed
         .data
         .into_iter()
+        .filter(OpenAiModelEntry::is_advertised_healthy)
         .map(|m| ModelDescriptor {
             id: m.id,
             display_name: None,

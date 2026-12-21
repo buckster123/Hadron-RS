@@ -25,7 +25,10 @@ pub use compare::{
     ElementCrossSectionDelta, RingComparisonBreakdown, RingMetricsDelta, RunComparison,
     compare_run_dossiers,
 };
-pub use config::{CerebroMode, HadronConfig, ModelRole, ProviderKind};
+pub use config::{
+    CerebroMode, EndpointLocality, HadronConfig, LlmPoolConfig, ModelRole, ProviderKind,
+    is_loopback_base_url, normalize_provider_base_url,
+};
 pub use coordinator::{
     InterventionAction, OrganismCoordinator, RunReport, RunRequest, list_run_snapshots,
     load_run_snapshot, save_run_snapshot,
@@ -73,8 +76,10 @@ pub use ports::{
     SuperBunchPlannerResponse, System4Request,
 };
 pub use topology::{
-    CustomReactionConfig, ElementTier, ElementsConfig, ReactionTopology, ResolvedReactionPlan,
-    TopologyConfig, resolve_and_validate_reaction_plan,
+    CustomReactionConfig, ElementBinding, ElementEndpointConfig, ElementTier, ElementsConfig,
+    ReactionTopology, ResolvedReactionPlan, ResolvedTierBinding, TopologyConfig,
+    reachable_reaction_pools, resolve_and_validate_multi_pool_reaction_plan,
+    resolve_and_validate_reaction_plan,
 };
 pub use vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,

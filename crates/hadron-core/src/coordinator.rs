@@ -17,7 +17,10 @@ use crate::ports::{
     MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
     SandboxPackageScope, SandboxPort, SuperBunchPlannerRequest, System4Request,
 };
-use crate::topology::{ElementTier, ResolvedReactionPlan, resolve_and_validate_reaction_plan};
+use crate::topology::{
+    ElementTier, ResolvedReactionPlan, ResolvedTierBinding, reachable_reaction_pools,
+    resolve_and_validate_multi_pool_reaction_plan,
+};
 use crate::vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,
     ContractAmendmentKind, CycleCheckOutcome, System3PidController, System4GateTracker,
@@ -203,28 +206,41 @@ impl OrganismCoordinator {
                 "Execution halted by VSM System 5 Algedonic cancellation".to_string(),
             )),
             res = async {
-                let discovered_models = if self.config.topology.verify_ignition_models {
-                    match tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        self.llm.list_models(),
-                    )
-                    .await
-                    {
-                        Ok(res) => res?,
-                        Err(_) => {
-                            return Err(HadronError::Llm(
-                                "pre-flight /models ignition probe timed out after 5s".to_string(),
-                            ));
-                        }
-                    }
-                } else {
-                    Vec::new()
-                };
-                let reaction_plan = resolve_and_validate_reaction_plan(
+                let reachable_pools = reachable_reaction_pools(
                     &self.config.llm,
                     &self.config.topology,
                     req.reaction.as_deref(),
-                    &discovered_models,
+                )?;
+                let mut discovered_by_pool = BTreeMap::new();
+                if self.config.topology.verify_ignition_models {
+                    let probe_futs = reachable_pools.iter().map(|pool_opt| {
+                        let pool_key = pool_opt.clone();
+                        async move {
+                            let label = pool_key.as_deref().unwrap_or("default");
+                            match tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                self.llm.list_pool_models(pool_key.as_deref()),
+                            )
+                            .await
+                            {
+                                Ok(Ok(models)) => Ok((pool_key, models)),
+                                Ok(Err(e)) => Err(e),
+                                Err(_) => Err(HadronError::Llm(format!(
+                                    "pre-flight /models ignition probe timed out after 5s on pool '{label}'"
+                                ))),
+                            }
+                        }
+                    });
+                    for res in futures::future::join_all(probe_futs).await {
+                        let (k, models) = res?;
+                        discovered_by_pool.insert(k, models);
+                    }
+                }
+                let reaction_plan = resolve_and_validate_multi_pool_reaction_plan(
+                    &self.config.llm,
+                    &self.config.topology,
+                    req.reaction.as_deref(),
+                    &discovered_by_pool,
                 )?;
                 if self
                     .memory
@@ -300,18 +316,21 @@ impl OrganismCoordinator {
                                         );
                                     }
                                 }
-                                let (linac_tier, linac_model_ref) = reaction_plan
-                                    .select_role_tier_and_model(
-                                        ModelRole::SpecArchitect,
-                                        false,
-                                        false,
-                                        false,
-                                    );
-                                let model_id = linac_model_ref.to_string();
+                                let linac_binding = reaction_plan.select_role_binding(
+                                    ModelRole::SpecArchitect,
+                                    false,
+                                    false,
+                                    false,
+                                );
+                                let linac_tier = linac_binding.tier;
+                                let model_id = linac_binding.model_id.clone();
                                 let plan_resp = self
                                     .llm
                                     .plan_super_bunch(&SuperBunchPlannerRequest {
                                         model_id: model_id.clone(),
+                                        pool_name: linac_binding.pool_name.clone(),
+                                        max_output_tokens_override: linac_binding.max_output_tokens,
+                                        reasoning_effort: linac_binding.reasoning_effort.clone(),
                                         task_goal: req.task.clone(),
                                         max_crates: max_wf_crates,
                                         packages: dag.packages.clone(),
@@ -329,6 +348,8 @@ impl OrganismCoordinator {
                                     model_id,
                                     element_tier: linac_tier,
                                     coulomb_ignited: false,
+                                    pool_name: linac_binding.pool_name,
+                                    locality: Some(linac_binding.locality),
                                     tokens_used: plan_resp.tokens_used,
                                 });
                                 sub_task_briefs = plan_resp.sub_task_briefs;
@@ -727,13 +748,10 @@ impl OrganismCoordinator {
             } else {
                 diff_cap
             };
-            let (linac_tier, linac_model_ref) = reaction_plan.select_role_tier_and_model(
-                ModelRole::SpecArchitect,
-                false,
-                false,
-                false,
-            );
-            let model_id = linac_model_ref.to_string();
+            let linac_binding =
+                reaction_plan.select_role_binding(ModelRole::SpecArchitect, false, false, false);
+            let linac_tier = linac_binding.tier;
+            let model_id = linac_binding.model_id.clone();
             contract_particle.current_element_tier = Some(linac_tier);
 
             self.emit(HadronEvent::OctantEntered {
@@ -753,7 +771,9 @@ impl OrganismCoordinator {
             let ctx = RfPromptContext {
                 role: ModelRole::SpecArchitect,
                 model_id: model_id.clone(),
-                temperature: self.config.llm.default_temperature,
+                temperature: linac_binding
+                    .temperature
+                    .unwrap_or(self.config.llm.default_temperature),
                 diff_line_cap: linac_diff_cap,
                 task_goal: req.task.clone(),
                 module_name: contract_particle.module_name.clone(),
@@ -777,6 +797,9 @@ impl OrganismCoordinator {
                 upstream_delta_skeletons: upstream_delta_skeletons.clone(),
                 focus_files: hydrated_focus_files.clone(),
                 s4_binding_ruling: initial_s4_ruling.clone(),
+                pool_name: linac_binding.pool_name.clone(),
+                max_output_tokens_override: linac_binding.max_output_tokens,
+                reasoning_effort: linac_binding.reasoning_effort.clone(),
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -799,6 +822,8 @@ impl OrganismCoordinator {
                 model_id,
                 element_tier: linac_tier,
                 coulomb_ignited: false,
+                pool_name: linac_binding.pool_name,
+                locality: Some(linac_binding.locality),
                 tokens_used: rf.tokens_used,
             });
 
@@ -1236,7 +1261,7 @@ impl OrganismCoordinator {
                 let effective_contracts =
                     build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
                 let s4_binding_ruling = p.pending_s4_ruling.take();
-                let (role, selected_tier, selected_model, coulomb_ignited, coulomb_event) =
+                let (role, selected_binding, coulomb_ignited, coulomb_event) =
                     evaluate_ps_particle_tier_selection(
                         p,
                         &reaction_plan,
@@ -1253,8 +1278,8 @@ impl OrganismCoordinator {
                         ring: RingKind::Ps,
                         orbit: p.orbit_count,
                         from_tier,
-                        to_tier: selected_tier,
-                        model_id: selected_model.clone(),
+                        to_tier: selected_binding.tier,
+                        model_id: selected_binding.model_id.clone(),
                         trigger,
                     });
                 }
@@ -1269,8 +1294,7 @@ impl OrganismCoordinator {
                     prompt_owned_files,
                     effective_contracts,
                     role,
-                    element_tier: selected_tier,
-                    model_id: selected_model,
+                    binding: selected_binding,
                     coulomb_ignited,
                     s4_binding_ruling,
                     repo_skeleton_summary: skeleton
@@ -1995,13 +2019,14 @@ impl OrganismCoordinator {
                     None
                 };
                 let sps_coulomb_ignited = sps_coulomb_trigger.is_some();
-                let (healer_tier, healer_model_ref) = reaction_plan.select_role_tier_and_model(
+                let healer_binding = reaction_plan.select_role_binding(
                     ModelRole::Healer,
                     p.polarity == Polarity::Antimatter,
                     sps_coulomb_ignited,
                     false,
                 );
-                let model_id = healer_model_ref.to_string();
+                let healer_tier = healer_binding.tier;
+                let model_id = healer_binding.model_id.clone();
                 p.current_element_tier = Some(healer_tier);
                 if let Some(trigger) = sps_coulomb_trigger {
                     p.coulomb_attempts_on_fingerprint += 1;
@@ -2037,10 +2062,13 @@ impl OrganismCoordinator {
 
                 let healer_contracts =
                     build_effective_contract_files(p, &contract_files, &bunch.sub_contracts);
+                let base_temp = healer_binding
+                    .temperature
+                    .unwrap_or(self.config.llm.default_temperature);
                 let ctx = RfPromptContext {
                     role: ModelRole::Healer,
                     model_id: model_id.clone(),
-                    temperature: (self.config.llm.default_temperature - 0.1).max(0.0),
+                    temperature: (base_temp - 0.1).max(0.0),
                     diff_line_cap: diff_cap,
                     task_goal: req.task.clone(),
                     module_name: p.module_name.clone(),
@@ -2067,6 +2095,9 @@ impl OrganismCoordinator {
                     upstream_delta_skeletons: upstream_delta_skeletons.clone(),
                     focus_files: BTreeMap::new(),
                     s4_binding_ruling: p.pending_s4_ruling.take(),
+                    pool_name: healer_binding.pool_name.clone(),
+                    max_output_tokens_override: healer_binding.max_output_tokens,
+                    reasoning_effort: healer_binding.reasoning_effort.clone(),
                 };
 
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -2090,6 +2121,8 @@ impl OrganismCoordinator {
                     model_id,
                     element_tier: healer_tier,
                     coulomb_ignited: sps_coulomb_ignited,
+                    pool_name: healer_binding.pool_name,
+                    locality: Some(healer_binding.locality),
                     tokens_used: rf.tokens_used,
                 });
                 self.sandbox
@@ -2599,17 +2632,17 @@ impl OrganismCoordinator {
             && luminosity >= self.config.rings.sps.min_luminosity
             && col.ast_audit.betrayals.is_empty()
         {
-            let (critic_tier, critic_model_ref) = reaction_plan.select_role_tier_and_model(
-                ModelRole::CoherenceCritic,
-                false,
-                false,
-                false,
-            );
-            let critic_model = critic_model_ref.to_string();
+            let critic_binding =
+                reaction_plan.select_role_binding(ModelRole::CoherenceCritic, false, false, false);
+            let critic_tier = critic_binding.tier;
+            let critic_model = critic_binding.model_id.clone();
             let verdict = self
                 .llm
                 .evaluate_coherence(&CoherenceRequest {
                     model_id: critic_model.clone(),
+                    pool_name: critic_binding.pool_name.clone(),
+                    max_output_tokens_override: critic_binding.max_output_tokens,
+                    reasoning_effort: critic_binding.reasoning_effort.clone(),
                     task_goal: req.task.clone(),
                     contract_files: contract_files.clone(),
                     final_diff_summary: format!(
@@ -2629,6 +2662,8 @@ impl OrganismCoordinator {
                 model_id: critic_model,
                 element_tier: critic_tier,
                 coulomb_ignited: false,
+                pool_name: critic_binding.pool_name,
+                locality: Some(critic_binding.locality),
                 tokens_used: verdict.tokens_used,
             });
             verdict.coherence_score
@@ -2734,13 +2769,17 @@ impl OrganismCoordinator {
         }
 
         let role = inp.role;
-        let element_tier = inp.element_tier;
-        let model_id = inp.model_id;
+        let binding = inp.binding;
+        let element_tier = binding.tier;
+        let model_id = binding.model_id.clone();
         let coulomb_ignited = inp.coulomb_ignited;
+        let base_temp = binding
+            .temperature
+            .unwrap_or(self.config.llm.default_temperature);
         let temp = if inp.is_quarantined {
-            (self.config.llm.default_temperature - 0.15).max(0.0)
+            (base_temp - 0.15).max(0.0)
         } else {
-            self.config.llm.default_temperature
+            base_temp
         };
 
         // 2. Octant::RfCavity
@@ -2784,6 +2823,9 @@ impl OrganismCoordinator {
             upstream_delta_skeletons: inp.upstream_delta_skeletons,
             focus_files: BTreeMap::new(),
             s4_binding_ruling: inp.s4_binding_ruling,
+            pool_name: binding.pool_name.clone(),
+            max_output_tokens_override: binding.max_output_tokens,
+            reasoning_effort: binding.reasoning_effort.clone(),
         };
 
         let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -2805,6 +2847,8 @@ impl OrganismCoordinator {
             model_id,
             element_tier,
             coulomb_ignited,
+            pool_name: binding.pool_name,
+            locality: Some(binding.locality),
             tokens_used: rf.tokens_used,
         });
 
@@ -3783,13 +3827,10 @@ impl OrganismCoordinator {
             .await
             .unwrap_or_default();
 
-        let (s4_tier, s4_model_ref) = reaction_plan.select_role_tier_and_model(
-            ModelRole::System4Architect,
-            false,
-            false,
-            false,
-        );
-        let model_id = s4_model_ref.to_string();
+        let s4_binding =
+            reaction_plan.select_role_binding(ModelRole::System4Architect, false, false, false);
+        let s4_tier = s4_binding.tier;
+        let model_id = s4_binding.model_id.clone();
         self.emit(HadronEvent::OctantEntered {
             run_id,
             particle_id: contract_particle.id,
@@ -3809,6 +3850,9 @@ impl OrganismCoordinator {
 
         let s4_req = System4Request {
             model_id: model_id.clone(),
+            pool_name: s4_binding.pool_name.clone(),
+            max_output_tokens_override: s4_binding.max_output_tokens,
+            reasoning_effort: s4_binding.reasoning_effort.clone(),
             task_goal: task_goal.to_string(),
             contract_epoch: bunch.contract_epoch,
             contract_files: contract_files.clone(),
@@ -3835,6 +3879,8 @@ impl OrganismCoordinator {
             model_id,
             element_tier: s4_tier,
             coulomb_ignited: false,
+            pool_name: s4_binding.pool_name,
+            locality: Some(s4_binding.locality),
             tokens_used: s4_resp.tokens_used,
         });
 
@@ -4353,7 +4399,7 @@ impl OrganismCoordinator {
                 let effective_contracts =
                     build_effective_contract_files(p, contract_files, &bunch.sub_contracts);
                 let s4_binding_ruling = p.pending_s4_ruling.take();
-                let (role, selected_tier, selected_model, coulomb_ignited, coulomb_event) =
+                let (role, selected_binding, coulomb_ignited, coulomb_event) =
                     evaluate_ps_particle_tier_selection(
                         p,
                         reaction_plan,
@@ -4370,8 +4416,8 @@ impl OrganismCoordinator {
                         ring: RingKind::Ps,
                         orbit: p.orbit_count,
                         from_tier,
-                        to_tier: selected_tier,
-                        model_id: selected_model.clone(),
+                        to_tier: selected_binding.tier,
+                        model_id: selected_binding.model_id.clone(),
                         trigger,
                     });
                 }
@@ -4389,8 +4435,7 @@ impl OrganismCoordinator {
                     prompt_owned_files,
                     effective_contracts,
                     role,
-                    element_tier: selected_tier,
-                    model_id: selected_model,
+                    binding: selected_binding,
                     coulomb_ignited,
                     s4_binding_ruling,
                     repo_skeleton_summary: skeleton
@@ -5099,17 +5144,21 @@ impl OrganismCoordinator {
                 && luminosity >= self.config.rings.sps.min_luminosity
                 && col.ast_audit.betrayals.is_empty()
             {
-                let (critic_tier, critic_model_ref) = reaction_plan.select_role_tier_and_model(
+                let critic_binding = reaction_plan.select_role_binding(
                     ModelRole::CoherenceCritic,
                     false,
                     false,
                     false,
                 );
-                let critic_model = critic_model_ref.to_string();
+                let critic_tier = critic_binding.tier;
+                let critic_model = critic_binding.model_id.clone();
                 let verdict = self
                     .llm
                     .evaluate_coherence(&CoherenceRequest {
                         model_id: critic_model.clone(),
+                        pool_name: critic_binding.pool_name.clone(),
+                        max_output_tokens_override: critic_binding.max_output_tokens,
+                        reasoning_effort: critic_binding.reasoning_effort.clone(),
                         task_goal: req.task.clone(),
                         contract_files: combined_contracts,
                         final_diff_summary: format!(
@@ -5129,6 +5178,8 @@ impl OrganismCoordinator {
                     model_id: critic_model,
                     element_tier: critic_tier,
                     coulomb_ignited: false,
+                    pool_name: critic_binding.pool_name,
+                    locality: Some(critic_binding.locality),
                     tokens_used: verdict.tokens_used,
                 });
                 verdict.coherence_score
@@ -5281,17 +5332,17 @@ impl OrganismCoordinator {
         let up_contracts_snapshot = up_stage.contract_files.clone();
         let up_contract_pid = up_stage.bunch.contract_particle_id;
 
-        let (s4_tier, s4_model_ref) = reaction_plan.select_role_tier_and_model(
-            ModelRole::System4Architect,
-            false,
-            false,
-            false,
-        );
-        let s4_model = s4_model_ref.to_string();
+        let s4_binding =
+            reaction_plan.select_role_binding(ModelRole::System4Architect, false, false, false);
+        let s4_tier = s4_binding.tier;
+        let s4_model = s4_binding.model_id.clone();
         let s4_resp = self
             .llm
             .arbitrate_cross_crate_system4(&CrossCrateSystem4Request {
                 model_id: s4_model.clone(),
+                pool_name: s4_binding.pool_name.clone(),
+                max_output_tokens_override: s4_binding.max_output_tokens,
+                reasoning_effort: s4_binding.reasoning_effort.clone(),
                 task_goal: task_goal.to_string(),
                 upstream_package: petition.upstream_package.clone(),
                 upstream_crate_rel_dir: up_crate_rel_dir,
@@ -5316,6 +5367,8 @@ impl OrganismCoordinator {
             model_id: s4_model,
             element_tier: s4_tier,
             coulomb_ignited: false,
+            pool_name: s4_binding.pool_name,
+            locality: Some(s4_binding.locality),
             tokens_used: s4_resp.tokens_used,
         });
 
@@ -5463,14 +5516,14 @@ impl OrganismCoordinator {
 
                 for attempt in 0..=2u32 {
                     if attempt > 0 {
-                        let (matter_tier, matter_model_ref) = reaction_plan
-                            .select_role_tier_and_model(
-                                ModelRole::MatterCoder,
-                                false,
-                                attempt >= 2 && reaction_plan.topology.has_coulomb_upshift(),
-                                false,
-                            );
-                        let matter_model = matter_model_ref.to_string();
+                        let matter_binding = reaction_plan.select_role_binding(
+                            ModelRole::MatterCoder,
+                            false,
+                            attempt >= 2 && reaction_plan.topology.has_coulomb_upshift(),
+                            false,
+                        );
+                        let matter_tier = matter_binding.tier;
+                        let matter_model = matter_binding.model_id.clone();
                         for mp in up_stage
                             .particles
                             .iter()
@@ -5487,7 +5540,9 @@ impl OrganismCoordinator {
                             let ctx = RfPromptContext {
                                 role: ModelRole::MatterCoder,
                                 model_id: matter_model.clone(),
-                                temperature: self.config.llm.default_temperature,
+                                temperature: matter_binding
+                                    .temperature
+                                    .unwrap_or(self.config.llm.default_temperature),
                                 diff_line_cap: self.config.vsm.initial_diff_line_cap,
                                 task_goal: task_goal.to_string(),
                                 module_name: mp.module_name.clone(),
@@ -5512,6 +5567,9 @@ impl OrganismCoordinator {
                                 upstream_delta_skeletons: None,
                                 focus_files: BTreeMap::new(),
                                 s4_binding_ruling: Some(ruling_banner.clone()),
+                                pool_name: matter_binding.pool_name.clone(),
+                                max_output_tokens_override: matter_binding.max_output_tokens,
+                                reasoning_effort: matter_binding.reasoning_effort.clone(),
                             };
                             let rf = self.llm.execute_rf_impulse(&ctx).await?;
                             *agg_tokens += u64::from(rf.tokens_used);
@@ -5526,6 +5584,8 @@ impl OrganismCoordinator {
                                 element_tier: matter_tier,
                                 coulomb_ignited: attempt >= 2
                                     && reaction_plan.topology.has_coulomb_upshift(),
+                                pool_name: matter_binding.pool_name.clone(),
+                                locality: Some(matter_binding.locality),
                                 tokens_used: rf.tokens_used,
                             });
                             let _ = self
@@ -6093,8 +6153,7 @@ struct PsOrbitInput {
     prompt_owned_files: BTreeMap<PathBuf, String>,
     effective_contracts: BTreeMap<PathBuf, String>,
     role: ModelRole,
-    element_tier: ElementTier,
-    model_id: String,
+    binding: ResolvedTierBinding,
     coulomb_ignited: bool,
     s4_binding_ruling: Option<String>,
     repo_skeleton_summary: Option<String>,
@@ -6108,8 +6167,7 @@ fn evaluate_ps_particle_tier_selection(
     min_focus: f32,
 ) -> (
     ModelRole,
-    ElementTier,
-    String,
+    ResolvedTierBinding,
     bool,
     Option<(ElementTier, String)>,
 ) {
@@ -6152,20 +6210,19 @@ fn evaluate_ps_particle_tier_selection(
         && downshift_requested
         && p.energy.kinetic >= 1.0
         && p.energy.focus < min_focus;
-    let (selected_tier, selected_model) = reaction_plan.select_role_tier_and_model(
+    let selected_binding = reaction_plan.select_role_binding(
         role,
         p.polarity == Polarity::Antimatter,
         coulomb_ignited,
         polish_downshift_eligible,
     );
-    p.current_element_tier = Some(selected_tier);
+    p.current_element_tier = Some(selected_binding.tier);
     if coulomb_ignited {
         p.coulomb_attempts_on_fingerprint += 1;
     }
     (
         role,
-        selected_tier,
-        selected_model.to_string(),
+        selected_binding,
         coulomb_ignited,
         coulomb_trigger.map(|t| (ground_tier, t)),
     )
@@ -8248,5 +8305,243 @@ mod tests {
             }
         }
         assert_eq!(fallback_src.as_deref(), Some("llm_fallback"));
+    }
+
+    #[tokio::test]
+    async fn hybrid_multi_pool_oxygen_coulomb_rescues_local_helium_to_cloud_carbon_and_relaxes() {
+        use crate::config::EndpointLocality;
+        use async_trait::async_trait;
+
+        #[derive(Default)]
+        struct HybridPoolSimLlm {
+            ps_matter_calls: std::sync::atomic::AtomicU32,
+            sps_healer_calls: std::sync::atomic::AtomicU32,
+            probed_pools: Mutex<Vec<Option<String>>>,
+        }
+
+        #[async_trait]
+        impl LlmPort for HybridPoolSimLlm {
+            async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+                self.list_pool_models(None).await
+            }
+
+            async fn list_pool_models(
+                &self,
+                pool_name: Option<&str>,
+            ) -> Result<Vec<ModelDescriptor>> {
+                self.probed_pools
+                    .lock()
+                    .unwrap()
+                    .push(pool_name.map(str::to_string));
+                match pool_name {
+                    Some("local_router") => Ok(vec![ModelDescriptor {
+                        id: "qwen3-coder-30b-a3b".into(),
+                        display_name: None,
+                        provider: crate::config::ProviderKind::OpenAiCompat,
+                        owned_by: Some("vllm".into()),
+                    }]),
+                    None => Ok(vec![
+                        ModelDescriptor {
+                            id: "gemini-helium".into(),
+                            display_name: None,
+                            provider: crate::config::ProviderKind::Gemini,
+                            owned_by: Some("google".into()),
+                        },
+                        ModelDescriptor {
+                            id: "gemini-4-carbon".into(),
+                            display_name: None,
+                            provider: crate::config::ProviderKind::Gemini,
+                            owned_by: Some("google".into()),
+                        },
+                    ]),
+                    other => Err(HadronError::Config(format!("unexpected pool {other:?}"))),
+                }
+            }
+
+            async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+                match (ctx.ring, ctx.role) {
+                    (RingKind::Linac, ModelRole::SpecArchitect) => {
+                        assert_eq!(ctx.pool_name, None);
+                        assert_eq!(ctx.model_id, "gemini-4-carbon");
+                        SimLlm.execute_rf_impulse(ctx).await
+                    }
+                    (RingKind::Ps, ModelRole::AntimatterFalsifier) => {
+                        assert_eq!(ctx.pool_name.as_deref(), Some("local_router"));
+                        assert_eq!(ctx.model_id, "qwen3-coder-30b-a3b");
+                        SimLlm.execute_rf_impulse(ctx).await
+                    }
+                    (RingKind::Ps, ModelRole::MatterCoder | ModelRole::Healer) => {
+                        let n = self
+                            .ps_matter_calls
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let content = match n {
+                            0 => {
+                                assert_eq!(ctx.pool_name.as_deref(), Some("local_router"));
+                                assert_eq!(ctx.model_id, "qwen3-coder-30b-a3b");
+                                "pub fn add(a: u32, b: u32) -> u32 { a + b } // COMPILE_ERR_V1"
+                            }
+                            1 => {
+                                assert_eq!(ctx.pool_name.as_deref(), Some("local_router"));
+                                assert_eq!(ctx.model_id, "qwen3-coder-30b-a3b");
+                                "pub fn add(a: u32, b: u32) -> u32 { a + b } // COMPILE_ERR_V2"
+                            }
+                            2 => {
+                                // Coulomb rescue tunnels across pools to Cloud Gemini Carbon!
+                                assert_eq!(ctx.pool_name, None);
+                                assert_eq!(ctx.model_id, "gemini-4-carbon");
+                                "pub fn add(a: u32, b: u32) -> u32 { a + b + 1 } // LOW_FOCUS BUGGY_V1"
+                            }
+                            _ => {
+                                // Immediate ground-state relaxation back to local_router Helium!
+                                assert_eq!(ctx.pool_name.as_deref(), Some("local_router"));
+                                assert_eq!(ctx.model_id, "qwen3-coder-30b-a3b");
+                                "pub fn add(a: u32, b: u32) -> u32 { a + b + 1 } // BUGGY_V1"
+                            }
+                        };
+                        Ok(RfImpulseResponse {
+                            summary: format!("Hybrid PS step {n}"),
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/impl_mod.rs"),
+                                content: content.to_string(),
+                            }],
+                            delete_files: Vec::new(),
+                            bunch_plan: None,
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 180,
+                        })
+                    }
+                    (RingKind::Sps, ModelRole::Healer) => {
+                        let n = self
+                            .sps_healer_calls
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let content = match n {
+                            0 => {
+                                assert_eq!(ctx.pool_name.as_deref(), Some("local_router"));
+                                "pub fn add(a: u32, b: u32) -> u32 { a + b + 2 } // BUGGY_V1_STILL"
+                            }
+                            _ => {
+                                assert_eq!(ctx.pool_name, None);
+                                assert_eq!(ctx.model_id, "gemini-4-carbon");
+                                "pub fn add(a: u32, b: u32) -> u32 { a + b }"
+                            }
+                        };
+                        Ok(RfImpulseResponse {
+                            summary: "Hybrid SPS repair".into(),
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/impl_mod.rs"),
+                                content: content.to_string(),
+                            }],
+                            delete_files: Vec::new(),
+                            bunch_plan: None,
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            tokens_used: 240,
+                        })
+                    }
+                    _ => SimLlm.execute_rf_impulse(ctx).await,
+                }
+            }
+
+            async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict> {
+                assert_eq!(req.pool_name, None);
+                assert_eq!(req.model_id, "gemini-4-carbon");
+                Ok(CoherenceVerdict {
+                    coherence_score: 0.96,
+                    rationale: "Hybrid local+cloud extracted cleanly".into(),
+                    tokens_used: 90,
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let toml_src = format!(
+            r#"
+            data_dir = "{}"
+
+            [llm]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            default_model = "gemini-helium"
+
+            [llm.pools.local_router]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:8888/v1"
+            locality = "local"
+            max_concurrent = 2
+
+            [topology]
+            default_reaction = "oxygen"
+            coulomb_barrier_attempts = 2
+
+            [topology.elements.helium]
+            pool = "local_router"
+            model = "qwen3-coder-30b-a3b"
+            reasoning_effort = "medium"
+            "#,
+            tmp.path().join("hadron_data").display()
+        );
+        let cfg = HadronConfig::from_toml_str(&toml_src).unwrap();
+        let llm = Arc::new(HybridPoolSimLlm::default());
+        let bus = Arc::new(BroadcastEventBus::default());
+        let mut rx = bus.subscribe();
+        let coord = OrganismCoordinator::new(
+            cfg,
+            Arc::new(SimMemory::default()),
+            Arc::new(CoulombOxygenSimSandbox),
+            llm.clone(),
+            bus,
+        );
+
+        let rep = coord
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Hybrid local+cloud Coulomb rescue test".into(),
+                workspace_path: tmp.path().join("ws"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
+                focus_paths: Vec::new(),
+                reaction: Some("oxygen".into()),
+            })
+            .await
+            .unwrap();
+        assert!(rep.extracted);
+
+        // Both reachable pools (`None` + `Some("local_router")`) must have been probed at `t = 0`!
+        let mut probed = llm.probed_pools.lock().unwrap().clone();
+        probed.sort();
+        assert_eq!(probed, vec![None, Some("local_router".to_string())]);
+
+        // Verify emitted `RfImpulseCompleted` carries exact `pool_name` & `locality`
+        let mut local_impulses = 0usize;
+        let mut cloud_impulses = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if let HadronEvent::RfImpulseCompleted {
+                pool_name,
+                locality,
+                element_tier,
+                ..
+            } = ev
+            {
+                match element_tier {
+                    ElementTier::Helium => {
+                        assert_eq!(pool_name.as_deref(), Some("local_router"));
+                        assert_eq!(locality, Some(EndpointLocality::Local));
+                        local_impulses += 1;
+                    }
+                    ElementTier::Carbon => {
+                        assert_eq!(pool_name, None);
+                        assert_eq!(locality, Some(EndpointLocality::Cloud));
+                        cloud_impulses += 1;
+                    }
+                    other => panic!("unexpected tier {other:?}"),
+                }
+            }
+        }
+        assert!(local_impulses >= 4 && cloud_impulses >= 3);
     }
 }

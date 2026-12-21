@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-use crate::config::ModelRole;
+use crate::config::{EndpointLocality, ModelRole};
 use crate::error::{HadronError, Result};
 use crate::topology::ElementTier;
 use crate::wavefront::CrateTargetKind;
@@ -904,6 +904,10 @@ pub enum HadronEvent {
         element_tier: ElementTier,
         #[serde(default)]
         coulomb_ignited: bool,
+        #[serde(default)]
+        pool_name: Option<String>,
+        #[serde(default)]
+        locality: Option<EndpointLocality>,
         tokens_used: u32,
     },
     SuperBunchPlanned {

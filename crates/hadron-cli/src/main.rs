@@ -12,7 +12,8 @@ use hadron_core::{
     BroadcastEventBus, ElementTier, EventSink, FlightTailReader, HadronConfig, HadronEvent,
     HudState, LandlockStatus, LlmPort, MemoryScope, OrganismCoordinator, ProviderKind, RecallQuery,
     RingKind, RunRequest, SandboxPort, build_run_dossier, list_run_snapshots, load_run_snapshot,
-    resolve_and_validate_reaction_plan, resolve_flight_jsonl_path, save_run_snapshot,
+    reachable_reaction_pools, resolve_and_validate_multi_pool_reaction_plan,
+    resolve_flight_jsonl_path, save_run_snapshot,
 };
 use hadron_llm::MultiProviderLlmClient;
 use hadron_sandbox::LocalSandboxAdapter;
@@ -572,16 +573,51 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
         _ => "UNSET (loopback/local endpoints still usable)".to_string(),
     };
     println!(
-        "  {} {:<14} provider={} base_url={} model={} reaction={} {}=[{}]",
+        "  {} {:<14} provider={} base_url={} locality={} model={} reaction={} {}=[{}]",
         "•".cyan(),
         "rf-cavity",
         cfg.llm.provider.as_str(),
         cfg.llm.base_url,
+        cfg.llm.default_pool_config().effective_locality().as_str(),
         cfg.llm.default_model,
         cfg.topology.default_reaction,
         cfg.llm.api_key_env,
         key_status
     );
+    for (pool_name, pool_cfg) in &cfg.llm.pools {
+        let pool_key_label = pool_cfg
+            .api_key_env
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("<none>");
+        let pool_key_status = match pool_cfg
+            .api_key_env
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|k| std::env::var(k).ok())
+        {
+            Some(val) if !val.trim().is_empty() => {
+                format!("SET ({} chars){}", val.trim().len(), env_file_note)
+            }
+            _ => "UNSET (optional on local/loopback)".to_string(),
+        };
+        let cap_label = pool_cfg
+            .max_concurrent
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unbounded".to_string());
+        println!(
+            "  {} {:<14} name={} provider={} base_url={} locality={} max_concurrent={} {}=[{}]",
+            "•".cyan(),
+            "rf-pool",
+            pool_name,
+            pool_cfg.provider.as_str(),
+            pool_cfg.base_url,
+            pool_cfg.effective_locality().as_str(),
+            cap_label,
+            pool_key_label,
+            pool_key_status
+        );
+    }
     Ok(())
 }
 
@@ -601,14 +637,52 @@ async fn cmd_models(cfg: &HadronConfig) -> Result<()> {
     );
 
     let client = MultiProviderLlmClient::new(cfg.llm.clone())?;
-    let models = client.list_models().await?;
-    if let Ok(plan) = resolve_and_validate_reaction_plan(&cfg.llm, &cfg.topology, None, &models) {
+    let mut pools_to_query = reachable_reaction_pools(&cfg.llm, &cfg.topology, None)
+        .unwrap_or_else(|_| std::collections::BTreeSet::from([None]));
+    pools_to_query.insert(None);
+    for name in cfg.llm.pools.keys() {
+        pools_to_query.insert(Some(name.clone()));
+    }
+
+    let mut by_pool = std::collections::BTreeMap::new();
+    for pool_opt in &pools_to_query {
+        match client.list_pool_models(pool_opt.as_deref()).await {
+            Ok(list) => {
+                by_pool.insert(pool_opt.clone(), list);
+            }
+            Err(e) if pool_opt.is_none() => return Err(e.into()),
+            Err(e) => {
+                println!(
+                    "  {} pool `{}` discovery warning: {}",
+                    "!".yellow(),
+                    pool_opt.as_deref().unwrap_or("default"),
+                    e
+                );
+            }
+        }
+    }
+
+    let models = by_pool.get(&None).cloned().unwrap_or_default();
+    if let Ok(plan) =
+        resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &by_pool)
+    {
         let bindings: Vec<String> = ElementTier::ALL
             .into_iter()
             .filter_map(|t| {
-                plan.tier_models
-                    .get(&t)
-                    .map(|m| format!("{}(Z={})=`{m}`", t.symbol(), t.atomic_number()))
+                plan.tier_bindings.get(&t).map(|b| {
+                    let pool_tag = b
+                        .pool_name
+                        .as_deref()
+                        .map(|p| format!("@{p}:{}", b.locality.as_str()))
+                        .unwrap_or_else(|| format!("@default:{}", b.locality.as_str()));
+                    format!(
+                        "{}(Z={})=`{}`{}",
+                        t.symbol(),
+                        t.atomic_number(),
+                        b.model_id,
+                        pool_tag
+                    )
+                })
             })
             .collect();
         println!(

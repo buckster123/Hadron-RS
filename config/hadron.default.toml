@@ -1,4 +1,4 @@
-# Hadron-RS Default Configuration (v0.2)
+# Hadron-RS Default Configuration (v0.9)
 # Override via ~/.config/hadron/config.toml, project .hadron/config.toml, or HADRON_* env vars.
 
 data_dir = "~/.local/share/hadron"
@@ -26,6 +26,24 @@ default_model = "default"
 allow_tier_downshift = false
 default_temperature = 0.2
 max_output_tokens = 65536
+# Optional locality ("cloud" | "local") & pool-level concurrency cap on the default `[llm]` endpoint:
+# locality = "local"
+# max_concurrent = 4
+
+# Optional named multi-provider RF pools (`D21`) bound per `ElementTier` in `[topology.elements.<tier>]`:
+# [llm.pools.cloud_gemini]
+# provider = "gemini"
+# base_url = "https://generativelanguage.googleapis.com/v1beta"
+# api_key_env = "GEMINI_API_KEY"
+# locality = "cloud"
+# max_concurrent = 4
+#
+# [llm.pools.local_router]
+# provider = "openai_compat"
+# base_url = "http://127.0.0.1:8888/v1"
+# api_key_env = "APEX_ROUTER_KEY"
+# locality = "local"
+# max_concurrent = 2
 
 [topology]
 # Nucleosynthesis reaction preset (`D18`): "triple_alpha" (default 100% Helium/default_model),
@@ -39,12 +57,20 @@ coulomb_barrier_attempts = 2
 verify_ignition_models = true
 
 [topology.elements]
-# Optional explicit model slug bindings per nuclear tier (auto-discovered on Gemini `/v1beta/models`):
+# Optional explicit model slug OR per-tier pool table bindings (`D18` & `D21`):
 # hydrogen = "gemini-4-hydrogen"
 # helium   = "gemini-helium"
 # carbon   = "gemini-4-carbon"
 # neon     = "gemini-4-neon"
 # argon    = "gemini-4-argon"
+#
+# Hybrid local + cloud example (`[topology.elements.helium]`):
+# [topology.elements.helium]
+# pool = "local_router"
+# model = "qwen3-coder-30b-a3b"
+# temperature = 0.2
+# max_output_tokens = 32768
+# reasoning_effort = "medium"
 
 [rings.linac]
 max_orbits = 4
