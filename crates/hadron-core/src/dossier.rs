@@ -159,6 +159,16 @@ pub struct RunDossier {
     pub total_orbits: u32,
     pub total_tokens: u64,
     #[serde(default)]
+    pub cloud_tokens: u64,
+    #[serde(default)]
+    pub local_tokens: u64,
+    #[serde(default)]
+    pub local_offload_pct: f64,
+    #[serde(default)]
+    pub pool_tokens: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub first_pass_sps_collision: Option<bool>,
+    #[serde(default)]
     pub coulomb_ignitions: u64,
     #[serde(default)]
     pub cross_crate_backtracks: u64,
@@ -192,6 +202,11 @@ impl RunDossier {
                 extracted: false,
                 total_orbits: 0,
                 total_tokens: 0,
+                cloud_tokens: 0,
+                local_tokens: 0,
+                local_offload_pct: 0.0,
+                pool_tokens: BTreeMap::new(),
+                first_pass_sps_collision: None,
                 coulomb_ignitions: 0,
                 cross_crate_backtracks: 0,
                 elapsed_ms: 0,
@@ -233,6 +248,8 @@ impl RunDossier {
         let mut pkg_wavefronts: BTreeMap<String, PackageWavefrontEntry> = BTreeMap::new();
         let mut wf_planner_source: Option<String> = None;
         let mut wf_package_scores: BTreeMap<String, f32> = BTreeMap::new();
+        let mut pool_tokens: BTreeMap<String, u64> = BTreeMap::new();
+        let mut first_pass_sps_collision: Option<bool> = None;
         let mut min_ts: Option<DateTime<Utc>> = None;
         let mut max_ts: Option<DateTime<Utc>> = None;
         let mut saw_run_started = false;
@@ -343,11 +360,15 @@ impl RunDossier {
                 }
                 HadronEvent::DetectorCompleted {
                     bunch_id,
+                    ring,
                     passed,
                     passed_tests,
                     ..
                 } => {
                     rm.detector_count = rm.detector_count.saturating_add(1);
+                    if *ring == RingKind::Sps && first_pass_sps_collision.is_none() {
+                        first_pass_sps_collision = Some(*passed);
+                    }
                     if *passed
                         && let Some(bid) = bunch_id
                         && let Some(pkg) = bunch_to_pkg.get(bid)
@@ -406,14 +427,24 @@ impl RunDossier {
                 }
                 HadronEvent::RfImpulseCompleted {
                     element_tier,
+                    pool_name,
                     tokens_used,
                     ..
                 } => {
                     saw_rf_completed = true;
                     last_rf_tier = Some(*element_tier);
+                    let tok = u64::from(*tokens_used);
                     let slot = &mut tier_acc[element_tier.index()];
                     slot.impulses = slot.impulses.saturating_add(1);
-                    slot.tokens = slot.tokens.saturating_add(u64::from(*tokens_used));
+                    slot.tokens = slot.tokens.saturating_add(tok);
+                    let pool_key = pool_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("default")
+                        .to_string();
+                    let p_slot = pool_tokens.entry(pool_key).or_insert(0);
+                    *p_slot = p_slot.saturating_add(tok);
                 }
                 HadronEvent::CerebroActivity { op, detail, .. } => {
                     cerebro.total_ops = cerebro.total_ops.saturating_add(1);
@@ -536,6 +567,18 @@ impl RunDossier {
                 .then_with(|| a.package_name.cmp(&b.package_name))
         });
 
+        let mut cloud_tokens = hud.cloud_tokens;
+        let local_tokens = hud.local_tokens;
+        if cloud_tokens == 0 && local_tokens == 0 && hud.total_tokens > 0 {
+            cloud_tokens = hud.total_tokens;
+        }
+        let loc_denom = u128::from(cloud_tokens) + u128::from(local_tokens);
+        let local_offload_pct = if loc_denom > 0 {
+            (local_tokens as f64 / loc_denom as f64) * 100.0
+        } else {
+            0.0
+        };
+
         Self {
             run_id: hud.run_id.or_else(|| envelopes.first().map(|e| e.run_id)),
             task: if saw_run_started {
@@ -549,6 +592,11 @@ impl RunDossier {
             extracted: hud.phase == HudRunPhase::Extracted,
             total_orbits: hud.total_orbits.max(ring_orbits),
             total_tokens: hud.total_tokens,
+            cloud_tokens,
+            local_tokens,
+            local_offload_pct,
+            pool_tokens,
+            first_pass_sps_collision,
             coulomb_ignitions: total_coulomb_ignitions,
             cross_crate_backtracks,
             elapsed_ms,
@@ -596,6 +644,13 @@ impl RunDossier {
         let _ = writeln!(out, "- **Extracted**: `{}`", self.extracted);
         let _ = writeln!(out, "- **Total Orbits**: `{}`", self.total_orbits);
         let _ = writeln!(out, "- **Total Tokens**: `{}`", self.total_tokens);
+        if self.cloud_tokens > 0 || self.local_tokens > 0 {
+            let _ = writeln!(
+                out,
+                "- **Cloud / Local Tokens**: `{} / {}` (`{:.1}%` local offload)",
+                self.cloud_tokens, self.local_tokens, self.local_offload_pct
+            );
+        }
         let _ = writeln!(out, "- **Coulomb Ignitions**: `{}`", self.coulomb_ignitions);
         if !self.wavefronts.is_empty() || self.cross_crate_backtracks > 0 {
             let _ = writeln!(

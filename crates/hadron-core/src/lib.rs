@@ -3,6 +3,7 @@
 //!
 //! Stdio invariant: this crate never writes to `stdout`. All diagnostic events use `tracing`.
 
+pub mod bench;
 pub mod compare;
 pub mod config;
 pub mod coordinator;
@@ -21,6 +22,11 @@ pub mod topology;
 pub mod vsm;
 pub mod wavefront;
 
+pub use bench::{
+    BenchAdapterPorts, BenchCellSummary, BenchDryRunEntry, BenchDryRunPlan, BenchMatrixCell,
+    BenchSuiteReport, BenchSuiteSpec, BenchTaskSpec, BenchTrialOutcome, PlannedBenchTrial,
+    execute_bench_suite, materialize_bench_scratch_workspace, sanitize_bench_slug,
+};
 pub use compare::{
     ElementCrossSectionDelta, RingComparisonBreakdown, RingMetricsDelta, RunComparison,
     compare_run_dossiers,

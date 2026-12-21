@@ -112,7 +112,7 @@ fn assert_empty_digest_payload(payload: &Value) {
     for expected in [
         "# Hadron-RS Fleet Digest",
         "## Reaction Breakdown",
-        "| Reaction | Runs | Extracted | Mean Composite | Tokens | Orbits | Coulomb Ignitions |",
+        "| Reaction | Runs | Extracted | Extraction Rate | Extracted E_comp | Mean Tokens (Extr) | Mean Orbits (Extr) | Tokens | Orbits | Coulomb Ignitions |",
         "## Isotope Breakdown",
         "| Element | Z | Impulses | Tokens | Coulomb Ignitions | Skills Minted |",
     ] {

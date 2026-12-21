@@ -35,7 +35,7 @@ fn assert_markdown_schema(md: &str) {
     );
     assert!(
         md.contains(
-            "| Reaction | Runs | Extracted | Mean Composite | Tokens | Orbits | Coulomb Ignitions |"
+            "| Reaction | Runs | Extracted | Extraction Rate | Extracted E_comp | Mean Tokens (Extr) | Mean Orbits (Extr) | Tokens | Orbits | Coulomb Ignitions |"
         ),
         "missing reaction table header in markdown:\n{md}"
     );
@@ -155,7 +155,12 @@ fn digest_empty_data_dir_emits_deterministic_pretty_json() {
     let expected_keys: BTreeSet<&str> = [
         "total_runs",
         "extracted_runs",
+        "extraction_rate",
         "total_tokens",
+        "cloud_tokens",
+        "local_tokens",
+        "local_offload_pct",
+        "unclassified_tokens",
         "total_orbits",
         "total_coulomb_ignitions",
         "total_cross_crate_backtracks",
