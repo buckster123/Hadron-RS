@@ -3153,3 +3153,451 @@ async fn real_rustc_d14_1_fast_paths_test_overflow_and_defensive_matter_edit_esc
         "`frame_mod` Antimatter must have Turn 1 assertion-hollowing rolled back by S3* and succeed on Turn 2!"
     );
 }
+
+#[tokio::test]
+async fn real_rustc_cno_cycle_hybrid_oxygen_routes_local_hydrogen_matter_cloud_helium_antimatter_and_429_retry_delay_cooldown()
+ {
+    use axum::{
+        Json, Router,
+        extract::{Path as AxumPath, State},
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use hadron_core::{
+        ElementTier, HadronConfig, OrganismCoordinator, RingKind, RunDossier, RunRequest,
+        read_flight_events_since,
+    };
+    use hadron_llm::MultiProviderLlmClient;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("cno_crate");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::write(
+        repo_dir.join("Cargo.toml"),
+        "[package]\nname = \"cno-crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "pub fn placeholder() {}\n").unwrap();
+
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "test@hadron.local"][..],
+        &["config", "user.name", "HadronTest"][..],
+        &["add", "."][..],
+        &["commit", "-m", "baseline"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo_dir)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    #[derive(Default)]
+    struct CnoMockState {
+        local_429_emitted: AtomicUsize,
+        local_matter_ps_calls: AtomicUsize,
+        local_matter_healer_calls: AtomicUsize,
+        cloud_carbon_calls: AtomicUsize,
+        cloud_helium_ps_antimatter_calls: AtomicUsize,
+        cloud_helium_sps_antimatter_heals: AtomicUsize,
+    }
+
+    let state = Arc::new(CnoMockState::default());
+
+    // 1. Local Hydrogen (`light_helium`) pool hosting `gemma-4-31b-it`, emitting one Google RPC
+    // `RetryInfo.retryDelay = "1s"` HTTP 429 on first Matter request to verify pool-wide cooldown.
+    let local_state = state.clone();
+    let local_app = Router::new()
+        .route(
+            "/v1beta/models",
+            get(|| async {
+                Json(json!({
+                    "models": [{
+                        "name": "models/gemma-4-31b-it",
+                        "displayName": "Gemma 4 31B IT",
+                        "supportedGenerationMethods": ["generateContent"]
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/v1beta/models/{action}",
+            post(
+                |AxumPath(action): AxumPath<String>,
+                 State(st): State<Arc<CnoMockState>>,
+                 Json(body): Json<Value>| async move {
+                    assert!(
+                        action.starts_with("gemma-4-31b-it:"),
+                        "expected Hydrogen local pool to invoke gemma-4-31b-it, got {action}"
+                    );
+                    if st.local_429_emitted.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let err_body = json!({
+                            "error": {
+                                "code": 429,
+                                "message": "Quota exceeded for gemma-4-31b-it input tokens per minute.",
+                                "status": "RESOURCE_EXHAUSTED",
+                                "details": [{
+                                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                    "retryDelay": "1s"
+                                }]
+                            }
+                        });
+                        return (StatusCode::TOO_MANY_REQUESTS, Json(err_body)).into_response();
+                    }
+
+                    let sys = body["systemInstruction"]["parts"][0]["text"]
+                        .as_str()
+                        .unwrap_or("");
+                    let usr = body["contents"][0]["parts"][0]["text"]
+                        .as_str()
+                        .unwrap_or("");
+                    assert!(
+                        !sys.contains("AntimatterFalsifier"),
+                        "cno_cycle must NEVER route Antimatter to local Hydrogen pool!"
+                    );
+
+                    let resp_obj = if sys.contains("HealerAgent") {
+                        st.local_matter_healer_calls.fetch_add(1, Ordering::SeqCst);
+                        assert!(usr.contains("## Module: `beta`"));
+                        json!({
+                            "summary": "src/beta.rs already satisfies hex contract `CNO-{n:04X}`",
+                            "files": [],
+                            "contract_compliant": true
+                        })
+                    } else if usr.contains("## Module: `alpha`") {
+                        st.local_matter_ps_calls.fetch_add(1, Ordering::SeqCst);
+                        json!({
+                            "summary": "alpha saturating double",
+                            "files": [{
+                                "path": "src/alpha.rs",
+                                "content": "// SECRET_CNO_MATTER\npub fn double(x: u32) -> u32 {\n    x.saturating_mul(2)\n}\n"
+                            }]
+                        })
+                    } else {
+                        st.local_matter_ps_calls.fetch_add(1, Ordering::SeqCst);
+                        json!({
+                            "summary": "beta uppercase 4-hex code",
+                            "files": [{
+                                "path": "src/beta.rs",
+                                "content": "// SECRET_CNO_MATTER\npub fn encode_code(n: u16) -> String {\n    format!(\"CNO-{n:04X}\")\n}\n"
+                            }]
+                        })
+                    };
+
+                    let text = serde_json::to_string(&resp_obj).unwrap();
+                    let frame = json!({
+                        "candidates": [{
+                            "content": { "role": "model", "parts": [{ "text": text }] },
+                            "finishReason": "STOP"
+                        }],
+                        "usageMetadata": { "totalTokenCount": 200 }
+                    });
+                    let sse = format!("data: {frame}\n\ndata: [DONE]\n");
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                },
+            ),
+        )
+        .with_state(local_state);
+
+    // 2. Cloud Gemini pool hosting `gemini-4-carbon` (Linac, LHC Critic) and `gemini-helium`
+    // (PS Antimatter + Ground-Tier-Floored SPS Antimatter Healer).
+    let cloud_state = state.clone();
+    let cloud_app = Router::new()
+        .route(
+            "/v1beta/models",
+            get(|| async {
+                Json(json!({
+                    "models": [
+                        {
+                            "name": "models/gemini-4-carbon",
+                            "displayName": "Gemini 4 Carbon",
+                            "supportedGenerationMethods": ["generateContent"]
+                        },
+                        {
+                            "name": "models/gemini-helium",
+                            "displayName": "Gemini Helium",
+                            "supportedGenerationMethods": ["generateContent"]
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1beta/models/{action}",
+            post(
+                |AxumPath(action): AxumPath<String>,
+                 State(st): State<Arc<CnoMockState>>,
+                 Json(body): Json<Value>| async move {
+                    let sys = body["systemInstruction"]["parts"][0]["text"]
+                        .as_str()
+                        .unwrap_or("");
+                    let usr = body["contents"][0]["parts"][0]["text"]
+                        .as_str()
+                        .unwrap_or("");
+
+                    let (resp_obj, tok) = if sys.contains("SpecAgent") {
+                        assert!(action.starts_with("gemini-4-carbon:"));
+                        st.cloud_carbon_calls.fetch_add(1, Ordering::SeqCst);
+                        (
+                            json!({
+                                "summary": "2-module CNO contract",
+                                "files": [
+                                    {
+                                        "path": "src/lib.rs",
+                                        "content": "pub mod alpha;\npub mod beta;\n"
+                                    },
+                                    {
+                                        "path": "src/alpha.rs",
+                                        "content": "pub fn double(_x: u32) -> u32 {\n    todo!()\n}\n"
+                                    },
+                                    {
+                                        "path": "src/beta.rs",
+                                        "content": "/// Formats `n` as uppercase 4-digit hex `CNO-XXXX`.\npub fn encode_code(_n: u16) -> String {\n    todo!()\n}\n"
+                                    }
+                                ],
+                                "bunch_plan": {
+                                    "goal_summary": "CNO catalytic alpha + beta",
+                                    "contract_paths": ["src/lib.rs"],
+                                    "modules": [
+                                        {
+                                            "module_name": "alpha",
+                                            "matter_paths": ["src/alpha.rs"],
+                                            "antimatter_paths": ["tests/alpha_adversarial.rs"]
+                                        },
+                                        {
+                                            "module_name": "beta",
+                                            "matter_paths": ["src/beta.rs"],
+                                            "antimatter_paths": ["tests/beta_adversarial.rs"]
+                                        }
+                                    ]
+                                }
+                            }),
+                            500,
+                        )
+                    } else if sys.contains("Coherence Critic") {
+                        assert!(action.starts_with("gemini-4-carbon:"));
+                        st.cloud_carbon_calls.fetch_add(1, Ordering::SeqCst);
+                        (
+                            json!({
+                                "coherence_score": 0.99,
+                                "rationale": "CNO catalytic hybrid_oxygen verified"
+                            }),
+                            500,
+                        )
+                    } else if sys.contains("AntimatterFalsifier") {
+                        assert!(
+                            action.starts_with("gemini-helium:"),
+                            "cno_cycle PS Antimatter must run on cloud Helium, got {action}"
+                        );
+                        assert!(!usr.contains("SECRET_CNO_MATTER"));
+                        st.cloud_helium_ps_antimatter_calls
+                            .fetch_add(1, Ordering::SeqCst);
+                        if usr.contains("## Module: `alpha`") {
+                            (
+                                json!({
+                                    "summary": "alpha adversarial test",
+                                    "files": [{
+                                        "path": "tests/alpha_adversarial.rs",
+                                        "content": "use cno_crate::alpha::double;\n\n#[test]\nfn doubles_saturating() {\n    assert_eq!(double(21), 42);\n    assert_eq!(double(u32::MAX), u32::MAX);\n}\n"
+                                    }]
+                                }),
+                                300,
+                            )
+                        } else {
+                            // Deliberate decimal-vs-hex typo in Antimatter test to exercise D14.1 `contract_compliant: true` -> Helium Antimatter audit!
+                            (
+                                json!({
+                                    "summary": "beta adversarial test with decimal typo",
+                                    "files": [{
+                                        "path": "tests/beta_adversarial.rs",
+                                        "content": "use cno_crate::beta::encode_code;\n\n#[test]\nfn encodes_uppercase_hex() {\n    assert_eq!(encode_code(0x002A), \"CNO-0042\");\n}\n"
+                                    }]
+                                }),
+                                300,
+                            )
+                        }
+                    } else {
+                        assert!(
+                            sys.contains("HealerAgent"),
+                            "unexpected cloud prompt role: {sys}"
+                        );
+                        assert!(
+                            action.starts_with("gemini-helium:"),
+                            "D14.1 ground-tier healer floor must keep Antimatter healer on cloud Helium (never down-route to Hydrogen), got {action}"
+                        );
+                        assert!(!usr.contains("SECRET_CNO_MATTER"));
+                        st.cloud_helium_sps_antimatter_heals
+                            .fetch_add(1, Ordering::SeqCst);
+                        (
+                            json!({
+                                "summary": "corrected hex expectation to CNO-002A",
+                                "files": [{
+                                    "path": "tests/beta_adversarial.rs",
+                                    "content": "use cno_crate::beta::encode_code;\n\n#[test]\nfn encodes_uppercase_hex() {\n    assert_eq!(encode_code(0x002A), \"CNO-002A\");\n    assert_eq!(encode_code(0xABCD), \"CNO-ABCD\");\n}\n"
+                                }]
+                            }),
+                            300,
+                        )
+                    };
+
+                    let text = serde_json::to_string(&resp_obj).unwrap();
+                    let frame = json!({
+                        "candidates": [{
+                            "content": { "role": "model", "parts": [{ "text": text }] },
+                            "finishReason": "STOP"
+                        }],
+                        "usageMetadata": { "totalTokenCount": tok }
+                    });
+                    let sse = format!("data: {frame}\n\ndata: [DONE]\n");
+                    ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                },
+            ),
+        )
+        .with_state(cloud_state);
+
+    let local_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_addr = local_listener.local_addr().unwrap();
+    let local_srv = tokio::spawn(async move {
+        let _ = axum::serve(local_listener, local_app).await;
+    });
+
+    let cloud_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cloud_addr = cloud_listener.local_addr().unwrap();
+    let cloud_srv = tokio::spawn(async move {
+        let _ = axum::serve(cloud_listener, cloud_app).await;
+    });
+
+    let key_var = "HADRON_TEST_CNO_KEY";
+    unsafe {
+        std::env::set_var(key_var, "test-cno-key");
+    }
+
+    let data_dir = tmp.path().join("hadron_cno_data");
+    let toml_cfg = format!(
+        r#"
+        data_dir = "{}"
+
+        [llm]
+        provider = "gemini"
+        base_url = "http://{cloud_addr}/v1beta"
+        api_key_env = "{key_var}"
+        default_model = "gemini-helium"
+        locality = "cloud"
+        max_concurrent = 4
+
+        [llm.pools.light_helium]
+        provider = "gemini"
+        base_url = "http://{local_addr}/v1beta"
+        api_key_env = "{key_var}"
+        locality = "local"
+        max_concurrent = 2
+        max_rate_limit_wait_secs = 1
+        max_429_retries = 5
+
+        [topology]
+        default_reaction = "hybrid_oxygen"
+        verify_ignition_models = true
+
+        [topology.elements.hydrogen]
+        pool = "light_helium"
+        model = "gemma-4-31b-it"
+
+        [topology.elements.helium]
+        model = "gemini-helium"
+
+        [topology.elements.carbon]
+        model = "gemini-4-carbon"
+        "#,
+        data_dir.display()
+    );
+
+    let cfg = HadronConfig::from_toml_str(&toml_cfg).unwrap();
+    let llm = Arc::new(MultiProviderLlmClient::new(cfg.llm.clone()).unwrap());
+    let memory = Arc::new(hadron_cerebro::InMemoryMockAdapter::new());
+    let sandbox = Arc::new(hadron_sandbox::LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let bus = Arc::new(hadron_core::BroadcastEventBus::default());
+
+    let started = Instant::now();
+    let coord = OrganismCoordinator::new(cfg.clone(), memory, sandbox, llm, bus);
+    let run_id = uuid::Uuid::new_v4();
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: Some(run_id),
+            task: "Implement saturating double and hex CNO encoder".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: false,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: Some("hybrid_oxygen".into()),
+        })
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    local_srv.abort();
+    cloud_srv.abort();
+
+    assert!(
+        report.extracted,
+        "cno_cycle (`hybrid_oxygen`) run must extract at LHC after 429 cooldown + D14.1 Helium Antimatter audit: {report:?}"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(1400),
+        "429 RetryInfo.retryDelay=1s (+ 500..1500ms jitter) pool cooldown must be awaited, elapsed={elapsed:?}"
+    );
+    assert_eq!(state.local_429_emitted.load(Ordering::SeqCst), 4); // 1 initial 429 + 2 PS Matter + 1 SPS Matter Healer = 4 total hits
+    assert_eq!(state.local_matter_ps_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(state.local_matter_healer_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(state.cloud_carbon_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        state
+            .cloud_helium_ps_antimatter_calls
+            .load(Ordering::SeqCst),
+        2
+    );
+    assert_eq!(
+        state
+            .cloud_helium_sps_antimatter_heals
+            .load(Ordering::SeqCst),
+        1
+    );
+
+    let events_path = repo_dir
+        .join(".hadron/runs")
+        .join(run_id.to_string())
+        .join("events.jsonl");
+    let envs = read_flight_events_since(&events_path, 0).unwrap();
+    let dossier = RunDossier::from_envelopes(&envs);
+    assert_eq!(dossier.reaction.as_deref(), Some("cno_cycle"));
+    assert_eq!(dossier.local_tokens, 3 * 200);
+    assert_eq!(dossier.cloud_tokens, 2 * 500 + 3 * 300);
+    assert_eq!(dossier.pool_tokens.get("light_helium"), Some(&600));
+    assert_eq!(dossier.pool_tokens.get("default"), Some(&1900));
+    let impulses_for = |tier: ElementTier| {
+        dossier
+            .cross_sections
+            .iter()
+            .find(|c| c.tier == tier)
+            .map(|c| c.impulses)
+    };
+    assert_eq!(impulses_for(ElementTier::Hydrogen), Some(3));
+    assert_eq!(impulses_for(ElementTier::Helium), Some(3));
+    assert_eq!(impulses_for(ElementTier::Carbon), Some(2));
+}

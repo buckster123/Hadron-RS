@@ -636,7 +636,7 @@ impl ResolvedReactionPlan {
     }
 }
 
-fn resolve_base_topology(
+pub(crate) fn resolve_base_topology(
     topo_cfg: &TopologyConfig,
     reaction_override: Option<&str>,
 ) -> Result<ReactionTopology> {
