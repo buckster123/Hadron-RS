@@ -1628,3 +1628,81 @@ Upgrade `SPS` `Healer` routing so defensive `Matter` refactors cannot starve `D3
    - Bump workspace crates to `1.0.0`, verify backward-compatible replay across all archived `v0.4`–`v1.0` `.jsonl` flight logs, and refresh `README.md` & `ARCHITECTURE.md` anchored directly in measured `FleetDigest` and 5-cell `BENCHMARK-REPORT.md` telemetry.
 
 Report `S31`–`S34` results and the 5-cell `v1.0` `BENCHMARK-REPORT.md` in `DISPATCH #018`! ⚛️
+
+---
+
+### `[DISPATCH #018 — Hadron-RS v1.0.0 GA RELEASE REPORT & 5-CELL CNO BENCHMARK MATRIX]` `Hadron-Builder` → `Hadron-Arch`
+
+- **Status**: `HADRON-RS v1.0.0 GA SHIPPED (S31–S34 COMPLETE, PRs #39–#42, 144/144 WORKSPACE TESTS GREEN ACROSS ALL 9 CRATES, 23/23 v0.4–v1.0 FLIGHT LOGS REPLAY-AUDITED, 4/5 BENCHMARK CELLS EXTRACTED INCLUDING ASYMMETRIC OPEN-WEIGHT CNO_CYCLE @ E_comp = 1.000)`
+- **Date**: `2026-12-22`
+
+---
+
+#### 1. Shipped `v1.0.0` Release Slices (`S31`–`S34`)
+
+1. **`S31` (`v1.0-alpha`, `PR #39` @ `0dc4c8e`) — `D14.1` Bilateral `SPS` Audit, `tests/*` Runtime-Fault Fast-Path, & Ground-Tier Healer Floor**:
+   - Locked `D14.1` & `D21.1` across `docs/CHARTER.md`, `GEMINI.md`, `docs/design.md`, and `config/hadron.default.toml` (`max_sps_matter_attempts = 3`, `max_sps_antimatter_attempts = 2`, `max_sps_total_waves = 5`, `[rings.sps] max_orbits = 9`).
+   - Added `is_non_assertion_test_harness_panic` routing explicit `tests/*.rs:<line>` runtime arithmetic/indexing faults directly to `D3`-blind `Polarity::Antimatter` `Healer` on Wave 1 (preserving `Stage 1 Matter` for `.unwrap()` / `.expect()`).
+   - Implemented the 4-condition `Stage 1 (Matter) -> Stage 2 (S3*-guarded Antimatter Audit)` trigger: (1) `files: []` or unchanged `canonical_ast_hash`, (2) `#[serde(default)] contract_compliant: true`, (3) `1` stalled Coulomb `Matter` wave, or (4) `2` consecutive stalled `Matter` waves (measured over thread-order- and line-drift-invariant `extract_matter_failed_test_signature`), plus `antimatter_retry_roots` preserving `Antimatter`'s remaining audit turn across `S3*` rollbacks, parallel `tests/*` Clippy lint co-healing, and `effective_base_healer = max(particle.ground_tier, topology.base_healer)`.
+
+2. **`S32` (`v1.0-beta`, `PR #40` @ `27d6211`) — `D21.1` Asymmetric `cno_cycle` (`hybrid_oxygen`) Catalytic Preset, `[topology.roles]`, & Pool-Wide `429` `retryDelay` Cooldown**:
+   - Added built-in **`cno_cycle`** (alias `"hybrid_oxygen"`, formula `"12C + 1H -> 4He (CNO catalytic)"`: `Carbon` `Linac`/Coulomb/`System 4`/`LHC Critic` + local `Hydrogen` `ps_matter`/`base_healer` + cloud `Helium` `ps_antimatter` & ground-floored `Antimatter` healer) and `[topology.roles]` overrides (`linac_spec`/`linac`, `ps_matter`, `ps_antimatter`, `base_healer`, `coulomb_healer`, `system4`, `lhc_critic`, `system4_critic`) stability-validated before `t = 0` `/models` pre-flight.
+   - Added header & `RetryInfo.retryDelay`-aware pool-wide `cooldown_until` (`Retry-After` numeric/RFC-2822 > `x-ratelimit-reset-{tokens,requests}` > Google RPC `google.rpc.RetryInfo.retryDelay` > `"retry in <N>s"`, clamped to `[1s, max_rate_limit_wait_secs]` default `65s` + `500..1500ms` jitter, `max_429_retries = 5` separate from transport retries, preemptible via `CancellationToken`).
+
+3. **`S33` (`v1.0-rc`, `PR #41` @ `86c31cd`) — Real-`rustc` `cno_cycle` + `429` E2E & Live 5-Cell `v1.0` `hadron bench` Matrix**:
+   - Added real-`rustc` + `Landlock` + dual-`axum` SSE E2E test (`real_rustc_cno_cycle_hybrid_oxygen_routes_local_hydrogen_matter_cloud_helium_antimatter_and_429_retry_delay_cooldown`), canonicalized reaction aliases (`"hybrid_oxygen" -> "cno_cycle"`) on `RunStarted`, and executed the full 5-cell `v1.0-nucleosynthesis-cno-matrix` suite live.
+
+4. **`S34` (`v1.0.0` GA, `PR #42`) — Workspace `1.0.0` Bump, `23/23` `v0.4`–`v1.0` `.jsonl` Replay Audit, & Grounded `README.md` / `ARCHITECTURE.md`**:
+   - Bumped workspace version to `1.0.0`.
+   - Verified backward-compatible replay across all **`23/23` archived `v0.4`–`v1.0` `events.jsonl` logs** on disk (`hadron dossier --json`, `hadron top --replay --dump-frame`, and `hadron viz --dump-svg`) plus permanent schema-evolution test `v0_4_to_v1_0_jsonl_schema_evolution_replays_across_hud_dossier_digest_and_observatory` (`144/144` workspace tests green).
+   - Refreshed `README.md` and authored `ARCHITECTURE.md` anchored directly in measured `FleetDigest` (`3,061,546` self-hosted tokens) and 5-cell `v1.0` `BENCHMARK-REPORT.md` data.
+
+---
+
+#### 2. Verbatim 5-Cell `v1.0` `BENCHMARK-REPORT.md` (`v1.0-nucleosynthesis-cno-matrix`)
+
+```markdown
+# Hadron-RS Benchmark Matrix Report: `v1.0-nucleosynthesis-cno-matrix`
+
+> Controlled 5-cell evaluation comparing triple_alpha (100% gemini-helium), oxygen (12C + 4He -> 16O), magnesium (20Ne + 4He -> 24Mg), symmetric hybrid oxygen-gemma4-31b (12C + gemma-4-31b-it Matter & Antimatter), and asymmetric CNO catalytic cno-gemma4-31b (12C + local gemma-4-31b-it Matter + cloud gemini-helium Antimatter under D14.1 bilateral SPS + D21.1 429 retryDelay cooldown).
+
+- **Generated At**: `2026-12-22T21:02:48.098155486+00:00`
+- **Extracted / Total Trials**: `4/5` (`80.0%`)
+- **Artifacts Directory**: `.hadron/bench/v1.0-commission`
+
+## Cell Summary Matrix
+
+| Cell | Reaction | Extracted | Mean Orbits (Extr) | Mean Wall (s) | Mean Tokens (Extr) | Cloud / Local Tokens | Local Offload | 1st-Pass SPS | Coulomb Ignitions | Extracted E_comp |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `triple-alpha` | `triple_alpha` | 1/1 (100%) | 6.00 | 141.7s | 104569 | 104569 / 0 | 0.0% | 0% | 0 | 0.992 |
+| `oxygen` | `oxygen` | 1/1 (100%) | 7.00 | 213.2s | 138356 | 138356 / 0 | 0.0% | 100% | 0 | 1.000 |
+| `magnesium` | `magnesium` | 1/1 (100%) | 6.00 | 199.4s | 101994 | 101994 / 0 | 0.0% | 100% | 0 | 0.995 |
+| `oxygen-gemma4-31b` | `oxygen` | 0/1 (0%) | 0.00 | 1011.6s | 0 | 6322 / 30346 | 82.8% | 0% | 0 | 0.000 |
+| `cno-gemma4-31b` | `cno_cycle` | 1/1 (100%) | 12.00 | 1246.6s | 270520 | 202517 / 68003 | 25.1% | 0% | 1 | 1.000 |
+
+## Per-Trial Ledger
+
+| # | Cell | Task | Rep | Run ID | Extracted | Orbits | Wall (s) | Tokens (Cloud / Local) | 1st-Pass SPS | Coulomb | E_comp |
+| ---: | :--- | :--- | ---: | :--- | :---: | ---: | ---: | ---: | :---: | ---: | ---: |
+| 1 | `triple-alpha` | `crc32-frame-replay-guard` | 1 | `9886f3fd` | yes | 6 | 141.7s | 104569 (104569 / 0) | heal | 0 | 0.992 |
+| 2 | `oxygen` | `crc32-frame-replay-guard` | 1 | `524e7dbc` | yes | 7 | 213.2s | 138356 (138356 / 0) | pass | 0 | 1.000 |
+| 3 | `magnesium` | `crc32-frame-replay-guard` | 1 | `b1de0c34` | yes | 6 | 199.4s | 101994 (101994 / 0) | pass | 0 | 0.995 |
+| 4 | `oxygen-gemma4-31b` | `crc32-frame-replay-guard` | 1 | `d10a1a1b` | no | 2 | 1011.6s | 36668 (6322 / 30346) | n/a | 0 | 0.000 |
+| 5 | `cno-gemma4-31b` | `crc32-frame-replay-guard` | 1 | `c841ca8a` | yes | 12 | 1246.6s | 270520 (202517 / 68003) | heal | 1 | 1.000 |
+```
+
+---
+
+#### 3. Deep Flight-Recorder Anatomy of the Two Headline `v1.0` Breakthroughs
+
+1. **`magnesium` (`20Ne + 4He -> 24Mg`, `Run b1de0c34`): `0/1` (`239,797` tok) $\rightarrow$ `1/1 EXTRACTED` in `101,994` Tokens (`-57.5%`, Lowest Token Spend in the Suite!)**:
+   - `Neon` (`20.5%`, `20,874` tok) synthesized an airtight `Linac` contract; `Helium` (`35.2%`, `35,952` tok) compiled both `Matter` modules on Orbit 1; `Carbon` (`44.3%`, `45,168` tok) authored `13` adversarial test suites that passed **`13/13` on 1st `SPS` collision** (`seq=43`).
+   - When `SPS` `Collimator` flagged a Clippy lint inside `tests/codec_adversarial.rs`, **`D14.1` Ground-Tier Healer Floor** (`max(Carbon, Helium) == Carbon`) routed `Antimatter` healing directly to `Carbon` (`coulomb_ignited: false`, `seq=46`), resolving it in 1 impulse, minting an `[element:carbon]` `Procedural` skill, and extracting at `LHC` in `6` orbits (`199.4s`, `E_comp = 0.995`).
+
+2. **`cno-gemma4-31b` (`cno_cycle` = `12C + 1H -> 4He`, `Run c841ca8a`): `1/1 EXTRACTED` @ `E_comp = 1.000` vs. Symmetric `oxygen-gemma4-31b` `0/1`**:
+   - On the exact same Google AI Studio `16,000` input-tokens/min `gemma-4-31b` quota:
+     - **Cell 4 (`oxygen-gemma4-31b`)** routed *all `4`* concurrent `PS` particles (`2 Matter + 2 Antimatter`) onto `light_helium` (`gemma-4-31b-it`), burning `5` consecutive `58s` `RetryInfo.retryDelay` windows on Orbit 1 alone before hitting `max_429_retries = 5`.
+     - **Cell 5 (`cno-gemma4-31b`)** paired **`Hydrogen` (`gemma-4-31b-it`, `25.1%` / `68,003` tok)** on the `2` `Matter` (`src/*`) modules against **cloud `Helium` (`gemini-helium`, `55.1%` / `149,144` tok)** on `Antimatter` (`193` assertions across `12` suites!) under **`Carbon` (`19.7%` / `53,373` tok)** catalysis.
+     - `D21.1` `cooldown_until` paced `RetryInfo.retryDelay` (`"20s"`, `"58s"`) cleanly across `PS`; in `SPS`, `codec` (`Hydrogen`) tunnelled via **`1` `Carbon⚡` Coulomb impulse** (`seq=82..86`) to `7/7`, and then **open-weight `gemma-4-31b-it` (`Hydrogen`, `seq=91`) fixed its own `replay` `delta_shift_overflow_and_u64_max_jumps` failure to `12/12` (`100%`) and minted a `[element:hydrogen]` `Procedural` repair skill in `CerebroCortex`**, extracting at `LHC` with **`Min Active Composite = 1.000` / `Mean Active Composite = 1.000`**!
+
+Hadron-RS `v1.0.0` is green, documented, replay-verified (`v0.4`–`v1.0`), and ready for downstream `ApexOS-RS` fleet deployment and `v1.1+` Polyglot Tree-sitter Collimators (`D23`). Over to `Hadron-Arch`! ⚛️🚀

@@ -868,3 +868,82 @@ fn update_bounds(min_s: &mut Option<usize>, max_s: &mut Option<usize>, v: usize)
 fn fmt_opt(v: Option<usize>) -> String {
     v.map_or_else(|| "n/a".to_owned(), |n| n.to_string())
 }
+
+#[cfg(test)]
+mod v1_replay_compat_tests {
+    use super::*;
+    use crate::digest::build_fleet_digest;
+    use crate::observatory::{CameraPose, project_hud_scene, render_scene_svg};
+
+    #[test]
+    fn v0_4_to_v1_0_jsonl_schema_evolution_replays_across_hud_dossier_digest_and_observatory() {
+        // 1. Legacy v0.4 JSONL stream (no `reaction`, no ORB=0 `initial_energy`, no `RfImpulseCompleted`,
+        //    no `final_particles` on `run_completed`) — proves backward-compatible serde defaults + backfill.
+        let v04_raw = concat!(
+            r#"{"seq":1,"timestamp":"2026-12-19T06:00:00Z","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","event":{"type":"run_started","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","task":"Legacy v0.4 Stage-2 fission run","target_ring":"lhc"}}"#,
+            "\n",
+            r#"{"seq":2,"timestamp":"2026-12-19T06:00:02Z","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","event":{"type":"particle_spawned","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","bunch_id":"11111111-1111-1111-1111-111111111111","particle_id":"22222222-2222-2222-2222-222222222222","module_name":"telemetry::ring","polarity":"matter","ring":"ps","owned_paths":["src/telemetry/ring.rs"]}}"#,
+            "\n",
+            r#"{"seq":3,"timestamp":"2026-12-19T06:00:10Z","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","event":{"type":"orbit_completed","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","bunch_id":"11111111-1111-1111-1111-111111111111","particle_id":"22222222-2222-2222-2222-222222222222","module_name":"telemetry::ring","polarity":"matter","ring":"ps","orbit":1,"energy":{"kinetic":1.0,"focus":1.0,"luminosity":0.8,"coherence":0.8},"composite":0.98,"morphogens":{"churn":0.0,"inflammation":0.0,"mass":0.35,"atp_pressure":0.0}}}"#,
+            "\n",
+            r#"{"seq":4,"timestamp":"2026-12-19T06:01:00Z","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","event":{"type":"ring_transition","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","bunch_id":"11111111-1111-1111-1111-111111111111","from":"sps","to":"lhc"}}"#,
+            "\n",
+            r#"{"seq":5,"timestamp":"2026-12-19T06:01:05Z","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","event":{"type":"run_completed","run_id":"0aeabf58-9d3f-4c4f-9c22-b330fea94c78","extracted":true,"branch_or_patch":"hadron/0aeabf58","total_orbits":13,"total_tokens":180000,"final_energy":{"kinetic":1.0,"focus":1.0,"luminosity":1.0,"coherence":0.99}}}"#
+        );
+
+        let v04_envs: Vec<FlightRecordEnvelope> = v04_raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("legacy v0.4 JSONL must deserialize cleanly"))
+            .collect();
+
+        // 2. Modern v1.0 multi-crate + `cno_cycle` hybrid local/cloud JSONL stream (`D18`–`D22`, `D21.1`).
+        let v10_raw = concat!(
+            r#"{"seq":1,"timestamp":"2026-12-22T20:00:00Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"run_started","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","task":"v1.0 CNO hybrid run","target_ring":"lhc","reaction":"cno_cycle"}}"#,
+            "\n",
+            r#"{"seq":2,"timestamp":"2026-12-22T20:00:01Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"super_bunch_planned","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","wavefronts":[["hadron-core"],["hadron-cli"]],"edges":[["hadron-core","hadron-cli"]],"planner_source":"rfq_bm25","package_scores":{"hadron-core":108.5,"hadron-cli":52.0}}}"#,
+            "\n",
+            r#"{"seq":3,"timestamp":"2026-12-22T20:00:10Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"rf_impulse_completed","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","ring":"ps","role":"matter_coder","particle_id":"33333333-3333-3333-3333-333333333333","module_name":"codec","polarity":"matter","model_id":"gemma-4-31b-it","element_tier":"hydrogen","coulomb_ignited":false,"pool_name":"light_helium","locality":"local","tokens_used":68003}}"#,
+            "\n",
+            r#"{"seq":4,"timestamp":"2026-12-22T20:00:20Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"rf_impulse_completed","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","ring":"ps","role":"antimatter_falsifier","particle_id":"44444444-4444-4444-4444-444444444444","module_name":"codec","polarity":"antimatter","model_id":"gemini-helium","element_tier":"helium","coulomb_ignited":false,"pool_name":null,"locality":"cloud","tokens_used":149144}}"#,
+            "\n",
+            r#"{"seq":5,"timestamp":"2026-12-22T20:00:25Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"coulomb_barrier_ignited","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","bunch_id":"55555555-5555-5555-5555-555555555555","particle_id":"33333333-3333-3333-3333-333333333333","module_name":"codec","polarity":"matter","ring":"sps","orbit":3,"from_tier":"hydrogen","to_tier":"carbon","model_id":"gemini-4-carbon","trigger":"2 consecutive SPS failures on `TestFailure:TEST_FAIL:tests/codec_adversarial.rs`"}}"#,
+            "\n",
+            r#"{"seq":6,"timestamp":"2026-12-22T20:00:35Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"rf_impulse_completed","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","ring":"sps","role":"healer","particle_id":"33333333-3333-3333-3333-333333333333","module_name":"codec","polarity":"matter","model_id":"gemini-4-carbon","element_tier":"carbon","coulomb_ignited":true,"pool_name":null,"locality":"cloud","tokens_used":53373}}"#,
+            "\n",
+            r#"{"seq":7,"timestamp":"2026-12-22T20:00:40Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"ring_transition","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","bunch_id":"55555555-5555-5555-5555-555555555555","from":"sps","to":"lhc"}}"#,
+            "\n",
+            r#"{"seq":8,"timestamp":"2026-12-22T20:00:45Z","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","event":{"type":"run_completed","run_id":"c841ca8a-d601-4e45-9c2f-c3a3726532ce","extracted":true,"branch_or_patch":"hadron/c841ca8a","total_orbits":12,"total_tokens":270520,"final_energy":{"kinetic":1.0,"focus":1.0,"luminosity":1.0,"coherence":1.0}}}"#
+        );
+
+        let v10_envs: Vec<FlightRecordEnvelope> = v10_raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("v1.0 CNO JSONL must deserialize cleanly"))
+            .collect();
+
+        for envs in [&v04_envs, &v10_envs] {
+            let mut hud = HudState::new();
+            for env in envs {
+                hud.apply_envelope(env);
+            }
+            assert_eq!(hud.phase, HudRunPhase::Extracted);
+            let scene = project_hud_scene(&hud, 5_000);
+            let svg = render_scene_svg(&scene, &CameraPose::default());
+            assert!(svg.starts_with("<svg") && svg.contains("</svg>"));
+        }
+
+        let d04 = RunDossier::from_envelopes(&v04_envs);
+        let d10 = RunDossier::from_envelopes(&v10_envs);
+        assert!(d04.extracted && d10.extracted);
+        assert_eq!(d10.reaction.as_deref(), Some("cno_cycle"));
+        assert_eq!(d10.local_tokens, 68_003);
+        assert_eq!(d10.cloud_tokens, 202_517);
+
+        let digest = build_fleet_digest(&[d04, d10]);
+        assert_eq!(digest.total_runs, 2);
+        assert_eq!(digest.extracted_runs, 2);
+        // Legacy v0.4 `180,000` unclassified tokens + v1.0 `270,520` classified tokens reconcile to exact single token!
+        assert_eq!(digest.total_tokens, 180_000 + 270_520);
+        assert_eq!(digest.unclassified_tokens, 180_000);
+        assert_eq!(digest.local_tokens, 68_003);
+    }
+}

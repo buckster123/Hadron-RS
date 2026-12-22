@@ -1,4 +1,4 @@
-# Hadron-RS Default Configuration (v0.9)
+# Hadron-RS Default Configuration (v1.0)
 # Override via ~/.config/hadron/config.toml, project .hadron/config.toml, or HADRON_* env vars.
 
 data_dir = "~/.local/share/hadron"
