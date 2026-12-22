@@ -22,11 +22,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 struct PoolRuntime {
     label: String,
     pool: LlmPoolConfig,
     semaphore: Option<Arc<Semaphore>>,
+    cooldown_until: Mutex<Option<tokio::time::Instant>>,
+    cooldown_hits: AtomicUsize,
     active_flights: AtomicUsize,
     peak_flights: AtomicUsize,
 }
@@ -41,8 +44,28 @@ impl PoolRuntime {
             label,
             pool,
             semaphore,
+            cooldown_until: Mutex::new(None),
+            cooldown_hits: AtomicUsize::new(0),
             active_flights: AtomicUsize::new(0),
             peak_flights: AtomicUsize::new(0),
+        }
+    }
+}
+
+struct AttemptError {
+    err: HadronError,
+    retryable: bool,
+    is_rate_limit: bool,
+    suggested_wait: Option<std::time::Duration>,
+}
+
+impl From<(HadronError, bool)> for AttemptError {
+    fn from((err, retryable): (HadronError, bool)) -> Self {
+        Self {
+            err,
+            retryable,
+            is_rate_limit: false,
+            suggested_wait: None,
         }
     }
 }
@@ -82,6 +105,7 @@ pub struct MultiProviderLlmClient {
     named_pools: BTreeMap<String, PoolRuntime>,
     http: reqwest::Client,
     total_tokens: AtomicU64,
+    cancel_token: Option<CancellationToken>,
 }
 
 impl MultiProviderLlmClient {
@@ -109,7 +133,15 @@ impl MultiProviderLlmClient {
             named_pools,
             http,
             total_tokens: AtomicU64::new(0),
+            cancel_token: None,
         })
+    }
+
+    /// Attaches an optional VSM System 5 [`CancellationToken`] so `429` pool cooldown sleeps
+    /// preempt immediately on abort (`D21.1`).
+    pub fn with_cancellation_token(mut self, token: CancellationToken) -> Self {
+        self.cancel_token = Some(token);
+        self
     }
 
     pub fn total_tokens_used(&self) -> u64 {
@@ -121,6 +153,13 @@ impl MultiProviderLlmClient {
         self.resolve_runtime(pool_name)
             .ok()
             .map(|rt| rt.peak_flights.load(Ordering::SeqCst))
+    }
+
+    /// Number of HTTP `429` / rate-limit cooldown events recorded on `pool_name` (`None` = default pool).
+    pub fn pool_cooldown_hits(&self, pool_name: Option<&str>) -> Option<usize> {
+        self.resolve_runtime(pool_name)
+            .ok()
+            .map(|rt| rt.cooldown_hits.load(Ordering::SeqCst))
     }
 
     pub fn pool_max_concurrent(&self, pool_name: Option<&str>) -> Option<usize> {
@@ -172,6 +211,79 @@ impl MultiProviderLlmClient {
         Ok(val)
     }
 
+    async fn sleep_preemptible(&self, wait: std::time::Duration) -> Result<()> {
+        if let Some(tok) = &self.cancel_token {
+            tokio::select! {
+                biased;
+                _ = tok.cancelled() => Err(HadronError::AlgedonicHalt("aborted during RF Cavity backoff/cooldown".into())),
+                _ = tokio::time::sleep(wait) => Ok(()),
+            }
+        } else {
+            tokio::time::sleep(wait).await;
+            Ok(())
+        }
+    }
+
+    async fn await_pool_cooldown(&self, rt: &PoolRuntime) -> Result<()> {
+        loop {
+            if let Some(tok) = &self.cancel_token
+                && tok.is_cancelled()
+            {
+                return Err(HadronError::AlgedonicHalt(
+                    "aborted before RF Cavity pool request".into(),
+                ));
+            }
+            let remaining = {
+                let guard = rt.cooldown_until.lock().unwrap_or_else(|e| e.into_inner());
+                guard.and_then(|until| until.checked_duration_since(tokio::time::Instant::now()))
+            };
+            let Some(wait) = remaining.filter(|d| !d.is_zero()) else {
+                return Ok(());
+            };
+            self.sleep_preemptible(wait).await?;
+        }
+    }
+
+    fn arm_pool_rate_limit_cooldown(
+        &self,
+        rt: &PoolRuntime,
+        suggested_wait: Option<std::time::Duration>,
+        rate_limit_attempt: u32,
+    ) -> std::time::Duration {
+        let hit_seq = rt.cooldown_hits.fetch_add(1, Ordering::SeqCst) + 1;
+        let max_wait_secs = rt
+            .pool
+            .max_rate_limit_wait_secs
+            .unwrap_or(self.config.max_rate_limit_wait_secs)
+            .max(1);
+        let fallback_secs = (5_u64.saturating_mul(u64::from(rate_limit_attempt))).max(2);
+        let raw_wait =
+            suggested_wait.unwrap_or_else(|| std::time::Duration::from_secs(fallback_secs));
+        let clamped = raw_wait.clamp(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(max_wait_secs),
+        );
+        // Deterministic `500ms..=1500ms` jitter (`D21.1`) seeded from monotonic hit sequence + nanos.
+        let nanos_mix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::from(d.subsec_millis()))
+            .unwrap_or(0);
+        let jitter_ms = 500 + (((hit_seq as u64).wrapping_mul(313) ^ nanos_mix) % 1001);
+        let target_wait = clamped + std::time::Duration::from_millis(jitter_ms);
+
+        let now = tokio::time::Instant::now();
+        let mut guard = rt.cooldown_until.lock().unwrap_or_else(|e| e.into_inner());
+        let next_until = match *guard {
+            Some(existing) if existing > now => {
+                // Share active pool cooldown window across in-flight siblings (+ 150ms stagger).
+                existing.max(now + target_wait) + std::time::Duration::from_millis(150)
+            }
+            _ => now + target_wait,
+        };
+        *guard = Some(next_until);
+        next_until.saturating_duration_since(now)
+    }
+
     async fn complete_prompt_routed(
         &self,
         model_id: &str,
@@ -182,42 +294,81 @@ impl MultiProviderLlmClient {
         let rt = self.resolve_runtime(overrides.pool_name)?;
         // Acquire pool-scoped concurrency permit strictly inside any outer VSM S3 permit (`D21`),
         // dropping it immediately upon HTTP completion before CPU `rustc` collimation begins.
-        let _pool_permit =
-            match &rt.semaphore {
-                Some(sem) => Some(sem.clone().acquire_owned().await.map_err(|_| {
-                    HadronError::Llm(format!("pool '{}' semaphore closed", rt.label))
-                })?),
-                None => None,
-            };
+        let _pool_permit = match &rt.semaphore {
+            Some(sem) => {
+                if let Some(tok) = &self.cancel_token {
+                    let permit = tokio::select! {
+                            biased;
+                            _ = tok.cancelled() => {
+                                return Err(HadronError::AlgedonicHalt("aborted waiting for pool permit".into()));
+                            }
+                            res = sem.clone().acquire_owned() => res,
+                        }
+                        .map_err(|_| HadronError::Llm(format!("pool '{}' semaphore closed", rt.label)))?;
+                    Some(permit)
+                } else {
+                    Some(sem.clone().acquire_owned().await.map_err(|_| {
+                        HadronError::Llm(format!("pool '{}' semaphore closed", rt.label))
+                    })?)
+                }
+            }
+            None => None,
+        };
         let _flight_guard = ActiveFlightGuard::enter(rt);
 
-        let backoffs = [
+        let transient_backoffs = [
             std::time::Duration::from_secs(2),
             std::time::Duration::from_secs(5),
         ];
-        let mut last_err = None;
-        for attempt in 0..=backoffs.len() {
+        let max_429_retries = rt
+            .pool
+            .max_429_retries
+            .unwrap_or(self.config.max_429_retries);
+        let mut transient_attempts = 0usize;
+        let mut rate_limit_attempts = 0u32;
+
+        loop {
+            self.await_pool_cooldown(rt).await?;
             match self
                 .complete_prompt_on_pool_once(rt, model_id, temperature, prompt, overrides)
                 .await
             {
                 Ok(res) => return Ok(res),
-                Err((err, retryable)) if retryable && attempt < backoffs.len() => {
-                    let wait = backoffs[attempt];
+                Err(ae) if ae.is_rate_limit && rate_limit_attempts < max_429_retries => {
+                    rate_limit_attempts += 1;
+                    let armed_wait = self.arm_pool_rate_limit_cooldown(
+                        rt,
+                        ae.suggested_wait,
+                        rate_limit_attempts,
+                    );
                     tracing::warn!(
                         pool = %rt.label,
-                        attempt = attempt + 1,
+                        rate_limit_attempt = rate_limit_attempts,
+                        max_429_retries,
+                        cooldown_ms = armed_wait.as_millis() as u64,
+                        error = %ae.err,
+                        "pool rate-limited (429/503); armed shared pool cooldown_until"
+                    );
+                }
+                Err(ae)
+                    if !ae.is_rate_limit
+                        && ae.retryable
+                        && transient_attempts < transient_backoffs.len() =>
+                {
+                    let wait = transient_backoffs[transient_attempts];
+                    transient_attempts += 1;
+                    tracing::warn!(
+                        pool = %rt.label,
+                        attempt = transient_attempts,
                         wait_secs = wait.as_secs(),
-                        error = %err,
+                        error = %ae.err,
                         "transient RF Cavity HTTP error; backing off and retrying"
                     );
-                    tokio::time::sleep(wait).await;
-                    last_err = Some(err);
+                    self.sleep_preemptible(wait).await?;
                 }
-                Err((err, _)) => return Err(err),
+                Err(ae) => return Err(ae.err),
             }
         }
-        Err(last_err.unwrap_or_else(|| HadronError::Llm("RF Cavity retry loop exhausted".into())))
     }
 
     async fn complete_prompt_on_pool_once(
@@ -227,7 +378,7 @@ impl MultiProviderLlmClient {
         temperature: f32,
         prompt: &BuiltPrompt,
         overrides: CompletionOverrides<'_>,
-    ) -> std::result::Result<(String, u32), (HadronError, bool)> {
+    ) -> std::result::Result<(String, u32), AttemptError> {
         let key = Self::read_pool_api_key(rt).map_err(|e| (e, false))?;
         let base = rt.pool.normalized_base_url();
         let max_out = overrides
@@ -282,20 +433,20 @@ impl MultiProviderLlmClient {
                                 rt.label
                             )),
                             false,
-                        ));
+                        )
+                            .into());
                     }
                 }
 
                 let status = resp.status();
                 if !status.is_success() {
+                    let headers = resp.headers().clone();
                     let body = resp.text().await.unwrap_or_default();
-                    let retryable = is_retryable_http_status(status);
-                    return Err((
-                        HadronError::Llm(format!(
-                            "OpenAI-compat HTTP {status} (pool '{}'): {body}",
-                            rt.label
-                        )),
-                        retryable,
+                    return Err(classify_http_failure(
+                        status,
+                        &headers,
+                        &body,
+                        format!("OpenAI-compat HTTP {status} (pool '{}'): {body}", rt.label),
                     ));
                 }
 
@@ -350,12 +501,14 @@ impl MultiProviderLlmClient {
                         )
                     })?;
                 let status = resp.status();
+                let headers = resp.headers().clone();
                 let body = resp.text().await.unwrap_or_default();
                 if !status.is_success() {
-                    let retryable = is_retryable_http_status(status);
-                    return Err((
-                        HadronError::Llm(format!("Anthropic HTTP {status}: {body}")),
-                        retryable,
+                    return Err(classify_http_failure(
+                        status,
+                        &headers,
+                        &body,
+                        format!("Anthropic HTTP {status}: {body}"),
                     ));
                 }
                 let val: Value = serde_json::from_str(&body).map_err(|e| {
@@ -440,11 +593,13 @@ impl MultiProviderLlmClient {
                         })?;
                 let status = resp.status();
                 if !status.is_success() {
+                    let headers = resp.headers().clone();
                     let body = resp.text().await.unwrap_or_default();
-                    let retryable = is_retryable_http_status(status);
-                    return Err((
-                        HadronError::Llm(format!("Gemini HTTP {status}: {body}")),
-                        retryable,
+                    return Err(classify_http_failure(
+                        status,
+                        &headers,
+                        &body,
+                        format!("Gemini HTTP {status}: {body}"),
                     ));
                 }
 
@@ -762,6 +917,165 @@ fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
         status.as_u16(),
         408 | 429 | 500 | 502 | 503 | 504 | 520..=529
     )
+}
+
+fn classify_http_failure(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    msg: String,
+) -> AttemptError {
+    let suggested_wait = parse_rate_limit_retry_delay(headers, body);
+    let lower = body.to_ascii_lowercase();
+    let is_503_throttle = status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        && (suggested_wait.is_some()
+            || lower.contains("rate")
+            || lower.contains("quota")
+            || lower.contains("resource_exhausted")
+            || lower.contains("overloaded")
+            || lower.contains("capacity"));
+    let is_rate_limit = status == reqwest::StatusCode::TOO_MANY_REQUESTS || is_503_throttle;
+    AttemptError {
+        err: HadronError::Llm(msg),
+        retryable: is_rate_limit || is_retryable_http_status(status),
+        is_rate_limit,
+        suggested_wait,
+    }
+}
+
+/// Parses human-readable rate-limit duration tokens such as `"38"`, `"41.2s"`, `"500ms"`,
+/// `"1m2s"`, `"1m2.5s"`, or `"2h1m"` into a positive [`std::time::Duration`] (`D21.1`).
+pub fn parse_human_duration_str(raw: &str) -> Option<std::time::Duration> {
+    let s = raw.trim().trim_end_matches('.');
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = s.parse::<f64>()
+        && secs.is_finite()
+        && secs > 0.0
+    {
+        return std::time::Duration::try_from_secs_f64(secs).ok();
+    }
+
+    let mut total = std::time::Duration::ZERO;
+    let mut matched_any = false;
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let num_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            i += 1;
+        }
+        if i == num_start {
+            return None;
+        }
+        let val: f64 = s[num_start..i].parse().ok()?;
+        if !val.is_finite() || val < 0.0 {
+            return None;
+        }
+        let unit_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let unit = s[unit_start..i].to_ascii_lowercase();
+        let part = match unit.as_str() {
+            "ms" => std::time::Duration::try_from_secs_f64(val / 1000.0).ok()?,
+            "" | "s" | "sec" | "secs" => std::time::Duration::try_from_secs_f64(val).ok()?,
+            "m" | "min" | "mins" => std::time::Duration::try_from_secs_f64(val * 60.0).ok()?,
+            "h" | "hr" | "hrs" => std::time::Duration::try_from_secs_f64(val * 3600.0).ok()?,
+            _ => return None,
+        };
+        total = total.saturating_add(part);
+        matched_any = true;
+    }
+
+    (matched_any && !total.is_zero()).then_some(total)
+}
+
+/// Extracts a provider-requested `429` / rate-limit retry delay (`D21.1`) in strict priority order:
+/// 1. `Retry-After` HTTP header (numeric seconds or RFC-2822 / HTTP-date delta)
+/// 2. `x-ratelimit-reset-tokens` / `x-ratelimit-reset-requests` duration headers (`"38s"`, `"500ms"`, `"1m2s"`)
+/// 3. Google RPC JSON `error.details[*]` (`@type` ending in `google.rpc.RetryInfo` -> `retryDelay`)
+///    or `"retry in <N>s"` message text fallback.
+pub fn parse_rate_limit_retry_delay(
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) -> Option<std::time::Duration> {
+    // 1. `Retry-After` header (seconds or HTTP-date)
+    if let Some(ra) = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+    {
+        let trimmed = ra.trim();
+        if let Some(d) = parse_human_duration_str(trimmed) {
+            return Some(d);
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+            let delta = dt.with_timezone(&chrono::Utc) - chrono::Utc::now();
+            if delta.num_milliseconds() > 0 {
+                return Some(std::time::Duration::from_millis(
+                    delta.num_milliseconds() as u64
+                ));
+            }
+        }
+    }
+
+    // 2. `x-ratelimit-reset-tokens` / `x-ratelimit-reset-requests`
+    for hdr_name in ["x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"] {
+        if let Some(val) = headers.get(hdr_name).and_then(|v| v.to_str().ok())
+            && let Some(d) = parse_human_duration_str(val)
+        {
+            return Some(d);
+        }
+    }
+
+    // 3. Google RPC `RetryInfo.retryDelay` inside JSON body (`error.details[*]`)
+    let trimmed_body = body.trim();
+    if trimmed_body.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<Value>(trimmed_body)
+    {
+        if let Some(details) = val
+            .pointer("/error/details")
+            .and_then(Value::as_array)
+            .or_else(|| val.get("details").and_then(Value::as_array))
+        {
+            for item in details {
+                let is_retry_info = item
+                    .get("@type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("google.rpc.RetryInfo"));
+                if is_retry_info
+                    && let Some(delay_str) = item.get("retryDelay").and_then(Value::as_str)
+                    && let Some(d) = parse_human_duration_str(delay_str)
+                {
+                    return Some(d);
+                }
+            }
+        }
+        if let Some(msg) = val.pointer("/error/message").and_then(Value::as_str)
+            && let Some(d) = extract_retry_in_phrase(msg)
+        {
+            return Some(d);
+        }
+    }
+
+    extract_retry_in_phrase(trimmed_body)
+}
+
+fn extract_retry_in_phrase(text: &str) -> Option<std::time::Duration> {
+    let lower = text.to_ascii_lowercase();
+    let idx = lower.find("retry in ")?;
+    let after = text[idx + "retry in ".len()..].trim_start();
+    let token_end = after
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .unwrap_or(after.len());
+    parse_human_duration_str(&after[..token_end])
 }
 
 #[async_trait]

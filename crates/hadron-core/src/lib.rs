@@ -85,7 +85,7 @@ pub use ports::{
 pub use topology::{
     CustomReactionConfig, ElementBinding, ElementEndpointConfig, ElementTier, ElementsConfig,
     ReactionTopology, ResolvedReactionPlan, ResolvedTierBinding, TopologyConfig,
-    reachable_reaction_pools, resolve_and_validate_multi_pool_reaction_plan,
+    TopologyRolesConfig, reachable_reaction_pools, resolve_and_validate_multi_pool_reaction_plan,
     resolve_and_validate_reaction_plan,
 };
 pub use vsm::{

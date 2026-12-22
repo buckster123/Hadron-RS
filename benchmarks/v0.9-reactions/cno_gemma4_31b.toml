@@ -1,0 +1,48 @@
+# Asymmetric `cno_cycle` (`hybrid_oxygen`) Catalytic Override (`D21.1`, `v1.0` Cell 5)
+# Models the CNO catalytic cycle (`12C` catalyzing `1H -> 4He`):
+# - `Carbon` (`Linac`, `System 4`, `LHC Critic`, and `Coulomb` rescue): default `cloud` Gemini pool (`gemini-4-carbon`)
+# - `Helium` (`PS Antimatter` + ground-floored `Antimatter` healer): default `cloud` Gemini pool (`gemini-helium`)
+# - `Hydrogen` (`PS Matter` + `Matter` base `Healer`): `[llm.pools.light_helium]` (`gemma-4-31b-it`, `locality = "local"`, `max_concurrent = 2`)
+
+max_budget_usd = 10.0
+
+[cerebro]
+mode = "mcp_stdio"
+
+[llm]
+provider = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+api_key_env = "GEMINI_API_KEY"
+default_model = "gemini-helium"
+allow_tier_downshift = false
+default_temperature = 0.2
+max_output_tokens = 65536
+max_rate_limit_wait_secs = 65
+max_429_retries = 5
+locality = "cloud"
+max_concurrent = 4
+
+[llm.pools.light_helium]
+provider = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+api_key_env = "GEMINI_API_KEY"
+locality = "local"
+max_concurrent = 2
+max_output_tokens = 32768
+max_rate_limit_wait_secs = 65
+max_429_retries = 5
+
+[topology]
+default_reaction = "cno_cycle"
+allow_coulomb_escalation = false
+coulomb_barrier_attempts = 2
+verify_ignition_models = true
+
+[topology.elements.hydrogen]
+pool = "light_helium"
+model = "gemma-4-31b-it"
+temperature = 0.2
+max_output_tokens = 32768
+
+[topology.elements.helium]
+model = "gemini-helium"

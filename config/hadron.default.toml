@@ -26,6 +26,8 @@ default_model = "default"
 allow_tier_downshift = false
 default_temperature = 0.2
 max_output_tokens = 65536
+max_rate_limit_wait_secs = 65
+max_429_retries = 5
 # Optional locality ("cloud" | "local") & pool-level concurrency cap on the default `[llm]` endpoint:
 # locality = "local"
 # max_concurrent = 4
@@ -46,8 +48,9 @@ max_output_tokens = 65536
 # max_concurrent = 2
 
 [topology]
-# Nucleosynthesis reaction preset (`D18`): "triple_alpha" (default 100% Helium/default_model),
-# "oxygen" (C + He -> O), "magnesium" (Ne + He -> Mg), "heavy_ion" (C + Ne -> S), or "argon_forge".
+# Nucleosynthesis reaction preset (`D18` & `D21.1`): "triple_alpha" (default 100% Helium/default_model),
+# "oxygen" (C + He -> O), "cno_cycle" / "hybrid_oxygen" (C + local H -> cloud He), "magnesium" (Ne + He -> Mg),
+# "heavy_ion" (C + Ne -> S), or "argon_forge".
 default_reaction = "triple_alpha"
 # When true on `triple_alpha`, unlocks Coulomb tunneling (`Helium -> Carbon`) on stuck PS/SPS particles.
 allow_coulomb_escalation = false
@@ -71,6 +74,15 @@ verify_ignition_models = true
 # temperature = 0.2
 # max_output_tokens = 32768
 # reasoning_effort = "medium"
+
+# Optional per-role ElementTier overrides (`[topology.roles]`, `D21.1`):
+# [topology.roles]
+# linac = "carbon"
+# ps_matter = "hydrogen"
+# ps_antimatter = "helium"
+# base_healer = "hydrogen"
+# coulomb_healer = "carbon"
+# system4_critic = "carbon"
 
 [rings.linac]
 max_orbits = 4
