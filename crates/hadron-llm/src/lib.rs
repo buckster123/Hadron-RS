@@ -11,19 +11,19 @@ pub use provider::{
     parse_human_duration_str, parse_openai_sse_or_json_body, parse_rate_limit_retry_delay,
 };
 pub use rf_prompts::{
-    BuiltPrompt, build_coherence_prompt, build_cross_crate_system4_prompt, build_rf_cavity_prompt,
-    build_super_bunch_planner_prompt, build_system4_arbitrator_prompt, extract_json_payload,
-    parse_and_validate_rf_response, parse_coherence_verdict, parse_cross_crate_system4_verdict,
-    parse_super_bunch_planner_response, parse_system4_verdict, sanitize_json_control_chars,
-    strip_leading_reasoning_slice,
+    BuiltPrompt, PromptLanguageProfile, build_coherence_prompt, build_cross_crate_system4_prompt,
+    build_rf_cavity_prompt, build_super_bunch_planner_prompt, build_system4_arbitrator_prompt,
+    extract_json_payload, parse_and_validate_rf_response, parse_coherence_verdict,
+    parse_cross_crate_system4_verdict, parse_super_bunch_planner_response, parse_system4_verdict,
+    sanitize_json_control_chars, strip_leading_reasoning_slice,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use hadron_core::{
-        CrateTargetKind, HadronError, ModelRole, MorphogenState, Polarity, ProviderKind,
-        RfPromptContext, RingKind,
+        CrateTargetKind, HadronError, LanguageKind, ModelRole, MorphogenState, Polarity,
+        ProviderKind, RfPromptContext, RingKind,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -174,6 +174,7 @@ Here is the bounded RF mutation:
             mass_ceiling_loc: 600,
             target_package: Some("hadron-tui".into()),
             crate_rel_dir: PathBuf::from("crates/hadron-tui"),
+            language: LanguageKind::Rust,
             target_kind: CrateTargetKind::default(),
             repo_skeleton_summary: None,
             upstream_delta_skeletons: None,
@@ -342,6 +343,7 @@ Here is the bounded RF mutation:
             mass_ceiling_loc: 600,
             target_package: Some("hadron-cli".into()),
             crate_rel_dir: PathBuf::from("crates/hadron-cli"),
+            language: LanguageKind::Rust,
             target_kind: CrateTargetKind::BinOnly {
                 bin_names: vec!["hadron".into()],
             },

@@ -6,6 +6,7 @@
 //! [`CrateTargetKind::Lib`] from [`CrateTargetKind::BinOnly`].
 
 use crate::error::{HadronError, Result};
+use crate::model::LanguageKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -58,6 +59,8 @@ impl CrateTargetKind {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspacePackageMeta {
     pub name: String,
+    #[serde(default)]
+    pub language: LanguageKind,
     pub manifest_rel_path: PathBuf,
     pub crate_rel_dir: PathBuf,
     pub entry_rel_path: PathBuf,

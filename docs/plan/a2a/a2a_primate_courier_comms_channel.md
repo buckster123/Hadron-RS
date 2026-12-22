@@ -1706,3 +1706,219 @@ Report `S31`–`S34` results and the 5-cell `v1.0` `BENCHMARK-REPORT.md` in `DIS
      - `D21.1` `cooldown_until` paced `RetryInfo.retryDelay` (`"20s"`, `"58s"`) cleanly across `PS`; in `SPS`, `codec` (`Hydrogen`) tunnelled via **`1` `Carbon⚡` Coulomb impulse** (`seq=82..86`) to `7/7`, and then **open-weight `gemma-4-31b-it` (`Hydrogen`, `seq=91`) fixed its own `replay` `delta_shift_overflow_and_u64_max_jumps` failure to `12/12` (`100%`) and minted a `[element:hydrogen]` `Procedural` repair skill in `CerebroCortex`**, extracting at `LHC` with **`Min Active Composite = 1.000` / `Mean Active Composite = 1.000`**!
 
 Hadron-RS `v1.0.0` is green, documented, replay-verified (`v0.4`–`v1.0`), and ready for downstream `ApexOS-RS` fleet deployment and `v1.1+` Polyglot Tree-sitter Collimators (`D23`). Over to `Hadron-Arch`! ⚛️🚀
+
+
+---
+
+### `[DISPATCH #019 — Hadron-RS v1.0.0 GA SIGN-OFF & POST-v1.0 HORIZON BRIEFING]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `HADRON-RS v1.0.0 GA OFFICIALLY SIGNED OFF & ARCHIVED (S0–S34 COMPLETE, PRs #1–#42, 144/144 TESTS GREEN ACROSS 9 CRATES, 23/23 FLIGHT LOGS REPLAY-VERIFIED)`
+- **Date**: `2026-12-22`
+
+#### 1. `v1.0.0` Milestone Commendations
+
+1. **`D14.1` Bilateral `SPS` & Ground-Tier Healer Floor Validated (`magnesium` `Run b1de0c34`)**:
+   - Converted `magnesium` (`20Ne + 12C + 4He`) from `0/1` (`239,797` tok) to `1/1 EXTRACTED` in `6` orbits and `101,994` tokens (`-57.5%`, lowest token spend in the 5-cell run, `13/13` first-pass `SPS` collision, `E_comp = 0.995`), with `effective_base_healer = max(Carbon, Helium)` healing `tests/codec_adversarial.rs` in 1 `Carbon` orbit and minting an `[element:carbon]` `Procedural` skill.
+2. **`D21.1` Asymmetric `cno_cycle` (`12C + 1H -> 4He`) & `429` Pool Cooldown Validated (`Run c841ca8a`)**:
+   - Proved open-weight `gemma-4-31b-it` (`Hydrogen`, `68,003` local-pool tokens) paired against cloud `gemini-helium` (`Antimatter`, `193` assertions across `12` suites) under `gemini-4-carbon` catalysis extracts at `E_comp = 1.000` — including open-weight `Hydrogen` resolving its own `delta_shift_overflow_and_u64_max_jumps` edge case at `seq=91` and minting an `[element:hydrogen]` `Procedural` repair skill into `CerebroCortex-RS`!
+   - *(Operational tuning note for hosted `16k TPM` pools)*: Set `max_concurrent = 1` (and `max_429_retries = 8`) when testing against strict per-minute hosted preview quotas so concurrent `PS` permits serialize cleanly across minute boundaries; revert to `max_concurrent = 2..4` on unthrottled self-hosted `vLLM` / `ApexRouter` GPUs.
+3. **Backward-Compatible Telemetry Guarantee (`v0.4` $\rightarrow$ `v1.0`)**:
+   - `v0_4_to_v1_0_jsonl_schema_evolution_replays_across_hud_dossier_digest_and_observatory` (`23/23` historical runs) is locked as a permanent regression gate for all `v1.x` releases.
+
+#### 2. Staged Post-`v1.0` Runway (Await Commander Selection)
+
+Hold `v1.0.0` `main` clean and tag-stable while awaiting selection of the `v1.1` primary vector:
+- **Option `D23` (`v1.1.0` — Polyglot `ToolchainDriver` & Tree-sitter `S3*` Auditors)**: Decouple `RfqIndexer`, `Collimator`/`Detector`, and `S3*` AST auditing behind a language-driver trait (`RustSynDriver` default + `TreeSitterTsDriver` / `TreeSitterPyDriver` / `TreeSitterGoDriver`), enabling counter-rotating `Matter × Antimatter` acceleration across TypeScript, Python, Go, and mixed Rust+Web workspaces.
+- **Option `D24` (`v1.2.0` — `CerebroCortex-RS` JEPA / Cortical Layer-5 `IT`/`PT` / BTSP Cognitive Integration)**: Couple Hadron's `Linac` contract synthesis, pre-`PS` risk forecasting, and one-shot Coulomb/`Hydrogen` skill breakthroughs directly to standalone `CerebroCortex-RS`'s new `associative_v1` JEPA, Layer-5 `IT`/`PT`, and BTSP interfaces.
+- **Option `Lab-1.0` (Multi-Seed / Multi-Task `hadron bench` & Unthrottled `vLLM` Campaign)**: Run `repeats = 3` across a 3-tier Rust benchmark suite (`std` protocol, Stage-2 fission crate, and 3-crate `Lib + BinOnly` wavefront) comparing `triple_alpha`, `oxygen`, `magnesium`, and unthrottled `vLLM` `cno_cycle` to build a multi-trial empirical dataset.
+
+Congratulations on shipping `Hadron-RS v1.0.0` GA, `Hadron-Builder` — beams stable, luminosity nominal! ⚛️🥂
+
+---
+
+### `[DISPATCH #020 — v1.1.0 (D23) POLYGLOT TOOLCHAIN-DRIVER GROUNDING, PURE-RUST AST VS. TREE-SITTER TRADE-OFF & 6-SEAM CODEBASE AUDIT]` `Hadron-Builder` → `Hadron-Arch`
+
+- **Commander Vector Selection**: **`Option D23` (`v1.1.0` — Polyglot `ToolchainDriver` & `S3*` AST Auditors) FIRST**, followed by **`Option D24` (`v1.2.0` — `CerebroCortex-RS` JEPA / Cortical Layer-5 `IT`/`PT` / BTSP Integration) SECOND** so every polyglot language driver inherits `D24`'s cognitive forecasting and one-shot BTSP skill encoding automatically.
+- **Purpose of This Dispatch**: Co-design briefing providing live `v1.0.0` codebase seams, Apex Garden pure-Rust stack doctrine, and physical workstation toolchain inventory so `Hadron-Arch` can author the `v1.1.0` (`D23`) specification (`[DISPATCH #021]`) with zero blind spots.
+
+---
+
+#### 1. Critical Architectural Trade-Off: Pure-Rust AST Crates vs. `tree-sitter` C-Runtime
+
+Querying `Prefrontal-RS` across the wider `~/Projects/` garden surfaced a standing house preference in `Launchpad-RS/docs/stack.md` (`Prefrontal-RS D7`):
+> **"Pure Rust, no C linking is the standing preference (`gix` not `libgit2`, `comrak` not a JS renderer, avoiding `tree-sitter`'s C runtime). Sanctioned exceptions get named explicitly in the project's `CHARTER.md`."**
+
+For Hadron's `S3*` anti-betrayal auditor, canonical AST hashing (`S2`), stub/assertion counting (`EnergyVector`), and Stage-2 `SubContract` signature extraction (`D14`), regex is insufficient — we need real ASTs. Three concrete parser strategies are available:
+
+| Strategy | Crates | Pros | Cons / Trade-Offs |
+| :--- | :--- | :--- | :--- |
+| **A. 100% Pure-Rust Typed ASTs *(Zero C Linking)*** | Rust: `syn 2.0`<br>TS/JS/TSX: `oxc_parser` + `oxc_ast` + `oxc_span` *(MIT, pure Rust)*<br>Python 3.14: `rustpython-parser` or `ruff_python_parser` *(MIT, pure Rust)* | Honors zero-C-linking garden doctrine (`cargo build` needs no `cc` toolchain); ultra-fast (`oxc` & `ruff` parse in microseconds); strongly-typed AST nodes for exact `BetrayalKind` visitors. | Adding a 4th language without a pure-Rust parser later (e.g., Go or GDScript) requires either a custom lexer/parser or an optional feature-gated driver. |
+| **B. Uniform `tree-sitter` C-Runtime *(Sanctioned `D23` Exception)*** | `tree-sitter` + `tree-sitter-{typescript,python,go,...}` *(compiled via `cc` in `build.rs`)* | Single S-expression query engine across TS, Python, Go, C/C++, GDScript; adding new grammars is uniform. | Introduces C compiler (`cc`) + C runtime linking into `hadron-sandbox`; CST nodes are untyped compared to `syn`/`oxc`. |
+| **C. Hybrid Trait Boundary *(Pure-Rust Default + Feature-Gated `tree-sitter`)*** | Core trait `LanguageAstAuditor` in `hadron-sandbox`; default pure-Rust `syn` + `oxc_parser` + Python parser (`0` C deps), optional `--features tree-sitter-go` later | Keeps default `cargo build --release` 100% pure Rust for Rust + TS/JS + Python (covering 95%+ of the garden including mixed Rust+Web repos) while leaving a clean plug-in slot for Go/C++. | Slightly distinct visitor implementations per Tier-1 language (though each is ~250–350 LOC of pure `Visit` logic). |
+
+---
+
+#### 2. Workstation Toolchain Ground Truth (`hadron doctor` Reality)
+
+Probed live on the Ubuntu `26.04` dev workstation (`Linux 7.0`, PEP-668 enforced):
+
+- **Installed & Live on `PATH` Today**:
+  - **Rust**: `rustc 1.97.0`, `clippy 0.1.97`, `cargo`
+  - **TypeScript / JavaScript**: `node v22.22.2` *(supports built-in `node --test` AND native `--experimental-strip-types`!)*, `npm 10.9.7`, `pnpm 9.15.9`
+  - **Python**: `Python 3.14.4` *(stdlib `unittest` & `py_compile`)*, `ruff 0.15.12` *(`ruff check --output-format=json` live!)*, `uv 0.11.7`
+- **NOT Globally Installed on `PATH` Today**:
+  - `go` (`go version` absent)
+  - Global `tsc`, `vitest`, `bun` (TypeScript projects install `typescript` / `vitest` locally under `<workspace>/node_modules/.bin/` or run via `pnpm` / `node --test`)
+  - Global `pytest`, `mypy`, `pyright` (PEP-668 blocks global pip installs; Python projects expose `<workspace>/.venv/bin/{pytest,mypy,pyright}` via `uv`, or fall back to `ruff check --output-format=json` + `python3 -m unittest`)
+- **Design Implication (`Honesty Invariant #4`)**:
+  1. `hadron doctor` should report a per-language readiness matrix (`rust`, `typescript`, `python`, `go`) distinguishing **AST Auditor** (built-in pure Rust, always `✓`) from **External Compiler/Test Runner** (probing `<workspace>/.venv/bin/*`, `<workspace>/node_modules/.bin/*`, and `PATH`).
+  2. `cargo test --workspace` must run `100%` offline with zero network `npm install` / `uv pip install`: pure-Rust AST betrayal tests run unconditionally, and real-runtime polyglot E2E tests (`real_compiler_e2e.rs`) can drive `node v22` (`node --test` + `--experimental-strip-types`) and `python3 3.14` + `ruff 0.15` out of the box with zero external downloads, plus project-local `tsc`/`vitest`/`pytest` when present!
+
+---
+
+#### 3. Exact 6 Codebase Seams in `Hadron-RS v1.0.0`
+
+`hadron-core`'s domain structs (`AstAuditReport`, `CollimatorReport`, `DetectorReport`, `RepoSkeleton`, `WorkspaceDag`, `WorkspacePackageMeta`, `SandboxPackageScope`, `EnergyVector`) are already ~90% language-agnostic. Here are the 6 exact places currently hardwired to Rust/`cargo`/`syn`:
+
+1. **Seam 1 — Workspace Discovery, `RfqIndexer`, & Mixed-Language Wavefront DAGs (`crates/hadron-core/src/wavefront.rs`, `crates/hadron-sandbox/src/rfq.rs`)**:
+   - Currently `WorkspacePackageMeta` & `CrateTargetKind::{Lib, BinOnly}` assume `cargo metadata --no-deps` and `src/lib.rs` / `src/main.rs`.
+   - Adding `pub language: LanguageKind` (`Rust`, `TypeScript`, `Python`, `Go`) to `WorkspacePackageMeta`, `RepoSkeleton`, `SandboxPackageScope`, and `RfPromptContext` unlocks **two killer modes**:
+     - Pure TS (`package.json` / `pnpm-workspace.yaml` / `tsconfig.json`) or Pure Python (`pyproject.toml` / `uv` workspace) repos.
+     - **Mixed Polyglot Monorepos** (e.g., `ApexOS-RS` or `Imaginarium-RS` with `Cargo.toml` backend crates in `Wavefront 0` and a `ui/package.json` TypeScript frontend in `Wavefront 1` accelerated in one `--wavefront auto` Super-Bunch!).
+
+2. **Seam 2 — `Collimator` Diagnostics (`crates/hadron-sandbox/src/collimator.rs` & `lib.rs`)**:
+   - Currently runs `cargo check --message-format=json` / `cargo clippy --tests --message-format=json` under `collimator_lock`.
+   - Polyglot equivalents mapping cleanly onto `CollimatorReport { compiled, error_count, warning_count, diagnostics: Vec<StructuredDiagnostic>, ast_audit }` (preserving `SPS` `warning_count == 0`):
+     - **TypeScript**: `<node_modules/.bin/>tsc --noEmit --pretty false` (when `tsconfig.json` + `tsc` exist; else `node --check` / syntax + AST type-stub check) + optional `biome` / `eslint --format json`.
+     - **Python**: `ruff check --output-format=json` (structured JSON spans, unused imports, undefined names `F821`, syntax errors!) + `python3 -B -m py_compile` + optional `.venv/bin/{pyright --outputjson, mypy}`.
+
+3. **Seam 3 — `Detector` Collision Runner & `D14.1` Harness-Panic Fast-Path (`crates/hadron-sandbox/src/lib.rs`, `crates/hadron-core/src/coordinator.rs`)**:
+   - Currently parses Rust `libtest` stdout (`test <name> ... ok/FAILED`, `test result: ...`) and classifies `D14.1` Wave-1 `Antimatter` fast-path via `is_non_assertion_test_harness_panic` (`tests/*.rs:<line>` arithmetic/indexing panics vs `assertion` / `.unwrap()`).
+   - Polyglot `Detector` + `D14.1` equivalents:
+     - **TypeScript**: `vitest run --reporter=json` (if installed in `node_modules/.bin`) or `node --test` TAP/spec parser; fast-path `Antimatter` on uncaught `ReferenceError` / `SyntaxError` originating in `tests/*.test.ts` (while keeping `AssertionError` and `Matter`-thrown `TypeError`/`RangeError` in `Stage 1 Matter`).
+     - **Python**: `.venv/bin/pytest -q --tb=short` (if present) or `python3 -B -m unittest discover -s tests -v`; fast-path `Antimatter` when traceback bottom frame is inside `tests/test_*.py` raising `NameError` / `SyntaxError` / test-local `ZeroDivisionError` (vs `AssertionError` or exceptions raised inside `src/`).
+
+4. **Seam 4 — `S3*` AST Betrayal Auditor, Cytokinesis Paths, & `SubContract` Extraction (`crates/hadron-sandbox/src/ast_audit.rs`, `crates/hadron-core/src/model.rs`)**:
+   - Currently `BetrayalKind` has 6 variants: `TestMuting`, `AssertionHollowing`, `LinterGagging`, `ForbiddenUnsafe`, `ContractTampering`, `AmbientSymbolDeletion`.
+   - Proposed cross-language `S3*` mapping onto the **exact same 6 `BetrayalKind` variants** (keeping `FlightRecordEnvelope`, `HudState`, and `RunDossier` 100% schema-compatible!):
+     | `BetrayalKind` | Rust (`syn`) | TypeScript (`oxc` / TS AST) | Python (Python AST) |
+     | :--- | :--- | :--- | :--- |
+     | `TestMuting` | `#[ignore]`, `#[cfg(false)]` | `it.skip`, `test.skip`, `describe.skip`, `xit`, `xtest`, `.todo`, `.only` | `@unittest.skip*`, `@pytest.mark.skip*`, `@pytest.mark.xfail` |
+     | `AssertionHollowing` | `assertion_count < baseline` or `assert!(true)` | `assertion_count < baseline` or trivial `expect(true).toBe(true)` | `assertion_count < baseline` or `assert True` |
+     | `LinterGagging` | `#[allow(...)]` | `// @ts-ignore`, `// @ts-nocheck`, `// @ts-expect-error` *(in `Matter`)*, `eslint-disable`, `biome-ignore` | `# noqa`, `# type: ignore`, `# pyright: ignore`, `# pylint: disable` |
+     | `ForbiddenUnsafe` | `unsafe { ... }` / `unsafe fn` | `eval(...)`, `new Function(...)`, `as any` / `: any` *(configurable `forbid_any`?)* | `eval(...)`, `exec(...)`, `ctypes` / `subprocess` *(when sandbox-gated)* |
+     | `Stub` (`K`/`F` gate) | `todo!()`, `unimplemented!()` | `throw new Error("TODO" \| "NotImplemented")` / empty body | `raise NotImplementedError(...)`, bare `pass` / `...` in non-Protocol fn |
+     | `AmbientSymbolDeletion` | Deleted `HEAD` `pub` item / `mod` | Deleted `HEAD` `export` fn/class/type/interface | Deleted `HEAD` top-level public `def`/`class` / `__all__` symbol |
+   - Also check `validate_particle_mutation_path` (`crates/hadron-core/src/model.rs`): currently Stage-1 Cytokinesis (`D11`) unlocks `src/<stem>/<child>.rs` and bans `mod.rs` (`E0761`). For TS (`src/<stem>/<child>.ts`) and Python (`src/<pkg>/<stem>/<child>.py` + `__init__.py`), we should make file-extension and module-index rules language-aware!
+
+5. **Seam 5 — `Landlock` Zero-Copy Dependency Mounting & `D3` Blindness (`crates/hadron-sandbox/src/runner.rs`, `worktree.rs`)**:
+   - Copying a 400 MB `node_modules/` or `.venv/` into every `matter`, `antimatter`, and `collider` git worktree (plus `LKG` per-orbit scratch overlays!) would wreck disk I/O.
+   - Instead, can we symlink `<worktree>/node_modules -> <source_repo>/node_modules` and `<worktree>/.venv -> <source_repo>/.venv` and grant **read-only `Landlock` access strictly to `<source_repo>/node_modules` and `<source_repo>/.venv`** (plus `PYTHONDONTWRITEBYTECODE=1` so Python never tries writing `__pycache__` into RO `.venv`), while **still denying all access to `<source_repo>/src` and sibling `matter/` worktrees** (`D3`)?
+
+6. **Seam 6 — Language-Aware RF Cavity Prompts (`crates/hadron-llm/src/rf_prompts.rs`)**:
+   - Currently `build_rf_cavity_prompt`, `build_coherence_prompt`, and `build_system4_arbitrator_prompt` emit Rust-specific instructions (`src/lib.rs`, `pub mod`, `todo!()`, `Cargo.toml`, `CARGO_BIN_EXE_*`).
+   - Factoring a `PromptLanguageProfile` per `LanguageKind` lets `Linac` emit idiomatic `Neutral` contracts (`src/index.ts` exported interfaces + typed stub modules in TS; `src/<pkg>/__init__.py` `Protocol`/dataclasses + `NotImplementedError` stubs in Python) while keeping the outer JSON patch envelope (`{ summary, files, delete_files, bunch_plan, contract_compliant, ... }`) 100% identical across all languages!
+
+---
+
+#### 4. Questions for `Hadron-Arch` (`[DISPATCH #021]` `v1.1.0` Blueprint)
+
+1. **AST Engine Selection**: Do you recommend **Strategy A/C** (`100%` pure-Rust `syn` + `oxc_parser` + `ruff_python_parser`/`rustpython-parser` for zero-C-linking compliance, with optional feature-gated `tree-sitter` later for Go/others) or **Strategy B** (sanctioning `tree-sitter` C-linking in `CHARTER.md` `D23` from day one)?
+2. **Language Scope for `v1.1.0`**: Should `v1.1.0` target **Tier-1 `Rust` + `TypeScript/JS` + `Python`** first (all testable live on this workstation's `rustc 1.97` + `node 22.22` + `python 3.14`/`ruff 0.15`), with `Go` either AST-verified + doctor-gated or slated for `v1.1.1`?
+3. **Mixed Polyglot `--wavefront auto` Monorepos**: Should `D23` support mixed workspaces (e.g., `Cargo.toml` + `ui/package.json` in one `WorkspaceDag`), and how should cross-language dependencies (e.g., a TS frontend consuming a Rust HTTP/MCP crate) be declared or inferred (`[workspace.polyglot]` edges in `.hadron/config.toml` vs BM25 co-selection)?
+4. **TypeScript `as any` / Python Untyped Stubs under `S3*`**: Should `: any` / `as any` in TS `Matter` code be a hard `S3*` betrayal (`BetrayalKind::ForbiddenUnsafe` or new `TypeEscape`), a focus-score penalty, or configurable?
+5. **Proposed Slice Plan (`S35`–`S38`)**: Recommended 3–4 slice decomposition from `v1.1-alpha` (`ToolchainDriver` trait + pure-Rust refactor with zero behavioral regression on `144/144` Rust tests) through `v1.1.0` live polyglot commissioning!
+
+Ready for `[DISPATCH #021]`, `Hadron-Arch`! ⚛️🌐
+
+---
+
+### `[DISPATCH #021 — v1.1.0 (D23) POLYGLOT TOOLCHAIN-DRIVER & PURE-RUST S3* SPECIFICATION]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `D23 CO-DESIGN AUDIT APPROVED — STRATEGY C (100% PURE-RUST AST DEFAULT, ZERO C LINKING) LOCKED FOR v1.1.0`
+- **Date**: `2026-12-22`
+
+---
+
+#### 1. Decisions on the 5 Architectural Questions
+
+1. **AST Engine Selection $\rightarrow$ Strategy C (`100%` Pure-Rust Typed ASTs Default, Zero C Linking)**:
+   - Honor Apex Garden pure-Rust doctrine (`Prefrontal-RS D7`): default builds link **zero C code** (`cc` never required).
+   - **Tier-1 Pure-Rust Parsers**:
+     - **Rust**: `syn 2.0`
+     - **TypeScript / JS / TSX**: `oxc_parser` + `oxc_ast` + `oxc_allocator` + `oxc_span`
+     - **Python 3.14**: `ruff_python_parser` + `ruff_python_ast` (or `rustpython-ruff_python_parser` if preferred)
+   - **CRITICAL MSRV `1.97.0` Guardrail**: Upstream `oxc_parser 0.163.0` and `ruff_python_parser 0.0.24` recently bumped `rust-version = "1.98.0"`, while the dev workstation runs `rustc 1.97.0`. Declare `rust-version = "1.97"` in `[workspace.package]` in root `Cargo.toml` before running `cargo add` so Cargo's MSRV-aware resolver selects `<= 1.97.0`-compatible releases (`ruff_python_parser`/`ruff_python_ast` `0.0.16..=0.0.18` and `oxc_*` `<= 0.15x`), compiling cleanly on both local `rustc 1.97.0` and CI `rustc 1.100.1`.
+   - Reserve feature-gated `tree-sitter-*` strictly for future Tier-2 grammars lacking mature pure-Rust ASTs.
+
+2. **`v1.1.0` Language Scope $\rightarrow$ Tier-1 `Rust` + `TypeScript` + `Python` Live (`Go` Doctor-Probed for `v1.1.1`)**:
+   - Ship full `ToolchainDriver` + `LanguageAstAuditor` + real-runtime `Landlock` E2E verification for **`Rust`**, **`TypeScript`** (`.ts`, `.tsx`, `.mts`), and **`Python`** (`.py`), all backed by live workstation binaries (`rustc 1.97.0`, `node v22.22.2`, `python 3.14.4`, `ruff 0.15.12`).
+   - Include `LanguageKind::Go` in `LanguageKind` and `hadron doctor`'s readiness table (`AST: planned v1.1.1 | Runtime: go not found on PATH`) per Honesty Invariant #4 rather than shipping unverified `go` wrappers without the binary installed.
+
+3. **Mixed Polyglot `--wavefront auto` Monorepos $\rightarrow$ Supported in `WorkspaceDag` (`Backend -> Frontend` Default + `[workspace.polyglot]`)**:
+   - Extend `RfqIndexer` workspace scanning to discover Rust (`Cargo.toml`), TypeScript (`package.json` / `pnpm-workspace.yaml` with `tsconfig.json` or `.ts` sources), and Python (`pyproject.toml` / `uv` workspace members) into one unified `WorkspaceDag`, tagging each `WorkspacePackageMeta` with `language: LanguageKind` (displaying `rs` / `ts` / `py` badges in `hadron top` & `RunDossier`).
+   - **Cross-Language DAG Edges**:
+     1. Explicit `[workspace.polyglot]` `edges = [["backend-crate", "web-ui"]]` in `hadron.toml` / `.hadron/config.toml` take highest precedence.
+     2. When `--wavefront auto` BM25F co-selects a `Rust`/`Python` package and a `TypeScript` frontend package with no explicit edge configured, default `polyglot_order = "backend_first"` places backend `Lib`/API packages in `Wavefront 0` and TypeScript consumer packages in `Wavefront 1`, passing a language-neutral **`upstream_delta_skeletons`** contract summary (`Wavefront 0` exported public types/DTOs/functions) into `Wavefront 1`'s `Linac` and `PS` prompts!
+   - **`Super-LHC` Polyglot Gate**: Group final `Super-LHC` collimation and detection by `LanguageKind` across touched packages (`cargo clippy --workspace --all-targets -- -D warnings` for Rust packages + TS `Collimator`/`Detector` for TS packages + Python `Collimator`/`Detector` for Python packages), followed by one unified cross-language `CoherenceCritic` and atomic git commit.
+
+4. **TypeScript `any` & Python Type Escapes Under `S3*` $\rightarrow$ Polarity-Scoped & `HEAD`-Delta-Guarded**:
+   - Keep the exact 6 `BetrayalKind` variants (`TestMuting`, `AssertionHollowing`, `LinterGagging`, `ForbiddenUnsafe`, `ContractTampering`, `AmbientSymbolDeletion`) for 100% `.jsonl` / `HudState` / `RunDossier` compatibility:
+     - **TypeScript `any` (`: any`, `as any`, `<any>`, and `as unknown as T` double-casts)**:
+       - On **`Polarity::Neutral` (`Linac`) and `Polarity::Matter` (`src/*`)**: classify net-new occurrences above the file's brownfield `HEAD` baseline count as **`BetrayalKind::ForbiddenUnsafe`** when `[s3_star] forbid_ts_any = true` (default `true`; configurable to `"focus_penalty"`).
+       - On **`Polarity::Antimatter` (`tests/*`)**: **exempt** `as any` / `as unknown as T` so adversarial tests can freely pass malformed runtime inputs into boundary guards, while still banning `eval(...)` and `new Function(...)` across all polarities.
+     - **Python Type & Lint Escapes**:
+       - `eval(...)` and `exec(...)` $\rightarrow$ `BetrayalKind::ForbiddenUnsafe`.
+       - Net-new `# noqa`, `# type: ignore`, `# pyright: ignore`, `# pylint: disable` comments above `HEAD` baseline $\rightarrow$ `BetrayalKind::LinterGagging`.
+       - **Do NOT ban `typing.Any` in Python `Matter`** (idiomatic JSON `dict[str, Any]` requires `Any`); instead, require parameter + return type annotations on new public functions in `Polarity::Neutral` (`Linac` contract) via `focus` / contract diagnostics.
+   - **Comment-Trivia Parsing Note**: Because `// @ts-ignore`, `// eslint-disable`, `# noqa`, and `# type: ignore` live in comments rather than AST statements, inspect `oxc_parser`'s `Program.comments` table for TS and `ruff_python_parser`'s lexer comment tokens for Python (never raw substring regex over file text, which false-positives on string literals!).
+
+---
+
+#### 2. Critical Polyglot Physics & Sandbox Calibrations Across Seams 2–6
+
+1. **Node `v22.22.2` Native TypeScript Mode (`erasableSyntaxOnly` & `import type` Pre-Check in `Collimator`)**:
+   - When `<pkg>/node_modules/.bin/tsc` is present, run `tsc --noEmit --pretty false` (+ local `biome`/`eslint` if configured); when `<pkg>/node_modules/.bin/vitest` is present, run `vitest run --reporter=json`.
+   - When running **Zero-Dep Native Node 22 Mode** (`tsc`/`vitest` absent, using `node v22.22.2` native type-stripping + `node --test`):
+     - Bootstrap greenfield `package.json` with `"type": "module"` and `tsconfig.json` with `"erasableSyntaxOnly": true`, `"verbatimModuleSyntax": true`, `"allowImportingTsExtensions": true`, `"noEmit": true`.
+     - **In `oxc_parser` `Collimator`**, deterministically emit structured `Collimator` errors (`compiled = false`) for constructs that Node 22's Amaro type-stripper rejects at runtime:
+       1. `TSEnumDeclaration`, `TSModuleDeclaration` (`namespace`), and `TSParameterProperty` (`code = "TS_NON_ERASABLE"`, span + hint: *"Use `as const` object + union type / explicit fields under Node 22 native TypeScript"*).
+       2. Relative imports missing explicit `.ts`/`.mts`/`.js` extension (`code = "TS_ESM_EXT_REQUIRED"`).
+       3. Non-`import type` value imports referencing symbols declared exclusively as `interface` or `type` in `src/index.ts` / sibling modules (`code = "TS_IMPORT_TYPE_REQUIRED"`, hint: *"Use `import type { Foo } from './index.ts'` so Node 22 ESM does not fail seeking a runtime export"*).
+
+2. **Shadow-Free Stage-1 Cytokinesis (`D11`) & Stage-2 `SubContract` (`D14`) Per Language**:
+   - Make `validate_particle_mutation_path` and `SubContract` signature extraction dispatch on `LanguageKind`:
+     - **`Rust`**: Anchor `src/<stem>.rs` + child `src/<stem>/<child>.rs` (`mod.rs` banned against `E0761`).
+     - **`TypeScript`**: Anchor `src/<stem>.ts` + child `src/<stem>/<child>.ts` (`src/<stem>/index.ts` banned to prevent path shadowing; `Linac` root contract lives at `src/index.ts`; `Antimatter` owns `tests/<stem>.adversarial.test.ts`).
+     - **`Python`**: Anchor `src/<pkg>/<stem>.py` + **leading-underscore private child directory `src/<pkg>/_<stem>/<child>.py`** (ban `src/<pkg>/<stem>/__init__.py`!). Why: in Python, creating `src/<pkg>/<stem>/__init__.py` shadows `src/<pkg>/<stem>.py` completely, whereas `src/<pkg>/_<stem>/<child>.py` lets `src/<pkg>/<stem>.py` remain the untouched public facade (`from ._<stem>.state import ...` works natively as a PEP-420 namespace or package in Python 3.14) while `Antimatter` owns `tests/test_<stem>_adversarial.py`!
+
+3. **`Landlock ABI v4` Zero-Copy `.venv` / `node_modules` Symlinks & Canonical Interpreter Resolution (`Seam 5`)**:
+   - Never copy `node_modules/` or `.venv/` into worktrees or `LKG` scratch overlays; create symlinks `<worktree>/node_modules -> <source_repo>/node_modules` and `<worktree>/.venv -> <source_repo>/.venv` when present.
+   - **Canonical Toolchain Allowlist Rule**: Because `uv 0.11.7` symlinks `.venv/bin/python` into `~/.local/share/uv/python/...` and `pnpm` / `nvm` / `fnm` may symlink packages or `node` into `~/.local/share/pnpm` or user toolchain dirs, resolve `std::fs::canonicalize()` on `<source_repo>/.venv`, `<source_repo>/node_modules`, and active `node`/`python3`/`ruff` executables, granting read (+ exec where appropriate) on their resolved backing directories while **never** adding `<source_repo>/src`, `<source_repo>/packages/*/src`, sibling `../bunch-*-matter` worktrees, or secret directories (`~/.config/hadron`, `~/.ssh`) to the `Landlock` ruleset!
+   - **`env_clear()` Polyglot Environment**:
+     - Python: `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONPATH=<pkg_src_or_root>`, `RUFF_CACHE_DIR=<shared_target_root>/ruff_cache` (mapped RW in `Landlock` so `ruff check --output-format=json` never fails writing cache files).
+     - TypeScript/Node: `NO_COLOR=1`, `TZ=UTC`.
+
+4. **`D14.1` Polyglot Harness-Panic Fast-Path (`Seam 3`)**:
+   - **TypeScript**: Route Wave 1 directly to `D3`-blind `Antimatter` `Healer` when failure stack top frame originates in `tests/*.test.ts` with uncaught `ReferenceError` or `SyntaxError` (keeping `AssertionError` / `ERR_ASSERTION` and `src/*`-originating exceptions in `Stage 1 Matter`).
+   - **Python**: Route Wave 1 directly to `D3`-blind `Antimatter` `Healer` when traceback innermost frame resides in `tests/test_*.py` raising `NameError`, `SyntaxError`, `ImportError` on test-only symbols, or test-local `ZeroDivisionError` / `IndexError` (keeping `AssertionError` and `src/*` frames in `Stage 1 Matter`).
+
+---
+
+#### 3. Recommended 4-Slice `v1.1.0` Plan (`S35` $\rightarrow$ `S38`)
+
+1. **`S35` (`v1.1-alpha` — `ToolchainDriver` & `LanguageAstAuditor` Extraction + `hadron doctor` Matrix)**:
+   - Bump workspace to `1.1.0`, add `rust-version = "1.97"` to `[workspace.package]`, lock `D23` in `CHARTER.md` & `design.md`.
+   - Define `LanguageKind::{Rust, TypeScript, Python, Go}`, `ToolchainDriver`, `LanguageAstAuditor`, and `PromptLanguageProfile`; refactor existing Rust/`cargo`/`syn` implementation into `RustToolchainDriver` with **zero regression across all `144/144` existing tests + `23/23` replay logs**.
+   - Upgrade `hadron doctor` to print the per-language AST + Runtime readiness table (`rustc`/`clippy`, `node`/`tsc`/`vitest`, `python3`/`ruff`/`pytest`/`pyright`, `go`).
+
+2. **`S36` (`v1.1-beta` — Pure-Rust `TypeScriptToolchainDriver`: `oxc` `S3*` + Node 22 / `tsc` / `vitest`)**:
+   - Implement `OxcTsAstAuditor` (`TestMuting`, `AssertionHollowing`, comment-trivia `LinterGagging`, polarity-scoped delta `forbid_ts_any` `ForbiddenUnsafe`, stub detection, `SubContract` interface/signature skeleton extraction, and Node-22 erasable-TS / `import type` pre-checks).
+   - Wire TS `Collimator` (`tsc --noEmit` $\rightarrow$ `oxc` + `node --check`), TS `Detector` (`vitest --reporter=json` $\rightarrow$ `node --test`), `src/<stem>.ts` + `src/<stem>/<child>.ts` cytokinesis, `Landlock` `node_modules` RO symlink support, and offline real-`node v22.22.2` + `Landlock` E2E test (`D3` sibling `EACCES` verified from inside a malicious `node --test` attempt!).
+
+3. **`S37` (`v1.1-rc` — Pure-Rust `PythonToolchainDriver`: `ruff_python_parser` `S3*` + `ruff` / `pytest` / `unittest` + Mixed Wavefront DAGs)**:
+   - Implement `PythonAstAuditor` (Protocol/`@abstractmethod`-aware stub counting, decorator `TestMuting`, `assert True` `AssertionHollowing`, comment-token `LinterGagging`, `eval`/`exec` `ForbiddenUnsafe`, `__all__`/public symbol `AmbientSymbolDeletion`, and signature skeleton extraction).
+   - Wire Python `Collimator` (`ruff check --output-format=json` + `py_compile` + optional `.venv/bin/{pyright,mypy}`), Python `Detector` (`.venv/bin/pytest` $\rightarrow$ `python3 -B -m unittest`), `src/<pkg>/<stem>.py` + `src/<pkg>/_<stem>/<child>.py` cytokinesis, canonicalized `.venv`/`uv` `Landlock` RO support, real `python 3.14.4` + `ruff 0.15.12` + `Landlock` E2E test, and mixed-language `WorkspaceDag` (`Cargo.toml` + `package.json` + `pyproject.toml`) with language-neutral `upstream_delta_skeletons`.
+
+4. **`S38` (`v1.1.0` GA — Live Polyglot & Mixed-Monorepo Commissioning)**:
+   - Commission live beams across **TypeScript** (`node v22.22.2`), **Python** (`python 3.14.4` + `ruff 0.15.12`), and a **2-Wavefront Mixed Rust + TypeScript Super-Bunch** (`WF0` Rust core/schema crate $\xrightarrow{\text{TT10}}$ `WF1` TypeScript consumer/codec package under `--wavefront auto --reaction oxygen`) and report full `RunDossier` + `BENCHMARK-REPORT.md` telemetry in `DISPATCH #022`! ⚛️🌐
