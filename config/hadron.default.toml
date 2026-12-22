@@ -1,4 +1,4 @@
-# Hadron-RS Default Configuration (v1.0)
+# Hadron-RS Default Configuration (v1.1)
 # Override via ~/.config/hadron/config.toml, project .hadron/config.toml, or HADRON_* env vars.
 
 data_dir = "~/.local/share/hadron"
@@ -109,6 +109,8 @@ max_concurrent_permits = 4
 initial_diff_line_cap = 150
 min_diff_line_cap = 60
 forbid_unsafe = true
+# TypeScript `any` / `as unknown as T` policy on Neutral/Matter (`true` / `"betrayal"`, `"focus_penalty"`, or `false` / `"allow"`; Antimatter tests are always exempt, `D23`):
+forbid_ts_any = true
 stagnation_orbit_limit = 3
 stagnation_min_delta = 0.01
 ast_hash_window = 8
@@ -149,3 +151,9 @@ enable_landlock = true
 proptest_cases_ps = 32
 proptest_cases_sps = 128
 proptest_cases_lhc = 512
+
+[workspace.polyglot]
+# Cross-language `--wavefront auto` ordering when backend (Rust/Python) & TypeScript packages are co-selected (`"backend_first"` | `"explicit_only"`, `D23`):
+polyglot_order = "backend_first"
+# Optional explicit cross-language DAG edges `[["upstream-pkg", "downstream-pkg"]]`:
+edges = []

@@ -794,6 +794,7 @@ impl OrganismCoordinator {
                 mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                 target_package: pkg_scope.target_package.clone(),
                 crate_rel_dir: skeleton.crate_rel_dir.clone(),
+                language: skeleton.language,
                 target_kind: skeleton.target_kind.clone(),
                 repo_skeleton_summary: skeleton
                     .is_brownfield
@@ -2275,6 +2276,7 @@ impl OrganismCoordinator {
                     mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                     target_package: pkg_scope.target_package.clone(),
                     crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
+                    language: pkg_scope.language,
                     target_kind: pkg_scope.target_kind.clone(),
                     repo_skeleton_summary: skeleton
                         .is_brownfield
@@ -3065,6 +3067,7 @@ impl OrganismCoordinator {
             mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
             target_package: pkg_scope.target_package.clone(),
             crate_rel_dir: pkg_scope.crate_rel_dir.clone(),
+            language: pkg_scope.language,
             target_kind: pkg_scope.target_kind.clone(),
             repo_skeleton_summary: inp.repo_skeleton_summary,
             upstream_delta_skeletons: inp.upstream_delta_skeletons,
@@ -5251,6 +5254,7 @@ impl OrganismCoordinator {
                 let ws_scope = SandboxPackageScope {
                     target_package: None,
                     crate_rel_dir: PathBuf::new(),
+                    language: crate::model::LanguageKind::Rust,
                     target_kind: crate::wavefront::CrateTargetKind::default(),
                     is_brownfield: !all_head_files.is_empty(),
                     is_multi_crate_workspace: true,
@@ -5812,6 +5816,7 @@ impl OrganismCoordinator {
                                 mass_ceiling_loc: self.config.morphogens.mass_ceiling_loc,
                                 target_package: up_stage.pkg_scope.target_package.clone(),
                                 crate_rel_dir: up_stage.skeleton.crate_rel_dir.clone(),
+                                language: up_stage.skeleton.language,
                                 target_kind: up_stage.skeleton.target_kind.clone(),
                                 repo_skeleton_summary: up_stage
                                     .skeleton
@@ -8127,6 +8132,7 @@ mod tests {
                 target_package: pkg.to_string(),
                 manifest_rel_path: crate_rel_dir.join("Cargo.toml"),
                 crate_rel_dir,
+                language: crate::model::LanguageKind::Rust,
                 target_kind,
                 is_brownfield: true,
                 is_multi_crate_workspace: true,

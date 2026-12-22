@@ -7,8 +7,8 @@
 use crate::ast_audit;
 use crate::runner::{SandboxCommandSpec, run_sandboxed_command};
 use hadron_core::{
-    CrateTargetKind, HadronError, HeadFileBaseline, RepoSkeleton, Result, WorkspaceDag,
-    WorkspacePackageMeta,
+    CrateTargetKind, HadronError, HeadFileBaseline, LanguageKind, RepoSkeleton, Result,
+    WorkspaceDag, WorkspacePackageMeta,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -151,6 +151,7 @@ pub async fn index_workspace(
         workspace_root: ws_root.clone(),
         target_package: selected_pkg.name.clone(),
         crate_rel_dir,
+        language: LanguageKind::Rust,
         target_kind,
         is_brownfield: false,
         is_multi_crate_workspace,
@@ -257,6 +258,7 @@ pub async fn index_workspace_dag(
 
         packages.push(WorkspacePackageMeta {
             name: pkg.name.clone(),
+            language: LanguageKind::Rust,
             manifest_rel_path,
             crate_rel_dir,
             entry_rel_path,
@@ -572,6 +574,7 @@ fn build_fallback_single_crate_skeleton(
         workspace_root: ws_root.to_path_buf(),
         target_package: pkg_name,
         crate_rel_dir: PathBuf::new(),
+        language: LanguageKind::Rust,
         target_kind,
         is_brownfield: false,
         is_multi_crate_workspace: false,

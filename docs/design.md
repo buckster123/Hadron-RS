@@ -249,6 +249,20 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.12 `v1.1` Polyglot `ToolchainDriver` & Pure-Rust `S3*` Auditors (`D23`)
+
+- **`LanguageKind` & Schema Extensions (`crates/hadron-core`)**:
+  - `LanguageKind::{Rust, TypeScript, Python, Go}` (`#[serde(rename_all = "snake_case")]`, default `Rust`, short badges `"rs"`, `"ts"`, `"py"`, `"go"`).
+  - Added with `#[serde(default)]` to `WorkspacePackageMeta`, `RepoSkeleton`, `SandboxPackageScope`, and `RfPromptContext`, keeping all `v0.4`–`v1.0` `.jsonl` flight logs and state snapshots 100% backward-compatible.
+  - `[vsm]` adds `forbid_ts_any: TsAnyPolicy` (`true` / `"betrayal"` default, `"focus_penalty"`, or `false` / `"allow"`; polarity-scoped to `Neutral` & `Matter` above `HEAD` baseline, always exempting `Antimatter` test harnesses).
+  - `[workspace.polyglot]` adds `polyglot_order: PolyglotOrder` (`"backend_first"` default | `"explicit_only"`) and `edges: Vec<[String; 2]>` for cross-language `--wavefront auto` DAG ordering (`Rust`/`Python` `Wavefront 0` $\xrightarrow{\text{TT10}}$ `TypeScript` `Wavefront 1` via language-neutral `upstream_delta_skeletons`).
+- **`ToolchainDriver`, `LanguageAstAuditor` & `PromptLanguageProfile` (`crates/hadron-sandbox`, `crates/hadron-llm`)**:
+  - Default builds remain **100% pure Rust (zero C linking)**: `syn 2.0` (`Rust`), `oxc_* 0.155` (`TypeScript`/JS/TSX), and `ruff_python_* 0.0.20` (`Python 3.14`), preserving exact 6-variant `BetrayalKind` compatibility and comment-trivia `LinterGagging` detection.
+  - Shadow-free Stage-1 cytokinesis paths: `Rust` `src/<stem>.rs -> src/<stem>/<child>.rs` (`mod.rs` banned); `TypeScript` `src/<stem>.ts -> src/<stem>/<child>.ts` (`index.ts` banned); `Python` `src/<pkg>/<stem>.py -> src/<pkg>/_<stem>/<child>.py` (`__init__.py` banned).
+  - `hadron doctor` prints a structured polyglot readiness matrix (`LanguageDoctorRow`: `language`, `ast_status`, `runtime_status`) probing `rustc`/`clippy`, `node`/`tsc`/`vitest`, `python3`/`ruff`/`pytest`/`pyright`, and `go`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.

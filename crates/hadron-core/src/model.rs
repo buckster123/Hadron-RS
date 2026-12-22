@@ -31,6 +31,169 @@ impl Polarity {
     }
 }
 
+/// Primary language & toolchain family for a workspace package or source file (`D23`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguageKind {
+    #[default]
+    Rust,
+    TypeScript,
+    Python,
+    Go,
+}
+
+impl LanguageKind {
+    pub const ALL: [Self; 4] = [Self::Rust, Self::TypeScript, Self::Python, Self::Go];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::TypeScript => "typescript",
+            Self::Python => "python",
+            Self::Go => "go",
+        }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::Rust => "rs",
+            Self::TypeScript => "ts",
+            Self::Python => "py",
+            Self::Go => "go",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::TypeScript => "TypeScript",
+            Self::Python => "Python",
+            Self::Go => "Go",
+        }
+    }
+
+    pub fn is_tier1_supported(self) -> bool {
+        matches!(self, Self::Rust | Self::TypeScript | Self::Python)
+    }
+
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext.trim().to_ascii_lowercase().as_str() {
+            "rs" => Some(Self::Rust),
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => Some(Self::TypeScript),
+            "py" => Some(Self::Python),
+            "go" => Some(Self::Go),
+            _ => None,
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .and_then(Self::from_extension)
+    }
+
+    /// Infers a dominant [`LanguageKind`] from a collection of paths (defaulting to [`Self::Rust`]).
+    pub fn infer_from_paths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Self {
+        for p in paths {
+            if let Some(lang) = Self::from_path(p) {
+                return lang;
+            }
+        }
+        Self::Rust
+    }
+
+    /// Computes `(subtree_dir, stem)` for Stage-1 Subtree Cytokinesis (`D11` / `D23`):
+    /// - `Rust`: `[<pkg>/]src/<stem>.rs` -> `([<pkg>/]src/<stem>, <stem>)` (`<stem>` not in `lib|main|mod`)
+    /// - `TypeScript`: `[<pkg>/]src/<stem>.ts` -> `([<pkg>/]src/<stem>, <stem>)` (`<stem>` not in `index|main`)
+    /// - `Python`: `[<pkg>/]src/[<mod>/]<stem>.py` -> `([<pkg>/]src/[<mod>/]_<stem>, <stem>)`
+    ///   (leading `_` prevents shadowing `<stem>.py` with `<stem>/__init__.py`!).
+    pub fn cytokinesis_subtree_for_anchor(anchor_path: &Path) -> Option<(PathBuf, String)> {
+        let comps: Vec<_> = anchor_path.components().collect();
+        if comps.len() < 2
+            || !comps
+                .iter()
+                .take(comps.len() - 1)
+                .any(|c| matches!(c, Component::Normal(s) if *s == "src"))
+        {
+            return None;
+        }
+        let lang = Self::from_path(anchor_path)?;
+        let stem = anchor_path.file_stem()?.to_str()?;
+        let parent = anchor_path.parent().unwrap_or_else(|| Path::new("src"));
+        match lang {
+            Self::Rust => {
+                // Rust anchor modules live directly under `[<crate>/]src/<stem>.rs`
+                let parent_name = parent.file_name().and_then(|s| s.to_str());
+                if parent_name != Some("src")
+                    || matches!(stem, "lib" | "main" | "mod")
+                    || !is_valid_rust_ident(stem)
+                {
+                    return None;
+                }
+                Some((parent.join(stem), stem.to_string()))
+            }
+            Self::TypeScript => {
+                let parent_name = parent.file_name().and_then(|s| s.to_str());
+                if parent_name != Some("src")
+                    || matches!(stem, "index" | "main")
+                    || stem.contains('.')
+                    || !is_valid_ts_module_stem(stem)
+                {
+                    return None;
+                }
+                Some((parent.join(stem), stem.to_string()))
+            }
+            Self::Python => {
+                if matches!(stem, "__init__" | "__main__")
+                    || stem.starts_with('_')
+                    || !is_valid_rust_ident(stem)
+                {
+                    return None;
+                }
+                Some((parent.join(format!("_{stem}")), stem.to_string()))
+            }
+            Self::Go => None,
+        }
+    }
+
+    /// Validates a single-depth Stage-1 Cytokinesis child path under `subtree_dir` (`D11` / `D23`).
+    pub fn is_valid_cytokinesis_child_path(self, candidate: &Path, subtree_dir: &Path) -> bool {
+        if candidate.parent() != Some(subtree_dir) {
+            return false;
+        }
+        let Some(ext) = candidate.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        let Some(stem) = candidate.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        match self {
+            Self::Rust => ext == "rs" && stem != "mod" && is_valid_rust_ident(stem),
+            Self::TypeScript => {
+                matches!(ext, "ts" | "tsx" | "mts")
+                    && stem != "index"
+                    && !stem.contains('.')
+                    && is_valid_ts_module_stem(stem)
+            }
+            Self::Python => {
+                let dir_name = subtree_dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                ext == "py"
+                    && dir_name.starts_with('_')
+                    && dir_name.len() > 1
+                    && stem != "__init__"
+                    && stem != "__main__"
+                    && is_valid_rust_ident(stem)
+            }
+            Self::Go => false,
+        }
+    }
+}
+
 /// Four-axis orthogonal energy vector replacing naive LLM scalar self-grading.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct EnergyVector {
@@ -337,29 +500,17 @@ impl Particle {
     }
 
     /// Returns `(anchor_path, subtree_dir, stem)` if this `Matter` particle owns an anchor
-    /// `[<crate_rel_dir>/]src/<stem>.rs` eligible for Stage-1 Subtree Cytokinesis
-    /// (`<stem>` not in `["lib", "main", "mod"]`).
+    /// module eligible for shadow-free Stage-1 Subtree Cytokinesis (`D11` / `D23`):
+    /// - Rust: `[<pkg>/]src/<stem>.rs` -> `[<pkg>/]src/<stem>` (`mod.rs` banned)
+    /// - TypeScript: `[<pkg>/]src/<stem>.ts` -> `[<pkg>/]src/<stem>` (`index.ts` banned)
+    /// - Python: `[<pkg>/]src/[<mod>/]<stem>.py` -> `[<pkg>/]src/[<mod>/]_<stem>` (`__init__.py` banned)
     pub fn primary_cytokinesis_target(&self) -> Option<(PathBuf, PathBuf, String)> {
         if self.polarity != Polarity::Matter {
             return None;
         }
         for p in &self.owned_paths {
-            let comps: Vec<_> = p.components().collect();
-            if comps.len() >= 2
-                && let (Component::Normal(dir), Component::Normal(file)) =
-                    (comps[comps.len() - 2], comps[comps.len() - 1])
-                && dir == "src"
-            {
-                let file_path = Path::new(file);
-                if file_path.extension().and_then(|e| e.to_str()) == Some("rs")
-                    && let Some(stem) = file_path.file_stem().and_then(|s| s.to_str())
-                    && !matches!(stem, "lib" | "main" | "mod")
-                    && is_valid_rust_ident(stem)
-                {
-                    let parent_src = p.parent().unwrap_or_else(|| Path::new("src"));
-                    let subtree_dir = parent_src.join(stem);
-                    return Some((p.clone(), subtree_dir, stem.to_string()));
-                }
+            if let Some((subtree_dir, stem)) = LanguageKind::cytokinesis_subtree_for_anchor(p) {
+                return Some((p.clone(), subtree_dir, stem));
             }
         }
         None
@@ -467,17 +618,10 @@ pub fn sanitize_clean_relative_path(candidate: &Path) -> Result<PathBuf> {
 }
 
 fn is_valid_cytokinesis_child(candidate: &Path, subtree_dir: &Path) -> bool {
-    if candidate.parent() != Some(subtree_dir) {
-        return false;
-    }
-    if candidate.extension().and_then(|e| e.to_str()) != Some("rs") {
-        return false;
-    }
-    let Some(stem) = candidate.file_stem().and_then(|s| s.to_str()) else {
+    let Some(lang) = LanguageKind::from_path(candidate) else {
         return false;
     };
-    // Ban `mod.rs` to prevent `rustc E0761` dual-module conflict with `src/<stem>.rs`!
-    stem != "mod" && is_valid_rust_ident(stem)
+    lang.is_valid_cytokinesis_child_path(candidate, subtree_dir)
 }
 
 fn is_valid_rust_ident(s: &str) -> bool {
@@ -487,6 +631,15 @@ fn is_valid_rust_ident(s: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_valid_ts_module_stem(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,6 +769,8 @@ pub struct RepoSkeleton {
     pub workspace_root: PathBuf,
     pub target_package: String,
     pub crate_rel_dir: PathBuf,
+    #[serde(default)]
+    pub language: LanguageKind,
     #[serde(default)]
     pub target_kind: CrateTargetKind,
     pub is_brownfield: bool,
@@ -1070,6 +1225,101 @@ mod tests {
         report.stub_fn_count = 0;
         assert_eq!(report.kinetic_score(true), 1.0);
         assert_eq!(report.kinetic_score(false), 0.0);
+    }
+
+    #[test]
+    fn d23_polyglot_cytokinesis_paths_prevent_rust_ts_and_python_module_shadowing() {
+        // 1. Rust: `src/breaker.rs` -> `src/breaker/<child>.rs` (`mod.rs` banned)
+        let mut rs_p = Particle::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Polarity::Matter,
+            "breaker",
+            vec![PathBuf::from("src/breaker.rs")],
+            RingKind::Ps,
+        );
+        rs_p.energy.kinetic = 1.0;
+        rs_p.morphogens.mass = 0.90;
+        assert_eq!(rs_p.try_unlock_cytokinesis(0.85), Some("breaker".into()));
+        assert!(
+            validate_particle_mutation_path(Path::new("src/breaker/state.rs"), &rs_p.owned_paths)
+                .is_ok()
+        );
+        assert!(
+            validate_particle_mutation_path(Path::new("src/breaker/mod.rs"), &rs_p.owned_paths)
+                .is_err()
+        );
+
+        // 2. TypeScript: `src/codec.ts` -> `src/codec/<child>.ts` (`index.ts` & `*.test.ts` banned)
+        let mut ts_p = Particle::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Polarity::Matter,
+            "codec",
+            vec![PathBuf::from("src/codec.ts")],
+            RingKind::Ps,
+        );
+        ts_p.energy.kinetic = 1.0;
+        ts_p.morphogens.mass = 0.92;
+        assert_eq!(ts_p.try_unlock_cytokinesis(0.85), Some("codec".into()));
+        assert_eq!(ts_p.owned_paths[1], PathBuf::from("src/codec"));
+        assert!(
+            validate_particle_mutation_path(Path::new("src/codec/deframer.ts"), &ts_p.owned_paths)
+                .is_ok()
+        );
+        assert!(
+            validate_particle_mutation_path(Path::new("src/codec/index.ts"), &ts_p.owned_paths)
+                .is_err()
+        );
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("src/codec/deframer.test.ts"),
+                &ts_p.owned_paths
+            )
+            .is_err()
+        );
+        assert!(
+            validate_particle_deletion_path(Path::new("src/codec.ts"), &ts_p.owned_paths).is_err()
+        );
+        assert!(
+            validate_particle_deletion_path(Path::new("src/codec/deframer.ts"), &ts_p.owned_paths)
+                .is_ok()
+        );
+
+        // 3. Python: `src/transport/replay.py` -> `src/transport/_replay/<child>.py` (`__init__.py` & unprefixed `replay/` banned!)
+        let mut py_p = Particle::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Polarity::Matter,
+            "replay",
+            vec![PathBuf::from("src/transport/replay.py")],
+            RingKind::Ps,
+        );
+        py_p.energy.kinetic = 1.0;
+        py_p.morphogens.mass = 0.95;
+        assert_eq!(py_p.try_unlock_cytokinesis(0.85), Some("replay".into()));
+        assert_eq!(py_p.owned_paths[1], PathBuf::from("src/transport/_replay"));
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("src/transport/_replay/window.py"),
+                &py_p.owned_paths
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("src/transport/replay/window.py"),
+                &py_p.owned_paths
+            )
+            .is_err()
+        );
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("src/transport/_replay/__init__.py"),
+                &py_p.owned_paths
+            )
+            .is_err()
+        );
     }
 
     proptest! {

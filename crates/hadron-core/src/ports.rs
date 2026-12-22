@@ -2,7 +2,7 @@ use crate::config::{ModelRole, ProviderKind};
 use crate::error::Result;
 use crate::model::{
     AstAuditReport, BetrayalFinding, BunchPlan, CollimatorReport, DetectorReport, FileMutation,
-    HadronEvent, HeadFileBaseline, MorphogenState, Polarity, RepoSkeleton, RingKind,
+    HadronEvent, HeadFileBaseline, LanguageKind, MorphogenState, Polarity, RepoSkeleton, RingKind,
     StructuredDiagnostic,
 };
 use crate::vsm::{AmendmentPetition, System4ArbitrationResponse, System4Verdict};
@@ -139,11 +139,22 @@ pub struct BunchWorktrees {
     pub shared_target_dir: PathBuf,
 }
 
-/// Package & brownfield baseline scope passed into `SandboxPort` verification calls (`D16`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanguageDoctorRow {
+    pub language: LanguageKind,
+    pub ast_status: String,
+    pub ast_ready: bool,
+    pub runtime_status: String,
+    pub runtime_ready: bool,
+}
+
+/// Package & brownfield baseline scope passed into `SandboxPort` verification calls (`D16` / `D23`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SandboxPackageScope {
     pub target_package: Option<String>,
     pub crate_rel_dir: PathBuf,
+    #[serde(default)]
+    pub language: LanguageKind,
     #[serde(default)]
     pub target_kind: CrateTargetKind,
     pub is_brownfield: bool,
@@ -156,6 +167,7 @@ impl SandboxPackageScope {
         Self {
             target_package: (!skel.target_package.is_empty()).then(|| skel.target_package.clone()),
             crate_rel_dir: skel.crate_rel_dir.clone(),
+            language: skel.language,
             target_kind: skel.target_kind.clone(),
             is_brownfield: skel.is_brownfield,
             is_multi_crate_workspace: skel.is_multi_crate_workspace,
@@ -267,6 +279,7 @@ pub trait SandboxPort: Send + Sync {
             workspace_root: workspace_path.to_path_buf(),
             target_package: target_package.unwrap_or_default().to_string(),
             crate_rel_dir: PathBuf::new(),
+            language: LanguageKind::Rust,
             target_kind: CrateTargetKind::default(),
             is_brownfield: false,
             is_multi_crate_workspace: false,
@@ -368,6 +381,7 @@ pub trait SandboxPort: Send + Sync {
         let scope = SandboxPackageScope {
             target_package: None,
             crate_rel_dir: PathBuf::new(),
+            language: LanguageKind::Rust,
             target_kind: CrateTargetKind::default(),
             is_brownfield: !head_files.is_empty(),
             is_multi_crate_workspace: true,
@@ -503,6 +517,8 @@ pub struct RfPromptContext {
     pub target_package: Option<String>,
     #[serde(default)]
     pub crate_rel_dir: PathBuf,
+    #[serde(default)]
+    pub language: LanguageKind,
     #[serde(default)]
     pub target_kind: CrateTargetKind,
     #[serde(default)]

@@ -3,20 +3,27 @@
 
 pub mod ast_audit;
 pub mod collimator;
+pub mod driver;
 pub mod rfq;
 pub mod runner;
 pub mod worktree;
+
+pub use driver::{
+    LanguageAstAuditor, RustAstAuditor, RustToolchainDriver, ToolchainDriver,
+    probe_polyglot_toolchains,
+};
 
 use async_trait::async_trait;
 use hadron_core::config::SandboxConfig;
 use hadron_core::{
     AstAuditReport, BetrayalFinding, BunchWorktrees, CollimatorReport, DetectorReport,
-    DiagnosticLevel, FileMutation, HadronError, HeadFileBaseline, LandlockStatus, Polarity,
-    RepoSkeleton, Result, RingKind, SandboxPackageScope, SandboxPort, StructuredDiagnostic,
-    WorkspaceDag,
+    DiagnosticLevel, FileMutation, HadronError, HeadFileBaseline, LandlockStatus, LanguageKind,
+    Polarity, RepoSkeleton, Result, RingKind, SandboxPackageScope, SandboxPort,
+    StructuredDiagnostic, WorkspaceDag,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -27,21 +34,46 @@ pub struct LocalSandboxAdapter {
     forbid_unsafe: bool,
     /// Serializes `cargo check` / `clippy` / `test` invocations sharing `CARGO_TARGET_DIR` while
     /// allowing slow RF Cavity LLM HTTP requests across concurrent `PS` permits to run in parallel.
-    collimator_lock: Mutex<()>,
+    collimator_lock: Arc<Mutex<()>>,
     /// Monotonic high-water `SystemTime` applied to local `.rs` files inside `collimator_lock` so
     /// overlays hydrated before lock acquisition never appear older than a sibling's build output.
-    last_source_stamp: std::sync::Mutex<std::time::SystemTime>,
+    last_source_stamp: Arc<std::sync::Mutex<std::time::SystemTime>>,
+    rust_driver: Arc<RustToolchainDriver>,
 }
 
 impl LocalSandboxAdapter {
     pub fn new(data_dir: PathBuf, config: SandboxConfig, forbid_unsafe: bool) -> Self {
+        let collimator_lock = Arc::new(Mutex::new(()));
+        let last_source_stamp = Arc::new(std::sync::Mutex::new(std::time::SystemTime::UNIX_EPOCH));
+        let rust_driver = Arc::new(RustToolchainDriver::new(
+            config.clone(),
+            forbid_unsafe,
+            collimator_lock.clone(),
+            last_source_stamp.clone(),
+        ));
         Self {
             data_dir,
             config,
             forbid_unsafe,
-            collimator_lock: Mutex::new(()),
-            last_source_stamp: std::sync::Mutex::new(std::time::SystemTime::UNIX_EPOCH),
+            collimator_lock,
+            last_source_stamp,
+            rust_driver,
         }
+    }
+
+    pub fn driver_for(&self, lang: LanguageKind) -> Result<&dyn ToolchainDriver> {
+        match lang {
+            LanguageKind::Rust => Ok(self.rust_driver.as_ref()),
+            other => Err(HadronError::Sandbox(format!(
+                "toolchain driver for '{}' ({}) is not yet active in this slice",
+                other.display_name(),
+                other.short_badge()
+            ))),
+        }
+    }
+
+    pub fn ast_auditor_for(&self, lang: LanguageKind) -> Result<&dyn LanguageAstAuditor> {
+        Ok(self.driver_for(lang)?.ast_auditor())
     }
 
     fn prepare_shared_target_for_worktree(
@@ -204,46 +236,9 @@ impl SandboxPort for LocalSandboxAdapter {
         shared_target_dir: &Path,
         scope: &SandboxPackageScope,
     ) -> Result<()> {
-        let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(
-            worktree_dir,
-            shared_target_dir,
-            &scope.crate_rel_dir,
-            scope.target_package.as_deref(),
-        );
-        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
-        let mut args = vec!["check".to_string(), "--message-format=json".to_string()];
-        if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
-            args.push("-p".to_string());
-            args.push(pkg.to_string());
-        }
-        args.push("--tests".to_string());
-
-        let spec = runner::SandboxCommandSpec {
-            program: "cargo".to_string(),
-            args,
-            cwd: worktree_dir.to_path_buf(),
-            shared_target_dir: shared_target_dir.to_path_buf(),
-            extra_readonly_paths: extra_ro,
-            proptest_cases: None,
-            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
-            enable_landlock: self.config.enable_landlock,
-        };
-        let out = runner::run_sandboxed_command(&spec).await?;
-        let (errors, _, diags) = collimator::parse_cargo_json_diagnostics(&out.stdout);
-        if !out.exit_ok || errors > 0 || out.timed_out {
-            let first_msg = diags
-                .iter()
-                .find(|d| d.level == DiagnosticLevel::Error)
-                .map(|d| format!("{}:{} {}", d.file.display(), d.line, d.message))
-                .unwrap_or_else(|| out.stderr.lines().take(5).collect::<Vec<_>>().join(" | "));
-            return Err(HadronError::Sandbox(format!(
-                "RFQ pre-injector aborted: baseline HEAD package '{}' failed `cargo check --tests`: {}",
-                scope.target_package.as_deref().unwrap_or("<root>"),
-                first_msg
-            )));
-        }
-        Ok(())
+        self.driver_for(scope.language)?
+            .verify_baseline_package(worktree_dir, shared_target_dir, scope)
+            .await
     }
 
     async fn run_collimator_scoped(
@@ -255,164 +250,16 @@ impl SandboxPort for LocalSandboxAdapter {
         baseline_assertions: usize,
         scope: &SandboxPackageScope,
     ) -> Result<CollimatorReport> {
-        let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(
-            worktree_dir,
-            shared_target_dir,
-            &scope.crate_rel_dir,
-            scope.target_package.as_deref(),
-        );
-
-        let include_tests = polarity == Polarity::Antimatter
-            || audited_paths
-                .iter()
-                .any(|p| p.components().any(|c| c.as_os_str() == "tests"));
-        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
-        let mut check_args = vec!["check".to_string(), "--message-format=json".to_string()];
-        if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
-            check_args.push("-p".to_string());
-            check_args.push(pkg.to_string());
-        }
-        if include_tests {
-            check_args.push("--tests".to_string());
-        }
-
-        let check_spec = runner::SandboxCommandSpec {
-            program: "cargo".to_string(),
-            args: check_args,
-            cwd: worktree_dir.to_path_buf(),
-            shared_target_dir: shared_target_dir.to_path_buf(),
-            extra_readonly_paths: extra_ro.clone(),
-            proptest_cases: None,
-            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
-            enable_landlock: self.config.enable_landlock,
-        };
-
-        let check_out = runner::run_sandboxed_command(&check_spec).await?;
-        let (mut errors, raw_warnings, raw_diagnostics) =
-            collimator::parse_cargo_json_diagnostics(&check_out.stdout);
-        let mut diagnostics: Vec<StructuredDiagnostic> = raw_diagnostics
-            .into_iter()
-            .filter(|d| {
-                d.level != DiagnosticLevel::Warning || path_in_audited_scope(&d.file, audited_paths)
-            })
-            .collect();
-        let mut warnings = if audited_paths.is_empty() {
-            raw_warnings
-        } else {
-            diagnostics
-                .iter()
-                .filter(|d| d.level == DiagnosticLevel::Warning)
-                .count() as u32
-        };
-
-        if check_out.timed_out {
-            errors += 1;
-            diagnostics.push(StructuredDiagnostic {
-                code: Some("COLLIMATOR_TIMEOUT".to_string()),
-                level: DiagnosticLevel::Error,
-                file: PathBuf::from("<workspace>"),
-                line: 0,
-                message: "cargo check exceeded collimator timeout".to_string(),
-                rendered_span: String::new(),
-            });
-        } else if !check_out.exit_ok && errors == 0 {
-            errors += 1;
-            let stderr_msg = check_out.stderr.trim();
-            diagnostics.push(StructuredDiagnostic {
-                code: Some("CARGO_EXEC_ERR".to_string()),
-                level: DiagnosticLevel::Error,
-                file: PathBuf::from("Cargo.toml"),
-                line: 0,
-                message: if stderr_msg.is_empty() {
-                    format!("cargo check exited non-zero ({:?})", check_out.exit_code)
-                } else {
-                    stderr_msg.lines().take(6).collect::<Vec<_>>().join(" | ")
-                },
-                rendered_span: String::new(),
-            });
-        }
-
-        let compiled = check_out.exit_ok && errors == 0 && !check_out.timed_out;
-
-        // When compilation succeeds, run clippy + System 3* AST audit.
-        if compiled {
-            let mut clippy_args = vec!["clippy".to_string(), "--message-format=json".to_string()];
-            if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
-                clippy_args.push("-p".to_string());
-                clippy_args.push(pkg.to_string());
-            }
-            if include_tests {
-                clippy_args.push("--all-targets".to_string());
-            }
-            let clippy_spec = runner::SandboxCommandSpec {
-                program: "cargo".to_string(),
-                args: clippy_args,
-                cwd: worktree_dir.to_path_buf(),
-                shared_target_dir: shared_target_dir.to_path_buf(),
-                extra_readonly_paths: extra_ro,
-                proptest_cases: None,
-                timeout: Duration::from_secs(self.config.collimator_timeout_secs),
-                enable_landlock: self.config.enable_landlock,
-            };
-            if let Ok(clippy_out) = runner::run_sandboxed_command(&clippy_spec).await {
-                let (_, _, clippy_diags) =
-                    collimator::parse_cargo_json_diagnostics(&clippy_out.stdout);
-                for d in clippy_diags {
-                    if d.level == DiagnosticLevel::Warning
-                        && path_in_audited_scope(&d.file, audited_paths)
-                        && !diagnostics.contains(&d)
-                    {
-                        diagnostics.push(d);
-                    }
-                }
-                warnings = diagnostics
-                    .iter()
-                    .filter(|d| d.level == DiagnosticLevel::Warning)
-                    .count() as u32;
-            }
-        }
-
-        let mut ast_audit = ast_audit::audit_worktree_paths(
-            worktree_dir,
-            audited_paths,
-            polarity,
-            baseline_assertions,
-            self.forbid_unsafe,
-        )
-        .unwrap_or_default();
-
-        // Brownfield `D16` `AmbientSymbolDeletion` check on any touched `HEAD` files!
-        let ambient_betrayals = ast_audit::audit_ambient_preservation(
-            worktree_dir,
-            audited_paths,
-            &scope.head_files,
-            scope.is_brownfield,
-        );
-        for ab in ambient_betrayals {
-            if !ast_audit.betrayals.contains(&ab) {
-                ast_audit.betrayals.push(ab);
-            }
-        }
-
-        for b in &ast_audit.betrayals {
-            diagnostics.push(StructuredDiagnostic {
-                code: Some("S3_STAR_BETRAYAL".to_string()),
-                level: DiagnosticLevel::BetrayalViolation,
-                file: b.file.clone(),
-                line: b.line,
-                message: b.detail.clone(),
-                rendered_span: String::new(),
-            });
-        }
-
-        Ok(CollimatorReport {
-            compiled,
-            error_count: errors,
-            warning_count: warnings,
-            diagnostics,
-            ast_audit,
-        })
+        self.driver_for(scope.language)?
+            .run_collimator(
+                worktree_dir,
+                shared_target_dir,
+                audited_paths,
+                polarity,
+                baseline_assertions,
+                scope,
+            )
+            .await
     }
 
     async fn run_detector(
@@ -437,54 +284,9 @@ impl SandboxPort for LocalSandboxAdapter {
         ring: RingKind,
         scope: &SandboxPackageScope,
     ) -> Result<DetectorReport> {
-        let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(
-            worktree_dir,
-            shared_target_dir,
-            &scope.crate_rel_dir,
-            scope.target_package.as_deref(),
-        );
-        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
-        let mut args = vec!["test".to_string()];
-        if let Some(pkg) = scope.target_package.as_deref().filter(|s| !s.is_empty()) {
-            args.push("-p".to_string());
-            args.push(pkg.to_string());
-        }
-        let test_spec = runner::SandboxCommandSpec {
-            program: "cargo".to_string(),
-            args,
-            cwd: worktree_dir.to_path_buf(),
-            shared_target_dir: shared_target_dir.to_path_buf(),
-            extra_readonly_paths: extra_ro,
-            proptest_cases: Some(self.proptest_cases_for_ring(ring)),
-            timeout: Duration::from_secs(self.config.detector_timeout_secs),
-            enable_landlock: self.config.enable_landlock,
-        };
-
-        let out = runner::run_sandboxed_command(&test_spec).await?;
-        if out.timed_out {
-            return Ok(DetectorReport {
-                passed: false,
-                total_tests: 0,
-                passed_tests: 0,
-                failed_tests: 1,
-                timed_out: true,
-                diagnostics: vec![StructuredDiagnostic {
-                    code: Some("DETECTOR_TIMEOUT".to_string()),
-                    level: DiagnosticLevel::TestFailure,
-                    file: PathBuf::from("tests"),
-                    line: 0,
-                    message: "cargo test timed out and was killed by sandbox SIGKILL".to_string(),
-                    rendered_span: String::new(),
-                }],
-            });
-        }
-
-        Ok(collimator::parse_cargo_test_output(
-            out.exit_ok,
-            &out.stdout,
-            &out.stderr,
-        ))
+        self.driver_for(scope.language)?
+            .run_detector(worktree_dir, shared_target_dir, ring, scope)
+            .await
     }
 
     async fn verify_workspace_gate(
@@ -569,7 +371,9 @@ impl SandboxPort for LocalSandboxAdapter {
         after_src: &str,
         rel_path: &Path,
     ) -> Result<Vec<BetrayalFinding>> {
-        ast_audit::verify_additive_signature_preservation(before_src, after_src, rel_path)
+        let lang = LanguageKind::from_path(rel_path).unwrap_or(LanguageKind::Rust);
+        self.ast_auditor_for(lang)?
+            .verify_additive_monotonicity(before_src, after_src, rel_path)
     }
 
     async fn verify_super_lhc_workspace(
@@ -749,13 +553,9 @@ impl SandboxPort for LocalSandboxAdapter {
         polarity: Polarity,
         baseline_assertions: usize,
     ) -> Result<AstAuditReport> {
-        ast_audit::audit_worktree_paths(
-            worktree_dir,
-            paths,
-            polarity,
-            baseline_assertions,
-            self.forbid_unsafe,
-        )
+        let lang = LanguageKind::infer_from_paths(paths.iter().map(PathBuf::as_path));
+        self.ast_auditor_for(lang)?
+            .audit_paths(worktree_dir, paths, polarity, baseline_assertions)
     }
 
     fn extract_subcontract_signatures(
@@ -764,7 +564,10 @@ impl SandboxPort for LocalSandboxAdapter {
     ) -> Result<BTreeMap<PathBuf, String>> {
         let mut out = BTreeMap::new();
         for (path, src) in source_files {
-            let stub = ast_audit::extract_subcontract_stub(src, path)?;
+            let lang = LanguageKind::from_path(path).unwrap_or(LanguageKind::Rust);
+            let stub = self
+                .ast_auditor_for(lang)?
+                .extract_subcontract_stub(src, path)?;
             out.insert(path.clone(), stub);
         }
         Ok(out)

@@ -163,6 +163,7 @@ pub struct HadronConfig {
     pub vsm: VsmConfig,
     pub morphogens: MorphogenConfig,
     pub sandbox: SandboxConfig,
+    pub workspace: WorkspaceConfig,
 }
 
 impl Default for HadronConfig {
@@ -177,6 +178,7 @@ impl Default for HadronConfig {
             vsm: VsmConfig::default(),
             morphogens: MorphogenConfig::default(),
             sandbox: SandboxConfig::default(),
+            workspace: WorkspaceConfig::default(),
         }
     }
 }
@@ -400,6 +402,61 @@ impl Default for LhcRingConfig {
     }
 }
 
+/// Polarity-scoped `S3*` enforcement policy for net-new TypeScript `: any` / `as any` /
+/// `as unknown as T` type escapes in `Neutral` (`Linac`) and `Matter` (`src/*`) files (`D23`).
+/// `Antimatter` (`tests/*`) files are always exempt so adversarial boundary tests can pass malformed inputs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TsAnyPolicy {
+    #[default]
+    Betrayal,
+    FocusPenalty,
+    Allow,
+}
+
+impl<'de> Deserialize<'de> for TsAnyPolicy {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = TsAnyPolicy;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a boolean or string (`\"betrayal\"`, `\"focus_penalty\"`, `\"allow\"`)",
+                )
+            }
+
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<Self::Value, E> {
+                Ok(if v {
+                    TsAnyPolicy::Betrayal
+                } else {
+                    TsAnyPolicy::Allow
+                })
+            }
+
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match v.trim().to_ascii_lowercase().as_str() {
+                    "true" | "betrayal" | "forbid" | "strict" => Ok(TsAnyPolicy::Betrayal),
+                    "focus_penalty" | "penalty" | "warn" => Ok(TsAnyPolicy::FocusPenalty),
+                    "false" | "allow" | "off" => Ok(TsAnyPolicy::Allow),
+                    other => Err(E::custom(format!(
+                        "unknown forbid_ts_any policy '{other}' (expected true/false, \"betrayal\", \"focus_penalty\", or \"allow\")"
+                    ))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VsmConfig {
@@ -407,6 +464,7 @@ pub struct VsmConfig {
     pub initial_diff_line_cap: usize,
     pub min_diff_line_cap: usize,
     pub forbid_unsafe: bool,
+    pub forbid_ts_any: TsAnyPolicy,
     pub stagnation_orbit_limit: u32,
     pub stagnation_min_delta: f32,
     pub ast_hash_window: usize,
@@ -435,6 +493,7 @@ impl Default for VsmConfig {
             initial_diff_line_cap: 150,
             min_diff_line_cap: 60,
             forbid_unsafe: true,
+            forbid_ts_any: TsAnyPolicy::Betrayal,
             stagnation_orbit_limit: 3,
             stagnation_min_delta: 0.01,
             ast_hash_window: 8,
@@ -532,6 +591,29 @@ impl Default for SandboxConfig {
             proptest_cases_lhc: 512,
         }
     }
+}
+
+/// Cross-language `--wavefront auto` ordering mode when backend (`Rust`/`Python`) and
+/// `TypeScript` packages are co-selected without an explicit `[workspace.polyglot]` edge (`D23`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolyglotOrder {
+    #[default]
+    BackendFirst,
+    ExplicitOnly,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PolyglotWorkspaceConfig {
+    pub polyglot_order: PolyglotOrder,
+    pub edges: Vec<[String; 2]>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceConfig {
+    pub polyglot: PolyglotWorkspaceConfig,
 }
 
 pub fn expand_tilde(path: &Path) -> PathBuf {
@@ -868,5 +950,32 @@ mod tests {
             Some("local_router")
         );
         assert!(cfg.llm.resolve_pool(Some("nonexistent_pool")).is_err());
+    }
+
+    #[test]
+    fn d23_parses_ts_any_policy_and_polyglot_workspace_edges() {
+        let cfg_bool = HadronConfig::from_toml_str("[vsm]\nforbid_ts_any = false\n").unwrap();
+        assert_eq!(cfg_bool.vsm.forbid_ts_any, TsAnyPolicy::Allow);
+
+        let cfg_penalty = HadronConfig::from_toml_str(
+            r#"
+            [vsm]
+            forbid_ts_any = "focus_penalty"
+
+            [workspace.polyglot]
+            polyglot_order = "backend_first"
+            edges = [["hadron-core", "hadron-web-ui"]]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg_penalty.vsm.forbid_ts_any, TsAnyPolicy::FocusPenalty);
+        assert_eq!(
+            cfg_penalty.workspace.polyglot.polyglot_order,
+            PolyglotOrder::BackendFirst
+        );
+        assert_eq!(
+            cfg_penalty.workspace.polyglot.edges,
+            vec![["hadron-core".to_string(), "hadron-web-ui".to_string()]]
+        );
     }
 }

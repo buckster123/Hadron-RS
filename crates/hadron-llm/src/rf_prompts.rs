@@ -1,7 +1,7 @@
 use hadron_core::{
     BunchPlan, CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request,
-    CrossCrateSystem4Response, CrossCrateSystem4Verdict, FileMutation, HadronError, ModelRole,
-    Polarity, Result, RfImpulseResponse, RfPromptContext, SuperBunchPlannerRequest,
+    CrossCrateSystem4Response, CrossCrateSystem4Verdict, FileMutation, HadronError, LanguageKind,
+    ModelRole, Polarity, Result, RfImpulseResponse, RfPromptContext, SuperBunchPlannerRequest,
     SuperBunchPlannerResponse, System4ArbitrationResponse, System4Request, System4Verdict,
     sanitize_clean_relative_path, validate_particle_deletion_path, validate_particle_mutation_path,
 };
@@ -12,6 +12,66 @@ use std::path::{Path, PathBuf};
 pub struct BuiltPrompt {
     pub system: String,
     pub user: String,
+}
+
+/// Declarative per-language idiom & `S3*` invariant profile for RF Cavity prompts (`D23`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptLanguageProfile {
+    pub language: LanguageKind,
+    pub display_name: &'static str,
+    pub code_fence_tag: &'static str,
+    pub default_contract_entry: &'static str,
+    pub stub_idiom: &'static str,
+    pub forbidden_suppressions: &'static str,
+    pub forbidden_unsafe_idioms: &'static str,
+    pub cytokinesis_rule: &'static str,
+}
+
+impl PromptLanguageProfile {
+    pub fn for_language(language: LanguageKind) -> Self {
+        match language {
+            LanguageKind::Rust => Self {
+                language,
+                display_name: "Rust",
+                code_fence_tag: "rust",
+                default_contract_entry: "src/lib.rs",
+                stub_idiom: "`todo!()` inside function/method bodies (prefix unused params with `_`)",
+                forbidden_suppressions: "`#[allow(...)]` or `#[ignore]`",
+                forbidden_unsafe_idioms: "`unsafe { ... }` or `unsafe fn`",
+                cytokinesis_rule: "`src/<stem>/<child>.rs` (`mod.rs` banned against `E0761`)",
+            },
+            LanguageKind::TypeScript => Self {
+                language,
+                display_name: "TypeScript",
+                code_fence_tag: "ts",
+                default_contract_entry: "src/index.ts",
+                stub_idiom: "`throw new Error(\"TODO\")` inside typed exported function/method stubs (`import type` for types/interfaces, erasable TS only)",
+                forbidden_suppressions: "`// @ts-ignore`, `// @ts-nocheck`, `eslint-disable`, `biome-ignore`, `.skip`, `.only`",
+                forbidden_unsafe_idioms: "`eval(...)`, `new Function(...)`, `: any`, `as any`, `as unknown as T`",
+                cytokinesis_rule: "`src/<stem>/<child>.ts` (`src/<stem>/index.ts` banned to prevent path shadowing)",
+            },
+            LanguageKind::Python => Self {
+                language,
+                display_name: "Python",
+                code_fence_tag: "python",
+                default_contract_entry: "src/__init__.py",
+                stub_idiom: "`raise NotImplementedError(\"TODO\")` inside type-annotated `def`/method stubs",
+                forbidden_suppressions: "`# noqa`, `# type: ignore`, `# pyright: ignore`, `@pytest.mark.skip`, `@unittest.skip`",
+                forbidden_unsafe_idioms: "`eval(...)` or `exec(...)`",
+                cytokinesis_rule: "`src/<pkg>/_<stem>/<child>.py` (`src/<pkg>/<stem>/__init__.py` banned to prevent module shadowing)",
+            },
+            LanguageKind::Go => Self {
+                language,
+                display_name: "Go",
+                code_fence_tag: "go",
+                default_contract_entry: "contract.go",
+                stub_idiom: "`panic(\"TODO\")`",
+                forbidden_suppressions: "`//nolint` or `t.Skip(...)`",
+                forbidden_unsafe_idioms: "`import \"unsafe\"`",
+                cytokinesis_rule: "package-scoped `<stem>_<child>.go`",
+            },
+        }
+    }
 }
 
 /// Deterministic prompt builder for all 5 RF Cavity operational roles (`Linac`, `Matter`,

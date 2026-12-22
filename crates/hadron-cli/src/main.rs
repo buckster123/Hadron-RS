@@ -639,6 +639,25 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
             pool_key_status
         );
     }
+
+    println!("\n  {}", "Polyglot Toolchains (D23):".cyan().bold());
+    let cwd = std::env::current_dir().ok();
+    for row in hadron_sandbox::probe_polyglot_toolchains(cwd.as_deref()).await {
+        let icon = if row.ast_ready && row.runtime_ready {
+            "✓".green().to_string()
+        } else if row.runtime_ready || row.ast_ready {
+            "•".cyan().to_string()
+        } else {
+            "-".yellow().to_string()
+        };
+        println!(
+            "  {} {:<14} AST: {:<43} | Runtime: {}",
+            icon,
+            format!("{} ({})", row.language.as_str(), row.language.short_badge()),
+            row.ast_status,
+            row.runtime_status
+        );
+    }
     Ok(())
 }
 
