@@ -755,6 +755,12 @@ pub struct HeadFileBaseline {
     pub stub_fn_count: usize,
     pub assertion_count: usize,
     pub ignore_count: usize,
+    /// Brownfield `HEAD` count of TypeScript `: any` / `as any` / `as unknown as T` escapes (`D23`).
+    #[serde(default)]
+    pub ts_any_count: usize,
+    /// Brownfield `HEAD` count of linter-suppression comments/attributes (`D23`).
+    #[serde(default)]
+    pub lint_gag_count: usize,
     /// Deterministic `pub` item markers (`fn foo`, `struct Bar`, `trait Baz`, `enum Qux`, etc.) at `HEAD`.
     pub pub_symbols: Vec<String>,
     /// Deterministic `mod <ident>` declarations (both `pub mod` and private `mod`) at `HEAD`.

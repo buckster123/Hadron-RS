@@ -323,11 +323,14 @@ fn build_coordinator_for_job(
     cfg: &HadronConfig,
 ) -> std::result::Result<(Arc<OrganismCoordinator>, Arc<BroadcastEventBus>), String> {
     let memory = build_memory_adapter(cfg).map_err(|e| e.to_string())?;
-    let sandbox = Arc::new(LocalSandboxAdapter::new(
-        cfg.data_dir.clone(),
-        cfg.sandbox.clone(),
-        cfg.vsm.forbid_unsafe,
-    ));
+    let sandbox = Arc::new(
+        LocalSandboxAdapter::new(
+            cfg.data_dir.clone(),
+            cfg.sandbox.clone(),
+            cfg.vsm.forbid_unsafe,
+        )
+        .with_ts_any_policy(cfg.vsm.forbid_ts_any),
+    );
     let llm = MultiProviderLlmClient::new(cfg.llm.clone())
         .map(Arc::new)
         .map_err(|e| e.to_string())?;
@@ -1062,10 +1065,24 @@ async fn handle_collide_verify(state: &ServerState, id: &Value, args: &Value) ->
         state.config.data_dir.clone(),
         state.config.sandbox.clone(),
         state.config.vsm.forbid_unsafe,
-    );
+    )
+    .with_ts_any_policy(state.config.vsm.forbid_ts_any);
     let target_dir = state.config.data_dir.join("verify_target_cache");
+    let inferred_lang = hadron_core::LanguageKind::from_path(&mod_rel).unwrap_or_else(|| {
+        if ws_path.join("Cargo.toml").is_file() {
+            hadron_core::LanguageKind::Rust
+        } else if ws_path.join("package.json").is_file() || ws_path.join("tsconfig.json").is_file()
+        {
+            hadron_core::LanguageKind::TypeScript
+        } else if ws_path.join("pyproject.toml").is_file() {
+            hadron_core::LanguageKind::Python
+        } else {
+            hadron_core::LanguageKind::Rust
+        }
+    });
     let pkg_scope = SandboxPackageScope {
         target_package: parse_target_package(args),
+        language: inferred_lang,
         ..Default::default()
     };
 

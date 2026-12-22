@@ -283,6 +283,7 @@ impl ToolchainDriver for RustToolchainDriver {
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
+            extra_env: Vec::new(),
             proptest_cases: None,
             timeout: Duration::from_secs(self.config.collimator_timeout_secs),
             enable_landlock: self.config.enable_landlock,
@@ -341,6 +342,7 @@ impl ToolchainDriver for RustToolchainDriver {
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro.clone(),
+            extra_env: Vec::new(),
             proptest_cases: None,
             timeout: Duration::from_secs(self.config.collimator_timeout_secs),
             enable_landlock: self.config.enable_landlock,
@@ -408,6 +410,7 @@ impl ToolchainDriver for RustToolchainDriver {
                 cwd: worktree_dir.to_path_buf(),
                 shared_target_dir: shared_target_dir.to_path_buf(),
                 extra_readonly_paths: extra_ro,
+                extra_env: Vec::new(),
                 proptest_cases: None,
                 timeout: Duration::from_secs(self.config.collimator_timeout_secs),
                 enable_landlock: self.config.enable_landlock,
@@ -493,6 +496,7 @@ impl ToolchainDriver for RustToolchainDriver {
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
+            extra_env: Vec::new(),
             proptest_cases: Some(self.proptest_cases_for_ring(ring)),
             timeout: Duration::from_secs(self.config.detector_timeout_secs),
             enable_landlock: self.config.enable_landlock,
@@ -587,7 +591,9 @@ async fn probe_rust_doctor_row() -> LanguageDoctorRow {
     }
 }
 
-async fn probe_typescript_doctor_row(workspace_hint: Option<&Path>) -> LanguageDoctorRow {
+pub(crate) async fn probe_typescript_doctor_row(
+    workspace_hint: Option<&Path>,
+) -> LanguageDoctorRow {
     let node = probe_version_line(Path::new("node"), &["--version"]).await;
     let tsc = probe_path_or_local(
         workspace_hint.map(|w| w.join("node_modules/.bin/tsc")),
@@ -622,8 +628,8 @@ async fn probe_typescript_doctor_row(workspace_hint: Option<&Path>) -> LanguageD
 
     LanguageDoctorRow {
         language: LanguageKind::TypeScript,
-        ast_status: "oxc_parser (pure Rust, staged S36)".to_string(),
-        ast_ready: false,
+        ast_status: "oxc_parser 0.155 (pure Rust, active)".to_string(),
+        ast_ready: true,
         runtime_status: parts.join(" | "),
         runtime_ready,
     }

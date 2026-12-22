@@ -21,6 +21,7 @@ pub struct SandboxCommandSpec {
     pub cwd: PathBuf,
     pub shared_target_dir: PathBuf,
     pub extra_readonly_paths: Vec<PathBuf>,
+    pub extra_env: Vec<(String, String)>,
     pub proptest_cases: Option<u32>,
     pub timeout: Duration,
     pub enable_landlock: bool,
@@ -104,6 +105,16 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
     if let Ok(rustflags) = std::env::var("RUSTFLAGS") {
         cmd.env("RUSTFLAGS", rustflags);
     }
+    for (k, v) in &spec.extra_env {
+        let upper = k.to_ascii_uppercase();
+        if !upper.contains("API_KEY")
+            && !upper.contains("SECRET")
+            && !upper.contains("TOKEN")
+            && !upper.contains("PASSWORD")
+        {
+            cmd.env(k, v);
+        }
+    }
 
     #[cfg(unix)]
     {
@@ -113,7 +124,12 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
 
     #[cfg(target_os = "linux")]
     if spec.enable_landlock {
-        let ro_paths = build_readonly_paths(rustup_home.as_deref(), &spec.extra_readonly_paths);
+        let ro_paths = build_readonly_paths(
+            &spec.program,
+            &path_env,
+            rustup_home.as_deref(),
+            &spec.extra_readonly_paths,
+        );
         let rw_paths =
             build_readwrite_paths(&abs_cwd, &abs_target_dir, &tmp_path, cargo_home.as_deref());
 
@@ -188,7 +204,57 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
 }
 
 #[cfg(target_os = "linux")]
-fn build_readonly_paths(rustup_home: Option<&Path>, extra_ro: &[PathBuf]) -> Vec<PathBuf> {
+fn is_forbidden_secret_dir(p: &Path) -> bool {
+    p.components().any(|c| {
+        matches!(
+            c.as_os_str().to_str(),
+            Some(".ssh" | ".gnupg" | ".aws" | "hadron")
+        )
+    }) && p.to_string_lossy().contains(".config/hadron")
+        || p.components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some(".ssh" | ".gnupg" | ".aws")))
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_program_readonly_roots(program: &str, path_env: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let candidate = Path::new(program);
+    let found = if candidate.components().count() > 1 {
+        candidate.exists().then(|| candidate.to_path_buf())
+    } else {
+        std::env::split_paths(path_env)
+            .map(|dir| dir.join(program))
+            .find(|p| p.is_file())
+    };
+    if let Some(exe) = found
+        && let Ok(canon) = std::fs::canonicalize(&exe)
+    {
+        // Grant RO access to the resolved toolchain root (e.g. `/opt/...`, `~/.local`, `~/.nvm/versions/node/v22`)
+        // while refusing secret directories.
+        let mut anc_opt = canon.parent();
+        if let Some(bin_dir) = anc_opt {
+            let root = if bin_dir.file_name().and_then(|s| s.to_str()) == Some("bin") {
+                bin_dir.parent().unwrap_or(bin_dir)
+            } else {
+                bin_dir
+            };
+            if !is_forbidden_secret_dir(root) {
+                out.push(root.to_path_buf());
+            }
+        }
+        anc_opt = None;
+        let _ = anc_opt;
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn build_readonly_paths(
+    program: &str,
+    path_env: &str,
+    rustup_home: Option<&Path>,
+    extra_ro: &[PathBuf],
+) -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr"),
         PathBuf::from("/bin"),
@@ -200,10 +266,32 @@ fn build_readonly_paths(rustup_home: Option<&Path>, extra_ro: &[PathBuf]) -> Vec
         PathBuf::from("/proc"),
         PathBuf::from("/sys"),
     ];
-    if let Some(rh) = rustup_home {
+    if let Some(rh) = rustup_home
+        && rh.exists()
+    {
         paths.push(rh.to_path_buf());
+        if let Ok(canon) = std::fs::canonicalize(rh)
+            && !paths.contains(&canon)
+        {
+            paths.push(canon);
+        }
     }
-    paths.extend(extra_ro.iter().cloned());
+    for root in resolve_program_readonly_roots(program, path_env) {
+        if root.exists() && !paths.contains(&root) {
+            paths.push(root);
+        }
+    }
+    for extra in extra_ro {
+        if extra.exists() && !is_forbidden_secret_dir(extra) && !paths.contains(extra) {
+            paths.push(extra.clone());
+        }
+        if let Ok(canon) = std::fs::canonicalize(extra)
+            && !is_forbidden_secret_dir(&canon)
+            && !paths.contains(&canon)
+        {
+            paths.push(canon);
+        }
+    }
     paths
 }
 

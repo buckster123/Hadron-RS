@@ -3601,3 +3601,295 @@ async fn real_rustc_cno_cycle_hybrid_oxygen_routes_local_hydrogen_matter_cloud_h
     assert_eq!(impulses_for(ElementTier::Helium), Some(3));
     assert_eq!(impulses_for(ElementTier::Carbon), Some(2));
 }
+
+#[tokio::test]
+async fn real_node22_typescript_accelerator_enforces_landlock_d3_eacces_heals_import_type_and_extracts_lhc()
+ {
+    // Verify Node 22.18+ native TypeScript support is present on PATH (true on dev workstation & CI).
+    let Ok(node_out) = std::process::Command::new("node").arg("--version").output() else {
+        return;
+    };
+    let ver = String::from_utf8_lossy(&node_out.stdout);
+    let ver_clean = ver.trim().trim_start_matches('v');
+    let mut parts = ver_clean.split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if (major, minor) < (22, 18) {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("ts_frame_guard");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::create_dir_all(repo_dir.join("node_modules/mini-tag")).unwrap();
+
+    // Zero-gitignore repo + external `node_modules/mini-tag` to prove BOTH canonicalized Landlock RO
+    // symlink access AND clean `unlink_polyglot_dep_symlinks` extraction at LHC!
+    std::fs::write(
+        repo_dir.join("package.json"),
+        r#"{
+  "name": "ts-frame-guard",
+  "version": "0.1.0",
+  "type": "module"
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("src/index.ts"),
+        "export const VERSION = \"0.1.0\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("node_modules/mini-tag/package.json"),
+        r#"{"name":"mini-tag","version":"1.0.0","type":"module","exports":"./index.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("node_modules/mini-tag/index.js"),
+        "export function framePrefix() { return \"FRM\"; }\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["init"][..],
+        &["add", "package.json", "src/index.ts"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-m",
+            "init brownfield ts repo",
+        ][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_ts_data"),
+        ..Default::default()
+    };
+    let sandbox = Arc::new(
+        LocalSandboxAdapter::new(
+            cfg.data_dir.clone(),
+            cfg.sandbox.clone(),
+            cfg.vsm.forbid_unsafe,
+        )
+        .with_ts_any_policy(cfg.vsm.forbid_ts_any),
+    );
+    let expect_landlock = matches!(
+        hadron_core::SandboxPort::landlock_status(sandbox.as_ref()),
+        hadron_core::LandlockStatus::Enforced { .. }
+    );
+
+    struct TsRoleAwareLlm {
+        matter_ps_calls: std::sync::atomic::AtomicU32,
+        healer_calls: std::sync::atomic::AtomicU32,
+        saw_import_type_diag: std::sync::atomic::AtomicBool,
+        expect_landlock: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for TsRoleAwareLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<hadron_core::ModelDescriptor>> {
+            ScriptedMockLlmClient::new(vec![], 0.96).list_models().await
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &hadron_core::RfPromptContext,
+        ) -> hadron_core::Result<hadron_core::RfImpulseResponse> {
+            use hadron_core::{
+                BunchPlan, FileMutation, LanguageKind, ModelRole, PlannedModule, RfImpulseResponse,
+            };
+            use std::path::PathBuf;
+            use std::sync::atomic::Ordering;
+
+            assert_eq!(ctx.language, LanguageKind::TypeScript);
+
+            match ctx.role {
+                ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                    summary: "Freeze FramePacket TypeScript contract".into(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "Bounded TypeScript frame formatter".into(),
+                        contract_paths: vec![PathBuf::from("src/index.ts")],
+                        modules: vec![PlannedModule {
+                            module_name: "frame".into(),
+                            matter_paths: vec![PathBuf::from("src/frame.ts")],
+                            antimatter_paths: vec![PathBuf::from(
+                                "tests/frame.adversarial.test.ts",
+                            )],
+                            depends_on: vec![],
+                        }],
+                    }),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/index.ts"),
+                            content: "export const VERSION = \"0.1.0\";\nexport interface FramePacket {\n  readonly id: number;\n  readonly payload: string;\n}\nexport * from \"./frame.ts\";\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/frame.ts"),
+                            content: "import type { FramePacket } from \"./index.ts\";\nexport function formatBoundedFrame(_pkt: FramePacket, _maxLen: number): string {\n  throw new Error(\"TODO\");\n}\n".into(),
+                        },
+                    ],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    contract_compliant: false,
+                    tokens_used: 310,
+                }),
+                ModelRole::MatterCoder => {
+                    let call_idx = self.matter_ps_calls.fetch_add(1, Ordering::SeqCst);
+                    if call_idx == 0 {
+                        // Orbit 1: omit `import type` on `FramePacket` -> Collimator must flag `TS_IMPORT_TYPE_REQUIRED`!
+                        Ok(RfImpulseResponse {
+                            summary: "Orbit 1 TS draft missing import type".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/frame.ts"),
+                                content: "import { FramePacket } from \"./index.ts\";\nimport { framePrefix } from \"mini-tag\";\nexport function formatBoundedFrame(pkt: FramePacket, _maxLen: number): string {\n  return `${framePrefix()}#${pkt.id}:${pkt.payload}`;\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: false,
+                            tokens_used: 220,
+                        })
+                    } else {
+                        if ctx
+                            .active_diagnostics
+                            .iter()
+                            .any(|d| d.code.as_deref() == Some("TS_IMPORT_TYPE_REQUIRED"))
+                        {
+                            self.saw_import_type_diag.store(true, Ordering::SeqCst);
+                        }
+                        // Orbit 2: fix `import type`, still omit `maxLen` truncation to trigger SPS collision heal!
+                        Ok(RfImpulseResponse {
+                            summary: "Fix import type for Node 22 ESM".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/frame.ts"),
+                                content: "import type { FramePacket } from \"./index.ts\";\nimport { framePrefix } from \"mini-tag\";\nexport function formatBoundedFrame(pkt: FramePacket, _maxLen: number): string {\n  return `${framePrefix()}#${pkt.id}:${pkt.payload}`;\n}\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: false,
+                            tokens_used: 210,
+                        })
+                    }
+                }
+                ModelRole::AntimatterFalsifier => {
+                    let landlock_assert = if self.expect_landlock {
+                        "  assert.throws(() => fs.readdirSync(path.resolve(process.cwd(), \"..\")), /EACCES|EPERM/);\n"
+                    } else {
+                        "  assert.equal(typeof path.resolve(process.cwd(), \"..\"), \"string\");\n"
+                    };
+                    let test_src = format!(
+                        "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport fs from \"node:fs\";\nimport path from \"node:path\";\nimport {{ VERSION, formatBoundedFrame }} from \"../src/index.ts\";\nimport type {{ FramePacket }} from \"../src/index.ts\";\n\ntest(\"landlock d3 physical blindness blocks parent worktrees dir\", () => {{\n{landlock_assert}  assert.equal(VERSION, \"0.1.0\");\n}});\n\ntest(\"truncates payload to maxLen with external node_modules prefix\", () => {{\n  const pkt: FramePacket = {{ id: 7, payload: \"abcdef\" }};\n  assert.equal(formatBoundedFrame(pkt, 3), \"FRM#7:abc\");\n  assert.equal(formatBoundedFrame(pkt, 0), \"FRM#7:\");\n}});\n"
+                    );
+                    Ok(RfImpulseResponse {
+                        summary: "Adversarial Node 22 tests + Landlock EACCES probe".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/frame.adversarial.test.ts"),
+                            content: test_src,
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 260,
+                    })
+                }
+                ModelRole::Healer => {
+                    self.healer_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(RfImpulseResponse {
+                        summary: "Clamp payload length to maxLen".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("src/frame.ts"),
+                            content: "import type { FramePacket } from \"./index.ts\";\nimport { framePrefix } from \"mini-tag\";\nexport function formatBoundedFrame(pkt: FramePacket, maxLen: number): string {\n  const cap = Math.max(0, maxLen);\n  return `${framePrefix()}#${pkt.id}:${pkt.payload.slice(0, cap)}`;\n}\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 190,
+                    })
+                }
+                other => panic!("unexpected role in TS E2E test: {other:?}"),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &hadron_core::CoherenceRequest,
+        ) -> hadron_core::Result<hadron_core::CoherenceVerdict> {
+            Ok(hadron_core::CoherenceVerdict {
+                coherence_score: 0.96,
+                rationale: "TypeScript contract and tests verified".into(),
+                tokens_used: 80,
+            })
+        }
+    }
+
+    let llm = Arc::new(TsRoleAwareLlm {
+        matter_ps_calls: std::sync::atomic::AtomicU32::new(0),
+        healer_calls: std::sync::atomic::AtomicU32::new(0),
+        saw_import_type_diag: std::sync::atomic::AtomicBool::new(false),
+        expect_landlock,
+    });
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let bus = Arc::new(BroadcastEventBus::default());
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Add bounded frame formatter in TypeScript preserving VERSION".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        report.extracted,
+        "TypeScript Node 22 accelerator run must extract at LHC: {report:?}"
+    );
+    assert!(
+        llm.saw_import_type_diag
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "Collimator must catch TS_IMPORT_TYPE_REQUIRED on PS Orbit 1"
+    );
+    assert_eq!(
+        llm.matter_ps_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    assert_eq!(
+        llm.healer_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert!(repo_dir.join("src/frame.ts").is_file());
+    assert!(repo_dir.join("tests/frame.adversarial.test.ts").is_file());
+    let diff_text = report.extracted_diff.as_deref().unwrap_or("");
+    assert!(
+        !diff_text.contains("diff --git a/node_modules"),
+        "extracted git diff must never stage symlinked node_modules: {diff_text}"
+    );
+}

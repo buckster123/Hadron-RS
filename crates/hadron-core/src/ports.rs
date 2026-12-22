@@ -434,13 +434,31 @@ fn copy_base_tree_for_overlay(src: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == "target" || name == ".git" || name == ".hadron" {
+        if name == "target"
+            || name == ".git"
+            || name == ".hadron"
+            || name == "__pycache__"
+            || name == ".pytest_cache"
+            || name == ".ruff_cache"
+        {
             continue;
         }
         let ty = entry.file_type()?;
         let src_path = entry.path();
         let dst_path = dst.join(&name);
-        if ty.is_dir() {
+        if ty.is_symlink() || name == "node_modules" || name == ".venv" {
+            #[cfg(unix)]
+            {
+                let link_target = std::fs::canonicalize(&src_path)
+                    .or_else(|_| std::fs::read_link(&src_path))
+                    .unwrap_or_else(|_| src_path.clone());
+                let _ = std::os::unix::fs::symlink(link_target, &dst_path);
+            }
+            #[cfg(not(unix))]
+            if ty.is_dir() {
+                copy_base_tree_for_overlay(&src_path, &dst_path)?;
+            }
+        } else if ty.is_dir() {
             copy_base_tree_for_overlay(&src_path, &dst_path)?;
         } else if ty.is_file() {
             std::fs::copy(&src_path, &dst_path)?;

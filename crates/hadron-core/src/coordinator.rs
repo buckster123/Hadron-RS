@@ -687,12 +687,12 @@ impl OrganismCoordinator {
         let src_root_str = src_root.to_string_lossy().into_owned();
         let tests_root_str = tests_root.to_string_lossy().into_owned();
         let entry_rel = if skeleton.entry_rel_path.as_os_str().is_empty() {
-            src_root.join("lib.rs")
+            default_entry_path_for_lang(skeleton.language, &src_root)
         } else {
             skeleton.entry_rel_path.clone()
         };
         let manifest_rel = if skeleton.manifest_rel_path.as_os_str().is_empty() {
-            PathBuf::from("Cargo.toml")
+            default_manifest_path_for_lang(skeleton.language, &skeleton.crate_rel_dir)
         } else {
             skeleton.manifest_rel_path.clone()
         };
@@ -723,11 +723,28 @@ impl OrganismCoordinator {
 
         let readonly_manifest = std::fs::read_to_string(worktrees.matter_dir.join(&manifest_rel))
             .ok()
-            .or_else(|| std::fs::read_to_string(worktrees.matter_dir.join("Cargo.toml")).ok());
+            .or_else(|| {
+                std::fs::read_to_string(worktrees.matter_dir.join(default_manifest_path_for_lang(
+                    skeleton.language,
+                    Path::new(""),
+                )))
+                .ok()
+            });
         let mut contract_files: BTreeMap<PathBuf, String> =
             read_existing_files(&worktrees.matter_dir, std::slice::from_ref(&entry_rel));
         if let Some(manifest) = &readonly_manifest {
             contract_files.insert(manifest_rel.clone(), manifest.clone());
+        }
+        if skeleton.language == crate::model::LanguageKind::TypeScript {
+            let tsconfig_rel = if skeleton.crate_rel_dir.as_os_str().is_empty() {
+                PathBuf::from("tsconfig.json")
+            } else {
+                skeleton.crate_rel_dir.join("tsconfig.json")
+            };
+            if let Ok(tsconfig) = std::fs::read_to_string(worktrees.matter_dir.join(&tsconfig_rel))
+            {
+                contract_files.insert(tsconfig_rel, tsconfig);
+            }
         }
         let hydrated_focus_files = if skeleton.is_brownfield && !skeleton.focus_files.is_empty() {
             read_existing_files(&worktrees.matter_dir, &skeleton.focus_files)
@@ -737,7 +754,8 @@ impl OrganismCoordinator {
         let linac_base_src =
             snapshot_managed_tree_bytes(&worktrees.matter_dir, &[src_root_str.as_str()]);
 
-        let mut bunch_plan = default_bunch_plan_scoped(&req.task, &entry_rel, &tests_root);
+        let mut bunch_plan =
+            default_bunch_plan_scoped(&req.task, &entry_rel, &tests_root, skeleton.language);
         let mut linac_cleared = false;
 
         for _ in 0..self.config.rings.linac.max_orbits {
@@ -1491,9 +1509,20 @@ impl OrganismCoordinator {
                         parent_id: m_id,
                         children: Vec::new(),
                         mass: p.morphogens.mass,
-                        unlocked_subtree: unlocked_stem
-                            .as_ref()
-                            .map(|s| format!("{}/{s}/*.rs", src_root.display())),
+                        unlocked_subtree: unlocked_stem.as_ref().map(|s| match skeleton.language {
+                            crate::model::LanguageKind::Rust => {
+                                format!("{}/{s}/*.rs", src_root.display())
+                            }
+                            crate::model::LanguageKind::TypeScript => {
+                                format!("{}/{s}/*.ts", src_root.display())
+                            }
+                            crate::model::LanguageKind::Python => {
+                                format!("{}/_{s}/*.py", src_root.display())
+                            }
+                            crate::model::LanguageKind::Go => {
+                                format!("{}/{s}_*.go", src_root.display())
+                            }
+                        }),
                         max_file_loc: p.max_single_file_loc,
                     });
                 }
@@ -1968,14 +1997,18 @@ impl OrganismCoordinator {
                         .iter()
                         .filter(|bp| {
                             let root = bp.module_name.split("::").next().unwrap_or(&bp.module_name);
-                            file_str.starts_with(&format!("{src_disp}/{root}.rs"))
+                            file_str.starts_with(&format!("{src_disp}/{root}."))
                                 || file_str.starts_with(&format!("{src_disp}/{root}/"))
+                                || file_str.starts_with(&format!("{src_disp}/_{root}/"))
                                 || file_str.starts_with(&format!("{tests_disp}/{root}_"))
-                                || file_str == format!("{tests_disp}/{root}.rs")
-                                || file_str.starts_with(&format!("src/{root}.rs"))
+                                || file_str.starts_with(&format!("{tests_disp}/{root}."))
+                                || file_str.starts_with(&format!("{tests_disp}/test_{root}"))
+                                || file_str.starts_with(&format!("src/{root}."))
                                 || file_str.starts_with(&format!("src/{root}/"))
+                                || file_str.starts_with(&format!("src/_{root}/"))
                                 || file_str.starts_with(&format!("tests/{root}_"))
-                                || file_str == format!("tests/{root}.rs")
+                                || file_str.starts_with(&format!("tests/{root}."))
+                                || file_str.starts_with(&format!("tests/test_{root}"))
                         })
                         .map(|bp| bp.id)
                         .collect();
@@ -5644,13 +5677,16 @@ impl OrganismCoordinator {
                 let up_src_root = up_stage.skeleton.src_root();
                 let up_tests_root = up_stage.skeleton.tests_root();
                 let up_entry_rel = if up_stage.skeleton.entry_rel_path.as_os_str().is_empty() {
-                    up_src_root.join("lib.rs")
+                    default_entry_path_for_lang(up_stage.skeleton.language, &up_src_root)
                 } else {
                     up_stage.skeleton.entry_rel_path.clone()
                 };
                 let up_manifest_rel = if up_stage.skeleton.manifest_rel_path.as_os_str().is_empty()
                 {
-                    PathBuf::from("Cargo.toml")
+                    default_manifest_path_for_lang(
+                        up_stage.skeleton.language,
+                        &up_stage.skeleton.crate_rel_dir,
+                    )
                 } else {
                     up_stage.skeleton.manifest_rel_path.clone()
                 };
@@ -6717,14 +6753,61 @@ fn read_existing_files(root: &Path, rel_paths: &[PathBuf]) -> BTreeMap<PathBuf, 
     out
 }
 
-fn default_bunch_plan_scoped(task: &str, entry_rel: &Path, tests_root: &Path) -> BunchPlan {
+fn default_entry_path_for_lang(lang: crate::model::LanguageKind, src_root: &Path) -> PathBuf {
+    match lang {
+        crate::model::LanguageKind::Rust => src_root.join("lib.rs"),
+        crate::model::LanguageKind::TypeScript => src_root.join("index.ts"),
+        crate::model::LanguageKind::Python => src_root.join("__init__.py"),
+        crate::model::LanguageKind::Go => src_root.join("contract.go"),
+    }
+}
+
+fn default_manifest_path_for_lang(
+    lang: crate::model::LanguageKind,
+    crate_rel_dir: &Path,
+) -> PathBuf {
+    let fname = match lang {
+        crate::model::LanguageKind::Rust => "Cargo.toml",
+        crate::model::LanguageKind::TypeScript => "package.json",
+        crate::model::LanguageKind::Python => "pyproject.toml",
+        crate::model::LanguageKind::Go => "go.mod",
+    };
+    if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from(fname)
+    } else {
+        crate_rel_dir.join(fname)
+    }
+}
+
+fn is_readonly_project_manifest(path: &Path, manifest_rel: &Path) -> bool {
+    if path == manifest_rel {
+        return true;
+    }
+    matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some("Cargo.toml" | "package.json" | "tsconfig.json" | "pyproject.toml" | "go.mod")
+    )
+}
+
+fn default_bunch_plan_scoped(
+    task: &str,
+    entry_rel: &Path,
+    tests_root: &Path,
+    lang: crate::model::LanguageKind,
+) -> BunchPlan {
+    let default_test = match lang {
+        crate::model::LanguageKind::Rust => "adversarial.rs",
+        crate::model::LanguageKind::TypeScript => "adversarial.test.ts",
+        crate::model::LanguageKind::Python => "test_adversarial.py",
+        crate::model::LanguageKind::Go => "adversarial_test.go",
+    };
     BunchPlan {
         goal_summary: task.to_string(),
         contract_paths: vec![entry_rel.to_path_buf()],
         modules: vec![PlannedModule {
             module_name: "core".to_string(),
             matter_paths: vec![entry_rel.to_path_buf()],
-            antimatter_paths: vec![tests_root.join("adversarial.rs")],
+            antimatter_paths: vec![tests_root.join(default_test)],
             depends_on: Vec::new(),
         }],
     }
@@ -6766,7 +6849,7 @@ fn normalize_and_validate_linac_delta(
     let mut rs_only = Vec::new();
     for f in files {
         let norm = sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(&f.path))?;
-        if norm == Path::new("Cargo.toml") || norm == manifest_rel {
+        if is_readonly_project_manifest(&norm, manifest_rel) {
             continue;
         }
         if !norm.starts_with(&src_root) {
@@ -6912,38 +6995,71 @@ pub(crate) fn is_non_assertion_test_harness_panic(
     if diag.level != crate::model::DiagnosticLevel::TestFailure
         || diag.line == 0
         || !is_tests_diagnostic_path(&diag.file, tests_root)
-        || !diag.file.extension().is_some_and(|e| e == "rs")
     {
         return false;
     }
 
+    let Some(lang) = crate::model::LanguageKind::from_path(&diag.file) else {
+        return false;
+    };
     let lower = diag.rendered_span.to_ascii_lowercase();
-    if lower.contains("assertion")
-        || lower.contains("result::unwrap()")
-        || lower.contains("option::unwrap()")
-        || lower.contains("not yet implemented")
-    {
-        return false;
-    }
 
-    const HARNESS_FAULT_PATTERNS: &[&str] = &[
-        "attempt to add with overflow",
-        "attempt to subtract with overflow",
-        "attempt to multiply with overflow",
-        "attempt to divide by zero",
-        "attempt to divide with overflow",
-        "attempt to calculate the remainder with a divisor of zero",
-        "attempt to calculate the remainder with overflow",
-        "attempt to shift left with overflow",
-        "attempt to shift right with overflow",
-        "attempt to negate with overflow",
-        "index out of bounds",
-        "range end index",
-        "range start index",
-        "slice index starts at",
-        "is not a char boundary",
-    ];
-    HARNESS_FAULT_PATTERNS.iter().any(|pat| lower.contains(pat))
+    match lang {
+        crate::model::LanguageKind::Rust => {
+            if lower.contains("assertion")
+                || lower.contains("result::unwrap()")
+                || lower.contains("option::unwrap()")
+                || lower.contains("not yet implemented")
+            {
+                return false;
+            }
+
+            const HARNESS_FAULT_PATTERNS: &[&str] = &[
+                "attempt to add with overflow",
+                "attempt to subtract with overflow",
+                "attempt to multiply with overflow",
+                "attempt to divide by zero",
+                "attempt to divide with overflow",
+                "attempt to calculate the remainder with a divisor of zero",
+                "attempt to calculate the remainder with overflow",
+                "attempt to shift left with overflow",
+                "attempt to shift right with overflow",
+                "attempt to negate with overflow",
+                "index out of bounds",
+                "range end index",
+                "range start index",
+                "slice index starts at",
+                "is not a char boundary",
+            ];
+            HARNESS_FAULT_PATTERNS.iter().any(|pat| lower.contains(pat))
+        }
+        crate::model::LanguageKind::TypeScript => {
+            if lower.contains("assertionerror")
+                || lower.contains("err_assertion")
+                || lower.contains("todo")
+                || lower.contains("notimplemented")
+                || lower.contains("/src/")
+                || lower.contains("(src/")
+            {
+                return false;
+            }
+            lower.contains("referenceerror:") || lower.contains("syntaxerror:")
+        }
+        crate::model::LanguageKind::Python => {
+            if lower.contains("assertionerror")
+                || lower.contains("notimplementederror")
+                || lower.contains("/src/")
+                || lower.contains("\"src/")
+            {
+                return false;
+            }
+            lower.contains("nameerror:")
+                || lower.contains("syntaxerror:")
+                || lower.contains("zerodivisionerror:")
+                || lower.contains("indexerror:")
+        }
+        crate::model::LanguageKind::Go => false,
+    }
 }
 
 /// Extracts a thread-order- and line-number-invariant sorted signature of `Matter`-owned failing
@@ -6973,9 +7089,11 @@ fn diagnostic_matches_module_root(file: &Path, module_name: &str, tests_root: &P
     let file_str = file.to_string_lossy();
     let tests_disp = tests_root.display();
     file_str.starts_with(&format!("{tests_disp}/{root}_"))
-        || file_str == format!("{tests_disp}/{root}.rs")
+        || file_str.starts_with(&format!("{tests_disp}/{root}."))
+        || file_str.starts_with(&format!("{tests_disp}/test_{root}"))
         || file_str.starts_with(&format!("tests/{root}_"))
-        || file_str == format!("tests/{root}.rs")
+        || file_str.starts_with(&format!("tests/{root}."))
+        || file_str.starts_with(&format!("tests/test_{root}"))
 }
 
 fn attribute_antimatter_diagnostics(
