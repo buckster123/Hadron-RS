@@ -6,8 +6,8 @@
 # Live execution:
 #   hadron bench benchmarks/v0.9-reactions/suite.toml --out-dir .hadron/bench/v0.9-commission
 
-suite_id = "v0.9-nucleosynthesis-hybrid-matrix"
-description = "Controlled 4-cell evaluation comparing triple_alpha (100% gemini-helium), oxygen (12C + 4He -> 16O), magnesium (20Ne + 4He -> 24Mg), and hybrid oxygen-gemma4-31b (12C + open-weight gemma-4-31b-it light_helium pool with max_concurrent=2 and Carbon Coulomb rescue)."
+suite_id = "v1.0-nucleosynthesis-cno-matrix"
+description = "Controlled 5-cell evaluation comparing triple_alpha (100% gemini-helium), oxygen (12C + 4He -> 16O), magnesium (20Ne + 4He -> 24Mg), symmetric hybrid oxygen-gemma4-31b (12C + gemma-4-31b-it Matter & Antimatter), and asymmetric CNO catalytic cno-gemma4-31b (12C + local gemma-4-31b-it Matter + cloud gemini-helium Antimatter under D14.1 bilateral SPS + D21.1 429 retryDelay cooldown)."
 
 [[tasks]]
 id = "crc32-frame-replay-guard"
@@ -67,4 +67,10 @@ repeats = 1
 label = "oxygen-gemma4-31b"
 reaction = "oxygen"
 config_override = "gemma4_light_helium.toml"
+repeats = 1
+
+[[matrix]]
+label = "cno-gemma4-31b"
+reaction = "cno_cycle"
+config_override = "cno_gemma4_31b.toml"
 repeats = 1

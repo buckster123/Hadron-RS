@@ -251,7 +251,53 @@ fn default_true() -> bool {
     true
 }
 
-/// `[topology]` section in `hadron.toml` (`D18`).
+/// Optional per-role [`ElementTier`] overrides (`[topology.roles]` in `hadron.toml`, `D21.1`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TopologyRolesConfig {
+    #[serde(alias = "linac")]
+    pub linac_spec: Option<ElementTier>,
+    pub ps_matter: Option<ElementTier>,
+    pub ps_antimatter: Option<ElementTier>,
+    pub base_healer: Option<ElementTier>,
+    pub coulomb_healer: Option<ElementTier>,
+    pub system4: Option<ElementTier>,
+    pub lhc_critic: Option<ElementTier>,
+    /// Shorthand overriding both `system4` and `lhc_critic` when explicit `system4`/`lhc_critic` are unset.
+    pub system4_critic: Option<ElementTier>,
+}
+
+impl TopologyRolesConfig {
+    pub fn apply_to(&self, topo: &mut ReactionTopology) {
+        if let Some(t) = self.linac_spec {
+            topo.linac_spec = t;
+        }
+        if let Some(t) = self.ps_matter {
+            topo.ps_matter = t;
+        }
+        if let Some(t) = self.ps_antimatter {
+            topo.ps_antimatter = t;
+        }
+        if let Some(t) = self.base_healer {
+            topo.base_healer = t;
+        }
+        if let Some(t) = self.coulomb_healer {
+            topo.coulomb_healer = t;
+        }
+        if let Some(t) = self.system4_critic {
+            topo.system4 = t;
+            topo.lhc_critic = t;
+        }
+        if let Some(t) = self.system4 {
+            topo.system4 = t;
+        }
+        if let Some(t) = self.lhc_critic {
+            topo.lhc_critic = t;
+        }
+    }
+}
+
+/// `[topology]` section in `hadron.toml` (`D18` & `D21.1`).
 /// Manual `Default` implementation per `docs/gotchas.md` invariant #2.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -261,6 +307,7 @@ pub struct TopologyConfig {
     pub coulomb_barrier_attempts: u32,
     pub verify_ignition_models: bool,
     pub elements: ElementsConfig,
+    pub roles: TopologyRolesConfig,
     pub custom: BTreeMap<String, CustomReactionConfig>,
 }
 
@@ -272,6 +319,7 @@ impl Default for TopologyConfig {
             coulomb_barrier_attempts: 2,
             verify_ignition_models: true,
             elements: ElementsConfig::default(),
+            roles: TopologyRolesConfig::default(),
             custom: BTreeMap::new(),
         }
     }
@@ -292,15 +340,16 @@ pub struct ReactionTopology {
 }
 
 impl ReactionTopology {
-    pub const BUILTIN_NAMES: [&'static str; 5] = [
+    pub const BUILTIN_NAMES: [&'static str; 6] = [
         "triple_alpha",
         "oxygen",
+        "cno_cycle",
         "magnesium",
         "heavy_ion",
         "argon_forge",
     ];
 
-    /// Resolves one of the five calibrated built-in reaction topologies (`D18`).
+    /// Resolves one of the six calibrated built-in reaction topologies (`D18` & `D21.1`).
     pub fn builtin(raw_name: &str) -> Option<Self> {
         let norm = raw_name.trim().to_ascii_lowercase().replace('-', "_");
         match norm.as_str() {
@@ -322,6 +371,17 @@ impl ReactionTopology {
                 ps_matter: ElementTier::Helium,
                 ps_antimatter: ElementTier::Helium,
                 base_healer: ElementTier::Helium,
+                coulomb_healer: ElementTier::Carbon,
+                system4: ElementTier::Carbon,
+                lhc_critic: ElementTier::Carbon,
+            }),
+            "cno_cycle" | "hybrid_oxygen" => Some(Self {
+                name: "cno_cycle".to_string(),
+                formula: "12C + 1H -> 4He (CNO catalytic)".to_string(),
+                linac_spec: ElementTier::Carbon,
+                ps_matter: ElementTier::Hydrogen,
+                ps_antimatter: ElementTier::Helium,
+                base_healer: ElementTier::Hydrogen,
                 coulomb_healer: ElementTier::Carbon,
                 system4: ElementTier::Carbon,
                 lhc_critic: ElementTier::Carbon,
@@ -586,7 +646,7 @@ fn resolve_base_topology(
         .unwrap_or(topo_cfg.default_reaction.as_str());
     let norm_name = raw_name.trim().to_ascii_lowercase().replace('-', "_");
 
-    let mut topology = if let Some(custom) = topo_cfg
+    let (mut topology, enforce_stability) = if let Some(custom) = topo_cfg
         .custom
         .get(raw_name)
         .or_else(|| topo_cfg.custom.get(&norm_name))
@@ -606,13 +666,9 @@ fn resolve_base_topology(
             system4: custom.system4,
             lhc_critic: custom.lhc_critic,
         };
-        if custom.enforce_stability {
-            t.validate_nuclear_stability()?;
-        }
-        t
+        (t, custom.enforce_stability)
     } else if let Some(builtin) = ReactionTopology::builtin(&norm_name) {
-        builtin.validate_nuclear_stability()?;
-        builtin
+        (builtin, true)
     } else {
         return Err(HadronError::Config(format!(
             "unknown reaction preset '{}'; built-in presets: {}",
@@ -620,6 +676,11 @@ fn resolve_base_topology(
             ReactionTopology::BUILTIN_NAMES.join(", ")
         )));
     };
+
+    topo_cfg.roles.apply_to(&mut topology);
+    if enforce_stability {
+        topology.validate_nuclear_stability()?;
+    }
 
     // Opt-in Coulomb escalation on `triple_alpha` when `allow_coulomb_escalation = true`
     if topology.name == "triple_alpha"
@@ -1186,6 +1247,130 @@ mod tests {
         assert!(
             err.to_string().contains("local_router"),
             "expected pool name in preflight failure, got: {err}"
+        );
+    }
+
+    #[test]
+    fn cno_cycle_and_hybrid_oxygen_alias_route_local_hydrogen_matter_cloud_helium_antimatter_and_role_overrides()
+     {
+        use crate::config::HadronConfig;
+
+        let toml_src = r#"
+            [llm]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            default_model = "gemini-helium"
+            locality = "cloud"
+            max_concurrent = 4
+
+            [llm.pools.light_helium]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            locality = "local"
+            max_concurrent = 2
+
+            [topology]
+            default_reaction = "hybrid_oxygen"
+
+            [topology.elements.hydrogen]
+            pool = "light_helium"
+            model = "gemma-4-31b-it"
+            max_output_tokens = 32768
+        "#;
+        let mut cfg = HadronConfig::from_toml_str(toml_src).unwrap();
+
+        let mut catalogs = BTreeMap::new();
+        catalogs.insert(None, live_gemini_fixture());
+        catalogs.insert(
+            Some("light_helium".to_string()),
+            vec![ModelDescriptor {
+                id: "gemma-4-31b-it".to_string(),
+                display_name: Some("Gemma 4 31B IT".to_string()),
+                provider: ProviderKind::Gemini,
+                owned_by: Some("google".to_string()),
+            }],
+        );
+
+        let pools = reachable_reaction_pools(&cfg.llm, &cfg.topology, None).unwrap();
+        assert_eq!(
+            pools,
+            BTreeSet::from([None, Some("light_helium".to_string())])
+        );
+
+        let plan =
+            resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
+                .unwrap();
+        assert_eq!(plan.topology.name, "cno_cycle");
+
+        // Linac -> Cloud Carbon
+        let linac = plan.select_role_binding(ModelRole::SpecArchitect, false, false, false);
+        assert_eq!(linac.tier, ElementTier::Carbon);
+        assert_eq!(linac.locality, EndpointLocality::Cloud);
+        assert_eq!(linac.model_id, "gemini-4-carbon");
+
+        // PS Matter -> Local Hydrogen (`gemma-4-31b-it` on `light_helium`)
+        let ps_m = plan.select_role_binding(ModelRole::MatterCoder, false, false, false);
+        assert_eq!(ps_m.tier, ElementTier::Hydrogen);
+        assert_eq!(ps_m.pool_name.as_deref(), Some("light_helium"));
+        assert_eq!(ps_m.locality, EndpointLocality::Local);
+        assert_eq!(ps_m.model_id, "gemma-4-31b-it");
+
+        // PS Antimatter -> Cloud Helium (`gemini-helium` on default pool!)
+        let ps_a = plan.select_role_binding(ModelRole::AntimatterFalsifier, true, false, false);
+        assert_eq!(ps_a.tier, ElementTier::Helium);
+        assert_eq!(ps_a.pool_name, None);
+        assert_eq!(ps_a.locality, EndpointLocality::Cloud);
+        assert_eq!(ps_a.model_id, "gemini-helium");
+
+        // SPS Ground Healer: Matter heals on Local Hydrogen, Antimatter ground-floored to Cloud Helium!
+        let heal_m = plan.select_role_binding(ModelRole::Healer, false, false, false);
+        assert_eq!(heal_m.tier, ElementTier::Hydrogen);
+        assert_eq!(heal_m.locality, EndpointLocality::Local);
+        assert_eq!(heal_m.model_id, "gemma-4-31b-it");
+
+        let heal_a = plan.select_role_binding(ModelRole::Healer, true, false, false);
+        assert_eq!(heal_a.tier, ElementTier::Helium);
+        assert_eq!(heal_a.locality, EndpointLocality::Cloud);
+        assert_eq!(heal_a.model_id, "gemini-helium");
+
+        // Coulomb-excited Healer on either polarity -> Cloud Carbon!
+        let coulomb_m = plan.select_role_binding(ModelRole::Healer, false, true, false);
+        let coulomb_a = plan.select_role_binding(ModelRole::Healer, true, true, false);
+        assert_eq!(coulomb_m.tier, ElementTier::Carbon);
+        assert_eq!(coulomb_a.tier, ElementTier::Carbon);
+
+        // `[topology.roles]` override (`linac` + `system4_critic` -> Neon)
+        cfg.topology.roles.linac_spec = Some(ElementTier::Neon);
+        cfg.topology.roles.system4_critic = Some(ElementTier::Neon);
+        let neon_plan =
+            resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
+                .unwrap();
+        assert_eq!(
+            neon_plan
+                .select_role_binding(ModelRole::SpecArchitect, false, false, false)
+                .tier,
+            ElementTier::Neon
+        );
+        assert_eq!(
+            neon_plan
+                .select_role_binding(ModelRole::System4Architect, false, false, false)
+                .tier,
+            ElementTier::Neon
+        );
+        assert_eq!(
+            neon_plan
+                .select_role_binding(ModelRole::CoherenceCritic, false, false, false)
+                .tier,
+            ElementTier::Neon
+        );
+
+        // Unstable `[topology.roles]` override (`ps_antimatter = Argon > linac = Neon`) fails fast!
+        cfg.topology.roles.ps_antimatter = Some(ElementTier::Argon);
+        assert!(
+            resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
+                .is_err()
         );
     }
 }

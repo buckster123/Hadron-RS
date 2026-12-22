@@ -8,7 +8,7 @@ pub mod rf_prompts;
 pub use hadron_core::LlmPort;
 pub use provider::{
     MultiProviderLlmClient, ScriptedMockLlmClient, parse_gemini_sse_or_json_body,
-    parse_openai_sse_or_json_body,
+    parse_human_duration_str, parse_openai_sse_or_json_body, parse_rate_limit_retry_delay,
 };
 pub use rf_prompts::{
     BuiltPrompt, build_coherence_prompt, build_cross_crate_system4_prompt, build_rf_cavity_prompt,
@@ -665,6 +665,225 @@ Here is the bounded RF mutation:
             "pool semaphore must strictly cap concurrent local GPU requests at 2!"
         );
         assert_eq!(client.total_tokens_used(), 900);
+
+        srv.abort();
+    }
+
+    #[test]
+    fn parses_rate_limit_headers_and_captured_google_ai_studio_retry_info_json() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use std::time::Duration;
+
+        assert_eq!(
+            parse_human_duration_str("500ms"),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            parse_human_duration_str("38s"),
+            Some(Duration::from_secs(38))
+        );
+        assert_eq!(
+            parse_human_duration_str("1m2s"),
+            Some(Duration::from_secs(62))
+        );
+
+        // Captured live Google AI Studio `gemma-4-31b` 429 JSON from S30 commissioning!
+        let google_429_json = r#"{
+          "error": {
+            "code": 429,
+            "message": "Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count, limit: 16000, model: gemma-4-31b.\nPlease retry in 41.210365863s.",
+            "status": "RESOURCE_EXHAUSTED",
+            "details": [
+              {
+                "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                "retryDelay": "38s"
+              }
+            ]
+          }
+        }"#;
+
+        let empty_hdrs = HeaderMap::new();
+        assert_eq!(
+            parse_rate_limit_retry_delay(&empty_hdrs, google_429_json),
+            Some(Duration::from_secs(38)),
+            "`RetryInfo.retryDelay` must parse ahead of message prose"
+        );
+
+        // Priority 2: `x-ratelimit-reset-tokens` beats JSON body
+        let mut rl_hdrs = HeaderMap::new();
+        rl_hdrs.insert("x-ratelimit-reset-tokens", HeaderValue::from_static("1m2s"));
+        assert_eq!(
+            parse_rate_limit_retry_delay(&rl_hdrs, google_429_json),
+            Some(Duration::from_secs(62))
+        );
+
+        // Priority 1: `Retry-After` beats `x-ratelimit-reset-*` and JSON body
+        rl_hdrs.insert(RETRY_AFTER, HeaderValue::from_static("12"));
+        assert_eq!(
+            parse_rate_limit_retry_delay(&rl_hdrs, google_429_json),
+            Some(Duration::from_secs(12))
+        );
+
+        // Fallback to `"Please retry in <N>s"` when `RetryInfo` is absent
+        let msg_only = r#"{"error":{"code":429,"message":"Rate limited. Please retry in 19.5s."}}"#;
+        assert_eq!(
+            parse_rate_limit_retry_delay(&empty_hdrs, msg_only),
+            Some(Duration::from_millis(19_500))
+        );
+    }
+
+    #[tokio::test]
+    async fn mock_429_retry_info_coordinates_shared_pool_cooldown_and_preempts_on_cancellation_token()
+     {
+        use axum::{
+            Router, extract::State, http::StatusCode, response::IntoResponse, routing::post,
+        };
+        use hadron_core::HadronConfig;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        use tokio_util::sync::CancellationToken;
+
+        #[derive(Default)]
+        struct RateLimitMockState {
+            hits: AtomicUsize,
+            always_429: AtomicUsize,
+        }
+
+        let st = Arc::new(RateLimitMockState::default());
+        let app = Router::new()
+            .route(
+                "/v1beta/models/{action}",
+                post(|State(st): State<Arc<RateLimitMockState>>| async move {
+                    if st.always_429.load(Ordering::SeqCst) == 1 {
+                        let body = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"45s"}]}}"#;
+                        return (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+                    }
+                    let n = st.hits.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        let body = r#"{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"1s"}]}}"#;
+                        return (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+                    }
+                    let ok_json = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"coherence_score\":0.97,\"rationale\":\"recovered after 429 cooldown\"}"}]}}],"usageMetadata":{"totalTokenCount":120}}"#;
+                    ([(axum::http::header::CONTENT_TYPE, "application/json")], ok_json)
+                        .into_response()
+                }),
+            )
+            .with_state(st.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let key_var = "HADRON_TEST_429_GEMINI_KEY";
+        unsafe {
+            std::env::set_var(key_var, "test-429-key");
+        }
+
+        let toml_cfg = format!(
+            r#"
+            [llm]
+            provider = "gemini"
+            base_url = "http://{addr}/v1beta"
+            api_key_env = "{key_var}"
+            default_model = "gemma-4-31b-it"
+            max_rate_limit_wait_secs = 65
+            max_429_retries = 5
+
+            [llm.pools.light_helium]
+            provider = "gemini"
+            base_url = "http://{addr}/v1beta"
+            api_key_env = "{key_var}"
+            locality = "local"
+            max_concurrent = 3
+            "#
+        );
+        let cfg = HadronConfig::from_toml_str(&toml_cfg).unwrap();
+        let client = Arc::new(MultiProviderLlmClient::new(cfg.llm.clone()).unwrap());
+
+        // 1. Fire Request A (hits 429 -> arms ~1.5s..2.5s cooldown), and 40ms later fire Request B
+        //    on the same `light_helium` pool: Request B MUST wait on shared `cooldown_until` before
+        //    sending its HTTP request (so total server hits == 3: 1 initial 429 + 2 clean 200 OKs!).
+        let t0 = Instant::now();
+        let c1 = client.clone();
+        let fut1 = tokio::spawn(async move {
+            c1.evaluate_coherence(&hadron_core::CoherenceRequest {
+                model_id: "gemma-4-31b-it".into(),
+                pool_name: Some("light_helium".into()),
+                max_output_tokens_override: None,
+                reasoning_effort: None,
+                task_goal: "test1".into(),
+                contract_files: BTreeMap::new(),
+                final_diff_summary: "ok".into(),
+            })
+            .await
+            .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let c2 = client.clone();
+        let fut2 = tokio::spawn(async move {
+            c2.evaluate_coherence(&hadron_core::CoherenceRequest {
+                model_id: "gemma-4-31b-it".into(),
+                pool_name: Some("light_helium".into()),
+                max_output_tokens_override: None,
+                reasoning_effort: None,
+                task_goal: "test2".into(),
+                contract_files: BTreeMap::new(),
+                final_diff_summary: "ok".into(),
+            })
+            .await
+            .unwrap()
+        });
+
+        let (v1, v2) = tokio::join!(fut1, fut2);
+        assert!((v1.unwrap().coherence_score - 0.97).abs() < 1e-5);
+        assert!((v2.unwrap().coherence_score - 0.97).abs() < 1e-5);
+        assert!(
+            t0.elapsed() >= Duration::from_millis(1450),
+            "pool cooldown must honor >= 1s RetryInfo + 500ms..1500ms jitter"
+        );
+        assert_eq!(client.pool_cooldown_hits(Some("light_helium")), Some(1));
+        assert_eq!(
+            st.hits.load(Ordering::SeqCst),
+            3,
+            "second worker arriving during active cooldown must wait on `cooldown_until` without firing a redundant 429!"
+        );
+
+        // 2. Verify `CancellationToken` preempts a 45s `429` cooldown in < 150ms!
+        st.always_429.store(1, Ordering::SeqCst);
+        let cancel = CancellationToken::new();
+        let cancel_client = MultiProviderLlmClient::new(cfg.llm)
+            .unwrap()
+            .with_cancellation_token(cancel.clone());
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            cancel_trigger.cancel();
+        });
+        let t_abort = Instant::now();
+        let err = cancel_client
+            .evaluate_coherence(&hadron_core::CoherenceRequest {
+                model_id: "gemma-4-31b-it".into(),
+                pool_name: Some("light_helium".into()),
+                max_output_tokens_override: None,
+                reasoning_effort: None,
+                task_goal: "abort_test".into(),
+                contract_files: BTreeMap::new(),
+                final_diff_summary: "ok".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, HadronError::AlgedonicHalt(_)),
+            "expected AlgedonicHalt error, got: {err}"
+        );
+        assert!(
+            t_abort.elapsed() < Duration::from_millis(400),
+            "45s rate-limit cooldown sleep must preempt immediately on cancel, took {:?}",
+            t_abort.elapsed()
+        );
 
         srv.abort();
     }

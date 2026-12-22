@@ -103,6 +103,8 @@ pub struct LlmPoolConfig {
     pub max_concurrent: Option<usize>,
     pub default_temperature: Option<f32>,
     pub max_output_tokens: Option<u32>,
+    pub max_rate_limit_wait_secs: Option<u64>,
+    pub max_429_retries: Option<u32>,
 }
 
 impl Default for LlmPoolConfig {
@@ -115,6 +117,8 @@ impl Default for LlmPoolConfig {
             max_concurrent: None,
             default_temperature: None,
             max_output_tokens: None,
+            max_rate_limit_wait_secs: None,
+            max_429_retries: None,
         }
     }
 }
@@ -211,6 +215,8 @@ pub struct LlmConfig {
     pub allow_tier_downshift: bool,
     pub default_temperature: f32,
     pub max_output_tokens: u32,
+    pub max_rate_limit_wait_secs: u64,
+    pub max_429_retries: u32,
     pub locality: Option<EndpointLocality>,
     pub max_concurrent: Option<usize>,
     pub pools: BTreeMap<String, LlmPoolConfig>,
@@ -228,6 +234,8 @@ impl Default for LlmConfig {
             allow_tier_downshift: false,
             default_temperature: 0.2,
             max_output_tokens: 65536,
+            max_rate_limit_wait_secs: 65,
+            max_429_retries: 5,
             locality: None,
             max_concurrent: None,
             pools: BTreeMap::new(),
@@ -247,6 +255,8 @@ impl LlmConfig {
             max_concurrent: self.max_concurrent,
             default_temperature: Some(self.default_temperature),
             max_output_tokens: Some(self.max_output_tokens),
+            max_rate_limit_wait_secs: Some(self.max_rate_limit_wait_secs),
+            max_429_retries: Some(self.max_429_retries),
         }
     }
 
@@ -263,6 +273,12 @@ impl LlmConfig {
             }
             if resolved.max_output_tokens.is_none() {
                 resolved.max_output_tokens = Some(self.max_output_tokens);
+            }
+            if resolved.max_rate_limit_wait_secs.is_none() {
+                resolved.max_rate_limit_wait_secs = Some(self.max_rate_limit_wait_secs);
+            }
+            if resolved.max_429_retries.is_none() {
+                resolved.max_429_retries = Some(self.max_429_retries);
             }
             return Ok(resolved);
         }
