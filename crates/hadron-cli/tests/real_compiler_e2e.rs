@@ -108,6 +108,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 320,
                 }),
                 ModelRole::MatterCoder => {
@@ -123,6 +124,7 @@ edition = "2024"
                         delete_files: vec![],
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 240,
                     })
                 }
@@ -138,6 +140,7 @@ edition = "2024"
                         delete_files: vec![],
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 260,
                     })
                 }
@@ -157,6 +160,7 @@ edition = "2024"
                         delete_files: vec![],
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 210,
                     })
                 }
@@ -297,6 +301,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 300,
                 }),
                 ModelRole::MatterCoder => {
@@ -333,6 +338,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 290,
                         })
                     } else {
@@ -347,6 +353,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 260,
                         })
                     }
@@ -361,6 +368,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 240,
                 }),
                 _ => unreachable!(),
@@ -578,6 +586,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 280,
                 }),
                 ModelRole::MatterCoder => {
@@ -615,6 +624,7 @@ edition = "2024"
                                 delete_files: vec![],
                                 applied_skill_id: None,
                                 contract_amendment_requested: None,
+                                contract_compliant: false,
                                 tokens_used: 340,
                             })
                         } else {
@@ -629,6 +639,7 @@ edition = "2024"
                                 delete_files: vec![],
                                 applied_skill_id: None,
                                 contract_amendment_requested: None,
+                                contract_compliant: false,
                                 tokens_used: 260,
                             })
                         }
@@ -658,6 +669,7 @@ edition = "2024"
                                 delete_files: vec![],
                                 applied_skill_id: None,
                                 contract_amendment_requested: None,
+                                contract_compliant: false,
                                 tokens_used: 120,
                             })
                         } else {
@@ -677,6 +689,7 @@ edition = "2024"
                                 delete_files: vec![],
                                 applied_skill_id: None,
                                 contract_amendment_requested: None,
+                                contract_compliant: false,
                                 tokens_used: 130,
                             })
                         }
@@ -694,6 +707,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 140,
                         })
                     } else {
@@ -710,6 +724,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 210,
                 }),
                 ModelRole::Healer => {
@@ -734,6 +749,7 @@ edition = "2024"
                         delete_files: vec![],
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 150,
                     })
                 }
@@ -1046,6 +1062,7 @@ core-math = { path = "../core-math" }
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 200,
                         })
                     } else {
@@ -1087,6 +1104,7 @@ core-math = { path = "../core-math" }
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 240,
                         })
                     }
@@ -1101,6 +1119,7 @@ core-math = { path = "../core-math" }
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 180,
                 }),
                 ModelRole::AntimatterFalsifier => Ok(RfImpulseResponse {
@@ -1113,6 +1132,7 @@ core-math = { path = "../core-math" }
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 170,
                 }),
                 _ => unreachable!("Unexpected role {:?}", ctx.role),
@@ -1316,6 +1336,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 240,
                 }),
                 ModelRole::MatterCoder if ctx.module_name == "logger" => Ok(RfImpulseResponse {
@@ -1328,6 +1349,7 @@ edition = "2024"
                     delete_files: vec![],
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 120,
                 }),
                 ModelRole::AntimatterFalsifier if ctx.module_name == "logger" => {
@@ -1341,6 +1363,7 @@ edition = "2024"
                         delete_files: vec![],
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 120,
                     })
                 }
@@ -1357,6 +1380,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 160,
                         })
                     } else {
@@ -1384,6 +1408,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 180,
                         })
                     }
@@ -1401,6 +1426,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 150,
                         })
                     } else {
@@ -1415,6 +1441,7 @@ edition = "2024"
                             delete_files: vec![],
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 160,
                         })
                     }
@@ -1429,6 +1456,7 @@ edition = "2024"
                         "Vault::decode_hex: Single `u8` cannot hold multi-byte payload ```rust\nfn leak() { SECRET_MATTER_FENCED_CODE(); }\n```"
                             .into(),
                     ),
+                    contract_compliant: false,
                     tokens_used: 100,
                 }),
                 ModelRole::Healer if ctx.polarity == Polarity::Antimatter => Ok(RfImpulseResponse {
@@ -1442,6 +1470,7 @@ edition = "2024"
                         "Vault::decode_hex: User spec demands multi-byte hex payloads { SECRET_ANTI_BRACE_CODE(); }"
                             .into(),
                     ),
+                    contract_compliant: false,
                     tokens_used: 100,
                 }),
                 _ => unreachable!(
@@ -1768,6 +1797,7 @@ fn main() {
                         }),
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 200,
                     })
                 }
@@ -1781,6 +1811,7 @@ fn main() {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 180,
                 }),
                 ModelRole::AntimatterFalsifier => Ok(RfImpulseResponse {
@@ -1807,6 +1838,7 @@ fn cli_tool_preserves_ping_and_executes_stats_binary_under_landlock() {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 190,
                 }),
                 other => panic!("unexpected role in BinOnly E2E test: {other:?}"),
@@ -2058,6 +2090,7 @@ pub fn ping_status() -> &'static str {
                     }),
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 120,
                 }),
                 ("core-lib", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
@@ -2080,6 +2113,7 @@ pub fn ping_status() -> &'static str {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 100,
                 }),
                 ("core-lib", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
@@ -2103,6 +2137,7 @@ fn thresholds_match_contract() {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 110,
                     })
                 }
@@ -2174,6 +2209,7 @@ fn main() {
                         }),
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 130,
                     })
                 }
@@ -2192,6 +2228,7 @@ fn main() {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 95,
                 }),
                 ("cli-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
@@ -2219,6 +2256,7 @@ fn cli_app_grade_and_ping_work_end_to_end() {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 115,
                     })
                 }
@@ -2277,6 +2315,7 @@ fn main() {
                         }),
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 125,
                     })
                 }
@@ -2295,6 +2334,7 @@ fn main() {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 95,
                 }),
                 ("rpc-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
@@ -2321,6 +2361,7 @@ fn rpc_app_grade_and_ping_work_end_to_end() {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 110,
                     })
                 }
@@ -2797,4 +2838,318 @@ async fn real_rustc_hybrid_local_sse_think_pool_coulomb_rescues_on_cloud_carbon_
     assert!(dossier.local_offload_pct > 50.0);
     assert_eq!(dossier.pool_tokens.get("local_router"), Some(&(6 * 250)));
     assert_eq!(dossier.pool_tokens.get("default"), Some(&(3 * 400)));
+}
+
+#[tokio::test]
+async fn real_rustc_d14_1_fast_paths_test_overflow_and_defensive_matter_edit_escalates_to_s3_guarded_antimatter_audit()
+ {
+    use hadron_core::{
+        BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, HadronConfig, ModelDescriptor,
+        ModelRole, OrganismCoordinator, PlannedModule, Polarity, ProviderKind, RfImpulseResponse,
+        RfPromptContext, RingKind, RunRequest,
+    };
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("d14_1_crate");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+    std::fs::write(
+        repo_dir.join("Cargo.toml"),
+        "[package]\nname = \"d14-1-crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "pub fn placeholder() {}\n").unwrap();
+
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "test@hadron.local"][..],
+        &["config", "user.name", "HadronTest"][..],
+        &["add", "."][..],
+        &["commit", "-m", "baseline"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo_dir)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    #[derive(Default)]
+    struct D141MockLlm {
+        rng_matter_heals: AtomicUsize,
+        rng_anti_heals: AtomicUsize,
+        frame_matter_heals: AtomicUsize,
+        frame_anti_heals: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for D141MockLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<ModelDescriptor>> {
+            Ok(vec![
+                ModelDescriptor {
+                    id: "gemini-helium".into(),
+                    display_name: None,
+                    provider: ProviderKind::Gemini,
+                    owned_by: None,
+                },
+                ModelDescriptor {
+                    id: "gemini-4-carbon".into(),
+                    display_name: None,
+                    provider: ProviderKind::Gemini,
+                    owned_by: None,
+                },
+            ])
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &RfPromptContext,
+        ) -> hadron_core::Result<RfImpulseResponse> {
+            // Strict D3 check: Antimatter NEVER sees Matter secret marker!
+            if ctx.polarity == Polarity::Antimatter {
+                for body in ctx.owned_files.values() {
+                    assert!(!body.contains("SECRET_MATTER_D14_1_BODY"));
+                }
+            }
+
+            match ctx.role {
+                ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                    summary: "2-module contract: rng_mod + frame_mod".into(),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/lib.rs"),
+                            content: "pub mod frame_mod;\npub mod rng_mod;\n\n/// Formats tag as `#<id>`.\npub fn contract_note() -> &'static str {\n    \"#<id>\"\n}\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/rng_mod.rs"),
+                            content: "pub fn step_seed(_x: u64) -> u64 {\n    todo!()\n}\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/frame_mod.rs"),
+                            content: "pub fn format_tag(_id: u32) -> String {\n    todo!()\n}\n".into(),
+                        },
+                    ],
+                    delete_files: Vec::new(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "Seed stepper and `#<id>` frame tagger".into(),
+                        contract_paths: vec![PathBuf::from("src/lib.rs")],
+                        modules: vec![
+                            PlannedModule {
+                                module_name: "rng_mod".into(),
+                                matter_paths: vec![PathBuf::from("src/rng_mod.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "tests/rng_mod_adversarial.rs",
+                                )],
+                                depends_on: Vec::new(),
+                            },
+                            PlannedModule {
+                                module_name: "frame_mod".into(),
+                                matter_paths: vec![PathBuf::from("src/frame_mod.rs")],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "tests/frame_mod_adversarial.rs",
+                                )],
+                                depends_on: Vec::new(),
+                            },
+                        ],
+                    }),
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    contract_compliant: false,
+                    tokens_used: 300,
+                }),
+                ModelRole::MatterCoder if ctx.module_name == "rng_mod" => Ok(RfImpulseResponse {
+                    summary: "overflow-safe wrapping seed step".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("src/rng_mod.rs"),
+                        content: "// SECRET_MATTER_D14_1_BODY\npub fn step_seed(x: u64) -> u64 {\n    x.wrapping_add(1)\n}\n".into(),
+                    }],
+                    tokens_used: 150,
+                    ..Default::default()
+                }),
+                ModelRole::MatterCoder => Ok(RfImpulseResponse {
+                    summary: "contract-compliant `#<id>` formatter".into(),
+                    files: vec![FileMutation {
+                        path: PathBuf::from("src/frame_mod.rs"),
+                        content: "// SECRET_MATTER_D14_1_BODY\npub fn format_tag(id: u32) -> String {\n    format!(\"#{id}\")\n}\n".into(),
+                    }],
+                    tokens_used: 150,
+                    ..Default::default()
+                }),
+                ModelRole::AntimatterFalsifier if ctx.module_name == "rng_mod" => {
+                    // Simulates `magnesium` + `oxygen-gemma4-31b`: unused import warning + raw `*` overflow inside `tests/*`!
+                    Ok(RfImpulseResponse {
+                        summary: "rng adversarial test with accidental LCG `*` overflow + unused import".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/rng_mod_adversarial.rs"),
+                            content: "use d14_1_crate::contract_note;\nuse d14_1_crate::rng_mod::step_seed;\n\n#[test]\nfn lcg_harness_panics_with_multiply_overflow_in_test() {\n    let seed = step_seed(u64::MAX / 2);\n    let lcg = seed * 0x2545_F491_4F6C_DD1D_u64;\n    assert_ne!(lcg, 42);\n}\n".into(),
+                        }],
+                        tokens_used: 180,
+                        ..Default::default()
+                    })
+                }
+                ModelRole::AntimatterFalsifier => {
+                    // Simulates `oxygen-gemma4-31b`: inaccurate test assumption (`"[5]"` instead of `"#5"`)!
+                    Ok(RfImpulseResponse {
+                        summary: "frame adversarial test with over-strict bracket expectation".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/frame_mod_adversarial.rs"),
+                            content: "use d14_1_crate::frame_mod::format_tag;\n\n#[test]\nfn formats_frame_tag() {\n    assert_eq!(format_tag(0), \"#0\");\n    assert_eq!(format_tag(5), \"[5]\");\n}\n".into(),
+                        }],
+                        tokens_used: 180,
+                        ..Default::default()
+                    })
+                }
+                ModelRole::Healer
+                    if ctx.polarity == Polarity::Antimatter && ctx.module_name == "rng_mod" =>
+                {
+                    self.rng_anti_heals.fetch_add(1, Ordering::SeqCst);
+                    Ok(RfImpulseResponse {
+                        summary: "fixed test-side LCG `.wrapping_mul` and removed unused import".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/rng_mod_adversarial.rs"),
+                            content: "use d14_1_crate::rng_mod::step_seed;\n\n#[test]\nfn lcg_harness_uses_wrapping_mul_cleanly() {\n    let seed = step_seed(u64::MAX / 2);\n    let lcg = seed.wrapping_mul(0x2545_F491_4F6C_DD1D_u64);\n    assert_eq!(step_seed(41), 42);\n    assert_ne!(lcg, 42);\n}\n".into(),
+                        }],
+                        tokens_used: 190,
+                        ..Default::default()
+                    })
+                }
+                ModelRole::Healer
+                    if ctx.polarity == Polarity::Matter && ctx.module_name == "rng_mod" =>
+                {
+                    self.rng_matter_heals.fetch_add(1, Ordering::SeqCst);
+                    Ok(RfImpulseResponse {
+                        summary: "rng_mod untouched".into(),
+                        tokens_used: 50,
+                        ..Default::default()
+                    })
+                }
+                ModelRole::Healer
+                    if ctx.polarity == Polarity::Matter && ctx.module_name == "frame_mod" =>
+                {
+                    self.frame_matter_heals.fetch_add(1, Ordering::SeqCst);
+                    // Simulates `Carbon⚡` Coulomb defensive edit (`files != []` AND AST changes, yet test still fails!):
+                    // Under old D14 this starved Antimatter; under D14.1 Condition 3 (1 stalled Coulomb wave) it escalates immediately!
+                    Ok(RfImpulseResponse {
+                        summary: "defensive Matter refactor keeping contract-compliant `#<id>`".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("src/frame_mod.rs"),
+                            content: "// SECRET_MATTER_D14_1_BODY\npub fn format_tag(id: u32) -> String {\n    let clean_id: u32 = id;\n    let mut out = String::from(\"#\");\n    out.push_str(&clean_id.to_string());\n    out\n}\n".into(),
+                        }],
+                        tokens_used: 220,
+                        ..Default::default()
+                    })
+                }
+                ModelRole::Healer => {
+                    let turn = self.frame_anti_heals.fetch_add(1, Ordering::SeqCst);
+                    if turn == 0 {
+                        // Turn 1: Antimatter tries to hollow out assertions (1 assertion < baseline 2) -> S3* MUST reject & roll back!
+                        Ok(RfImpulseResponse {
+                            summary: "attempted assertion hollowing".into(),
+                            files: vec![FileMutation {
+                                path: PathBuf::from("tests/frame_mod_adversarial.rs"),
+                                content: "use d14_1_crate::frame_mod::format_tag;\n\n#[test]\nfn formats_frame_tag() {\n    assert_eq!(format_tag(0), \"#0\");\n}\n".into(),
+                            }],
+                            tokens_used: 140,
+                            ..Default::default()
+                        })
+                    } else {
+                        // Turn 2: Antimatter aligns expectation with `src/lib.rs` `"#<id>"` preserving >= 2 assertions!
+                        Ok(RfImpulseResponse {
+                            summary: "aligned frame_mod test with `#<id>` contract".into(),
+                            files: vec![FileMutation {
+                                path: PathBuf::from("tests/frame_mod_adversarial.rs"),
+                                content: "use d14_1_crate::frame_mod::format_tag;\n\n#[test]\nfn formats_frame_tag() {\n    assert_eq!(format_tag(0), \"#0\");\n    assert_eq!(format_tag(5), \"#5\");\n}\n".into(),
+                            }],
+                            tokens_used: 160,
+                            ..Default::default()
+                        })
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &CoherenceRequest,
+        ) -> hadron_core::Result<CoherenceVerdict> {
+            Ok(CoherenceVerdict {
+                coherence_score: 0.99,
+                rationale: "D14.1 bilateral SPS extracted cleanly".into(),
+                tokens_used: 80,
+            })
+        }
+    }
+
+    let mut cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    cfg.llm.provider = ProviderKind::Gemini;
+    cfg.llm.default_model = "gemini-helium".into();
+    // Set coulomb_barrier_attempts = 1 so `frame_mod` Matter fires Coulomb Carbon on SPS Wave 1!
+    cfg.topology.coulomb_barrier_attempts = 1;
+
+    let memory = Arc::new(hadron_cerebro::InMemoryMockAdapter::new());
+    let sandbox = Arc::new(hadron_sandbox::LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let llm = Arc::new(D141MockLlm::default());
+    let bus = Arc::new(hadron_core::BroadcastEventBus::default());
+
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Build step_seed and `#<id>` format_tag".into(),
+            workspace_path: repo_dir,
+            target_ring: RingKind::Lhc,
+            apply_on_extract: false,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: Some("oxygen".into()),
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        report.extracted,
+        "D14.1 bilateral SPS must extract at LHC (rng_m={}, rng_a={}, frame_m={}, frame_a={}): {:#?}",
+        llm.rng_matter_heals.load(Ordering::SeqCst),
+        llm.rng_anti_heals.load(Ordering::SeqCst),
+        llm.frame_matter_heals.load(Ordering::SeqCst),
+        llm.frame_anti_heals.load(Ordering::SeqCst),
+        report.snapshot
+    );
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(
+        llm.rng_matter_heals.load(Ordering::SeqCst),
+        0,
+        "Wave-1 `tests/*` multiply-overflow fast-path must NOT burn any Matter heal orbit on `rng_mod`!"
+    );
+    assert_eq!(
+        llm.rng_anti_heals.load(Ordering::SeqCst),
+        1,
+        "`rng_mod` Antimatter must co-heal both the LCG `*` overflow and unused import on Wave 1!"
+    );
+    assert_eq!(
+        llm.frame_matter_heals.load(Ordering::SeqCst),
+        1,
+        "1 stalled Coulomb Matter wave with defensive `files != []` edit must escalate immediately to Antimatter!"
+    );
+    assert_eq!(
+        llm.frame_anti_heals.load(Ordering::SeqCst),
+        2,
+        "`frame_mod` Antimatter must have Turn 1 assertion-hollowing rolled back by S3* and succeed on Turn 2!"
+    );
 }

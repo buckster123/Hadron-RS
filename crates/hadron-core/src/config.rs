@@ -358,7 +358,7 @@ pub struct SpsRingConfig {
 impl Default for SpsRingConfig {
     fn default() -> Self {
         Self {
-            max_orbits: 8,
+            max_orbits: 9,
             min_luminosity: 0.85,
             min_composite: 0.82,
             min_frozen_contract_orbits: 2,
@@ -395,10 +395,21 @@ pub struct VsmConfig {
     pub stagnation_min_delta: f32,
     pub ast_hash_window: usize,
     pub max_healer_attempts: u32,
+    pub max_sps_matter_attempts: Option<u32>,
+    pub max_sps_antimatter_attempts: u32,
+    pub max_sps_total_waves: u32,
     pub max_s4_amendments: u32,
     pub max_wavefront_crates: usize,
     pub max_wavefront_backtracks: u32,
     pub pid: PidConfig,
+}
+
+impl VsmConfig {
+    /// Effective per-particle `Matter` heal cap in `SPS` (`D14.1`), honoring legacy `max_healer_attempts` overrides.
+    pub fn effective_max_sps_matter_attempts(&self) -> u32 {
+        self.max_sps_matter_attempts
+            .unwrap_or(self.max_healer_attempts)
+    }
 }
 
 impl Default for VsmConfig {
@@ -412,6 +423,9 @@ impl Default for VsmConfig {
             stagnation_min_delta: 0.01,
             ast_hash_window: 8,
             max_healer_attempts: 3,
+            max_sps_matter_attempts: None,
+            max_sps_antimatter_attempts: 2,
+            max_sps_total_waves: 5,
             max_s4_amendments: 2,
             max_wavefront_crates: 4,
             max_wavefront_backtracks: 1,

@@ -1655,6 +1655,12 @@ impl OrganismCoordinator {
             None;
         let mut escalate_antimatter_roots: Vec<String> = Vec::new();
         let mut last_matter_petition: Option<AmendmentPetition> = None;
+        let mut sps_heal_waves_used: u32 = 0;
+        let mut prev_matter_failed_baseline: Option<Vec<String>> = None;
+        let mut last_wave_was_matter = false;
+        let mut last_matter_wave_had_coulomb = false;
+        let mut last_matter_wave_roots: Vec<String> = Vec::new();
+        let mut consecutive_stalled_matter_waves: u32 = 0;
 
         for _ in 0..self.config.rings.sps.max_orbits {
             self.check_cancelled()?;
@@ -1800,12 +1806,56 @@ impl OrganismCoordinator {
                 continue;
             }
 
-            // Collision failed -> Route Adaptive Immune Healer to Antimatter if ONLY `tests/*` failed to compile,
-            // otherwise route Healer to Matter implementations!
+            // Collision failed -> Evaluate `D14.1` Bilateral `SPS` routing:
+            //   (a) Check if a preceding `Stage 1 (Matter)` heal wave stalled (`Condition 3`: 1 Coulomb
+            //       Matter wave stalled, or `Condition 4`: 2 consecutive Matter waves stalled).
+            //   (b) Wave-1 fast-path for non-assertion `tests/*` runtime arithmetic/indexing panics.
+            //   (c) Co-schedule disjoint `Antimatter` `tests/*` Clippy warnings or `tests/*` runtime
+            //       panics alongside `Matter` repairs without leaking `Matter` source (`D3`).
             let mut combined_diags = col.diagnostics.clone();
             combined_diags.extend(det.diagnostics.clone());
             let fingerprint = compute_failure_fingerprint(&combined_diags)
                 .unwrap_or_else(|| "sps:collision_mismatch".to_string());
+
+            let cur_matter_failed_sig = extract_matter_failed_test_signature(&det, &tests_root);
+            if last_wave_was_matter
+                && escalate_antimatter_roots.is_empty()
+                && col.compiled
+                && col.ast_audit.betrayals.is_empty()
+                && !det.passed
+            {
+                let stalled = prev_matter_failed_baseline
+                    .as_ref()
+                    .is_some_and(|prev_sig| {
+                        !cur_matter_failed_sig.is_empty()
+                            && cur_matter_failed_sig.len() >= prev_sig.len()
+                            && cur_matter_failed_sig.iter().any(|t| prev_sig.contains(t))
+                    });
+                if stalled {
+                    consecutive_stalled_matter_waves += 1;
+                    if last_matter_wave_had_coulomb || consecutive_stalled_matter_waves >= 2 {
+                        escalate_antimatter_roots = last_matter_wave_roots.clone();
+                        consecutive_stalled_matter_waves = 0;
+                    }
+                } else {
+                    consecutive_stalled_matter_waves = 0;
+                }
+            }
+            last_wave_was_matter = false;
+
+            if sps_heal_waves_used >= self.config.vsm.max_sps_total_waves {
+                for p in beam_particles.iter_mut().filter(|p| !p.is_fissioned()) {
+                    p.status = ParticleStatus::Apoptosed {
+                        ring: RingKind::Sps,
+                        reason: DumpReason::ZeroVelocityStagnation {
+                            stagnant_orbits: sps_heal_waves_used,
+                        },
+                    };
+                    self.record_apoptosis_memory(p, "Exhausted total SPS bilateral wave ceiling")
+                        .await;
+                }
+                break;
+            }
 
             let escalated_anti_roots = std::mem::take(&mut escalate_antimatter_roots);
             let warnings_only_polish = col.compiled
@@ -1817,15 +1867,27 @@ impl OrganismCoordinator {
                 && col
                     .diagnostics
                     .iter()
-                    .all(|d| d.file.starts_with(&tests_root) || d.file.starts_with("tests"));
+                    .all(|d| is_tests_diagnostic_path(&d.file, &tests_root));
+            let test_failures: Vec<&StructuredDiagnostic> = det
+                .diagnostics
+                .iter()
+                .filter(|d| d.level == crate::model::DiagnosticLevel::TestFailure)
+                .collect();
+            let all_test_failures_are_harness_panics = col.compiled
+                && col.ast_audit.betrayals.is_empty()
+                && !test_failures.is_empty()
+                && test_failures
+                    .iter()
+                    .all(|d| is_non_assertion_test_harness_panic(d, &tests_root));
             let heal_antimatter_only = (!col.compiled
                 && !col.diagnostics.is_empty()
                 && col
                     .diagnostics
                     .iter()
                     .filter(|d| d.level == crate::model::DiagnosticLevel::Error)
-                    .all(|d| d.file.starts_with(&tests_root) || d.file.starts_with("tests")))
+                    .all(|d| is_tests_diagnostic_path(&d.file, &tests_root)))
                 || warnings_in_tests_only
+                || all_test_failures_are_harness_panics
                 || !escalated_anti_roots.is_empty();
             let target_polarity = if heal_antimatter_only {
                 Polarity::Antimatter
@@ -1833,26 +1895,33 @@ impl OrganismCoordinator {
                 Polarity::Matter
             };
 
+            let active_anti_snapshot: Vec<(Uuid, String, Vec<PathBuf>)> = beam_particles
+                .iter()
+                .filter(|bp| bp.polarity == Polarity::Antimatter && !bp.is_fissioned())
+                .map(|bp| (bp.id, bp.module_name.clone(), bp.owned_paths.clone()))
+                .collect();
+
             // Attribute SPS collision failures to specific active particle(s) — supporting surgical
             // child-particle targeting (`src/<stem>/<child>.rs` -> `<stem>::<child>`), root-module
-            // test attribution (`tests/<stem>_*.rs` -> `<stem>::*`), and D3-blind Antimatter test audit
-            // escalation when Matter reports zero contract-violating defects (`escalated_anti_roots`).
+            // test attribution (`tests/<stem>_*.rs` -> `<stem>::*`), Wave-1 `tests/*` runtime-fault
+            // fast-path, and D3-blind Antimatter test audit escalation (`escalated_anti_roots`).
             let implicated_ids: Vec<Uuid> = if target_polarity == Polarity::Antimatter
                 && !escalated_anti_roots.is_empty()
             {
-                beam_particles
+                active_anti_snapshot
                     .iter()
-                    .filter(|bp| {
-                        bp.polarity == Polarity::Antimatter
-                            && !bp.is_fissioned()
-                            && escalated_anti_roots.iter().any(|r| {
-                                let root =
-                                    bp.module_name.split("::").next().unwrap_or(&bp.module_name);
-                                root == r
-                            })
+                    .filter(|(_, mod_name, _)| {
+                        let root = mod_name.split("::").next().unwrap_or(mod_name);
+                        escalated_anti_roots.iter().any(|r| r == root)
                     })
-                    .map(|bp| bp.id)
+                    .map(|(id, _, _)| *id)
                     .collect()
+            } else if target_polarity == Polarity::Antimatter {
+                attribute_antimatter_diagnostics(
+                    &active_anti_snapshot,
+                    &combined_diags,
+                    &tests_root,
+                )
             } else if target_polarity == Polarity::Matter && !combined_diags.is_empty() {
                 let active_matter: Vec<&Particle> = beam_particles
                     .iter()
@@ -1861,6 +1930,16 @@ impl OrganismCoordinator {
                 let mut matched_ids = Vec::new();
                 let mut all_attributed = true;
                 for d in &combined_diags {
+                    if d.level == crate::model::DiagnosticLevel::Warning
+                        && is_tests_diagnostic_path(&d.file, &tests_root)
+                    {
+                        // Disjoint `tests/*` Clippy warnings are co-healed by Antimatter below!
+                        continue;
+                    }
+                    if is_non_assertion_test_harness_panic(d, &tests_root) {
+                        // Disjoint `tests/*` runtime arithmetic/bounds panics are co-healed by Antimatter below!
+                        continue;
+                    }
                     let direct_owners: Vec<Uuid> = active_matter
                         .iter()
                         .filter(|bp| {
@@ -1915,17 +1994,83 @@ impl OrganismCoordinator {
                 Vec::new()
             };
 
-            let mut any_matter_mutated = false;
+            // Disjoint `Antimatter` co-healing (`D14.1`): when `target_polarity == Matter`, also
+            // schedule any `Antimatter` particle owning `tests/*` Clippy warnings or non-assertion
+            // `tests/*` runtime arithmetic/bounds panics in the same wave!
+            let coheal_anti_diags: Vec<StructuredDiagnostic> =
+                if target_polarity == Polarity::Matter {
+                    combined_diags
+                        .iter()
+                        .filter(|d| {
+                            (d.level == crate::model::DiagnosticLevel::Warning
+                                && is_tests_diagnostic_path(&d.file, &tests_root))
+                                || is_non_assertion_test_harness_panic(d, &tests_root)
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            let coheal_anti_ids: Vec<Uuid> = if !coheal_anti_diags.is_empty() {
+                attribute_antimatter_diagnostics(
+                    &active_anti_snapshot,
+                    &coheal_anti_diags,
+                    &tests_root,
+                )
+            } else {
+                Vec::new()
+            };
+            let coheal_is_warning_only = !coheal_anti_diags.is_empty()
+                && coheal_anti_diags
+                    .iter()
+                    .all(|d| d.level == crate::model::DiagnosticLevel::Warning);
+
+            if target_polarity == Polarity::Matter && !det.passed {
+                prev_matter_failed_baseline = Some(cur_matter_failed_sig.clone());
+            }
+
+            let mut any_noncompliant_matter_ast_mutated = false;
             let mut any_antimatter_mutated = false;
             let mut current_antimatter_petition: Option<AmendmentPetition> = None;
-            let mut no_op_matter_roots: Vec<String> = Vec::new();
+            let mut compliant_or_noop_matter_roots: Vec<String> = Vec::new();
+            let mut antimatter_retry_roots: Vec<String> = Vec::new();
+            let mut wave_matter_roots: Vec<String> = Vec::new();
+            let mut wave_matter_had_coulomb = false;
+            let mut wave_executed_any_impulse = false;
 
             for p in beam_particles.iter_mut().filter(|p| {
                 !p.is_fissioned()
-                    && p.polarity == target_polarity
-                    && (implicated_ids.is_empty() || implicated_ids.contains(&p.id))
+                    && ((p.polarity == target_polarity
+                        && (implicated_ids.is_empty() || implicated_ids.contains(&p.id)))
+                        || (p.polarity == Polarity::Antimatter && coheal_anti_ids.contains(&p.id)))
             }) {
-                if p.healer_attempts >= self.config.vsm.max_healer_attempts {
+                let is_cohealed_antimatter =
+                    target_polarity == Polarity::Matter && p.polarity == Polarity::Antimatter;
+                let counts_toward_beam_budget =
+                    !(warnings_only_polish || (is_cohealed_antimatter && coheal_is_warning_only));
+                let max_beam_attempts = if p.polarity == Polarity::Antimatter {
+                    self.config.vsm.max_sps_antimatter_attempts
+                } else {
+                    self.config.vsm.effective_max_sps_matter_attempts()
+                };
+                if counts_toward_beam_budget && p.healer_attempts >= max_beam_attempts {
+                    if is_cohealed_antimatter {
+                        continue;
+                    }
+                    // If Matter hits its beam cap before Antimatter has audited the failing tests,
+                    // escalate to Antimatter rather than prematurely dumping the bunch (`D14.1`)!
+                    if p.polarity == Polarity::Matter {
+                        let root = p
+                            .module_name
+                            .split("::")
+                            .next()
+                            .unwrap_or(&p.module_name)
+                            .to_string();
+                        if !compliant_or_noop_matter_roots.contains(&root) {
+                            compliant_or_noop_matter_roots.push(root);
+                        }
+                        continue;
+                    }
                     p.status = ParticleStatus::Apoptosed {
                         ring: RingKind::Sps,
                         reason: DumpReason::ZeroVelocityStagnation {
@@ -1937,21 +2082,39 @@ impl OrganismCoordinator {
                     continue;
                 }
 
+                wave_executed_any_impulse = true;
                 let energy_before_heal = p.energy;
                 p.orbit_count += 1;
                 total_orbits += 1;
-                let mut diags_for_healer: Vec<StructuredDiagnostic> =
-                    if warnings_only_polish && p.polarity == Polarity::Matter {
-                        combined_diags
-                            .iter()
-                            .filter(|d| {
-                                !(d.file.starts_with(&tests_root) || d.file.starts_with("tests"))
-                            })
-                            .cloned()
-                            .collect()
-                    } else {
-                        combined_diags.clone()
-                    };
+                let mut diags_for_healer: Vec<StructuredDiagnostic> = if is_cohealed_antimatter {
+                    coheal_anti_diags
+                        .iter()
+                        .filter(|d| {
+                            validate_particle_mutation_path(&d.file, &p.owned_paths).is_ok()
+                                || diagnostic_matches_module_root(
+                                    &d.file,
+                                    &p.module_name,
+                                    &tests_root,
+                                )
+                        })
+                        .cloned()
+                        .collect()
+                } else if p.polarity == Polarity::Matter {
+                    combined_diags
+                        .iter()
+                        .filter(|d| {
+                            !(d.level == crate::model::DiagnosticLevel::Warning
+                                && is_tests_diagnostic_path(&d.file, &tests_root))
+                                && !is_non_assertion_test_harness_panic(d, &tests_root)
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    combined_diags.clone()
+                };
+                if diags_for_healer.is_empty() {
+                    diags_for_healer = combined_diags.clone();
+                }
                 for prev in &p.active_diagnostics {
                     if matches!(
                         prev.code.as_deref(),
@@ -1997,8 +2160,13 @@ impl OrganismCoordinator {
                 };
                 let (_, _, diff_cap) = pid.current_state();
                 let owned_files = read_existing_files(target_wt, &p.owned_paths);
+                let pre_ast_hash = self
+                    .sandbox
+                    .audit_paths(target_wt, &p.owned_paths, p.polarity, 0)
+                    .map(|a| a.canonical_ast_hash)
+                    .unwrap_or(0);
 
-                // Orbit-scoped SPS Coulomb tunneling & ground-state relaxation (`D18`):
+                // Orbit-scoped SPS Coulomb tunneling & ground-state relaxation (`D18` + `D14.1` floor):
                 if p.active_failure_fingerprint.as_deref() == Some(fingerprint.as_str()) {
                     p.consecutive_fingerprint_failures += 1;
                 } else {
@@ -2006,7 +2174,20 @@ impl OrganismCoordinator {
                     p.consecutive_fingerprint_failures = 1;
                     p.coulomb_attempts_on_fingerprint = 0;
                 }
-                let sps_coulomb_trigger = if reaction_plan.topology.has_coulomb_upshift()
+                let ground_healer_binding = reaction_plan.select_role_binding(
+                    ModelRole::Healer,
+                    p.polarity == Polarity::Antimatter,
+                    false,
+                    false,
+                );
+                let candidate_excited_binding = reaction_plan.select_role_binding(
+                    ModelRole::Healer,
+                    p.polarity == Polarity::Antimatter,
+                    true,
+                    false,
+                );
+                let sps_coulomb_trigger = if candidate_excited_binding.tier
+                    > ground_healer_binding.tier
                     && (p.s2_oscillating
                         || p.consecutive_fingerprint_failures
                             >= reaction_plan.coulomb_barrier_attempts)
@@ -2019,15 +2200,17 @@ impl OrganismCoordinator {
                     None
                 };
                 let sps_coulomb_ignited = sps_coulomb_trigger.is_some();
-                let healer_binding = reaction_plan.select_role_binding(
-                    ModelRole::Healer,
-                    p.polarity == Polarity::Antimatter,
-                    sps_coulomb_ignited,
-                    false,
-                );
+                let healer_binding = if sps_coulomb_ignited {
+                    candidate_excited_binding
+                } else {
+                    ground_healer_binding.clone()
+                };
                 let healer_tier = healer_binding.tier;
                 let model_id = healer_binding.model_id.clone();
                 p.current_element_tier = Some(healer_tier);
+                if p.polarity == Polarity::Matter && sps_coulomb_ignited {
+                    wave_matter_had_coulomb = true;
+                }
                 if let Some(trigger) = sps_coulomb_trigger {
                     p.coulomb_attempts_on_fingerprint += 1;
                     self.emit(HadronEvent::CoulombBarrierIgnited {
@@ -2038,7 +2221,7 @@ impl OrganismCoordinator {
                         polarity: p.polarity,
                         ring: RingKind::Sps,
                         orbit: p.orbit_count,
-                        from_tier: reaction_plan.topology.base_healer,
+                        from_tier: ground_healer_binding.tier,
                         to_tier: healer_tier,
                         model_id: model_id.clone(),
                         trigger,
@@ -2153,6 +2336,17 @@ impl OrganismCoordinator {
                         .apply_owned_mutations(target_wt, &p.owned_paths, &rollback, &[])
                         .await;
                     p.healer_attempts += 1;
+                    if !is_cohealed_antimatter && p.healer_attempts < max_beam_attempts {
+                        let root = p
+                            .module_name
+                            .split("::")
+                            .next()
+                            .unwrap_or(&p.module_name)
+                            .to_string();
+                        if !antimatter_retry_roots.contains(&root) {
+                            antimatter_retry_roots.push(root);
+                        }
+                    }
                     let msg = format!(
                         "S3* rejected Antimatter SPS test-hollowing edit on `{}`: {:?}",
                         p.module_name, audit.betrayals
@@ -2193,6 +2387,17 @@ impl OrganismCoordinator {
                 });
 
                 let did_mutate = !rf.files.is_empty() || !rf.delete_files.is_empty();
+                let post_ast_hash = if did_mutate {
+                    self.sandbox
+                        .audit_paths(target_wt, &p.owned_paths, p.polarity, 0)
+                        .map(|a| a.canonical_ast_hash)
+                        .unwrap_or(0)
+                } else {
+                    pre_ast_hash
+                };
+                let ast_changed =
+                    did_mutate && (pre_ast_hash == 0 || post_ast_hash != pre_ast_hash);
+
                 if let Some(raw_pet) = rf
                     .contract_amendment_requested
                     .as_deref()
@@ -2206,18 +2411,38 @@ impl OrganismCoordinator {
                         current_antimatter_petition = Some(clean_pet);
                     }
                 }
+                let root = p
+                    .module_name
+                    .split("::")
+                    .next()
+                    .unwrap_or(&p.module_name)
+                    .to_string();
+                if p.polarity == Polarity::Matter && !wave_matter_roots.contains(&root) {
+                    wave_matter_roots.push(root.clone());
+                }
+
                 if did_mutate {
-                    p.healer_attempts += 1;
+                    if counts_toward_beam_budget {
+                        p.healer_attempts += 1;
+                    }
                     if p.polarity == Polarity::Matter {
-                        any_matter_mutated = true;
                         sync_particle_files_into_lkg(
                             &worktrees.matter_dir,
                             &p.owned_paths,
                             &mut bunch.last_green_snapshot,
                         );
                         bunch.lkg_generation += 1;
+                        if !ast_changed || rf.contract_compliant {
+                            if !compliant_or_noop_matter_roots.contains(&root) {
+                                compliant_or_noop_matter_roots.push(root);
+                            }
+                        } else {
+                            any_noncompliant_matter_ast_mutated = true;
+                        }
                     } else if p.polarity == Polarity::Antimatter {
-                        any_antimatter_mutated = true;
+                        if ast_changed && !rf.contract_compliant && !is_cohealed_antimatter {
+                            any_antimatter_mutated = true;
+                        }
                         sync_particle_files_into_lkg(
                             &worktrees.antimatter_dir,
                             &p.owned_paths,
@@ -2239,14 +2464,8 @@ impl OrganismCoordinator {
                             None,
                         ));
                     }
-                    let root = p
-                        .module_name
-                        .split("::")
-                        .next()
-                        .unwrap_or(&p.module_name)
-                        .to_string();
-                    if !no_op_matter_roots.contains(&root) {
-                        no_op_matter_roots.push(root);
+                    if !compliant_or_noop_matter_roots.contains(&root) {
+                        compliant_or_noop_matter_roots.push(root);
                     }
                 } else {
                     if current_antimatter_petition.is_none() && !rf.summary.trim().is_empty() {
@@ -2256,7 +2475,9 @@ impl OrganismCoordinator {
                             None,
                         ));
                     }
-                    p.healer_attempts += 1;
+                    if counts_toward_beam_budget {
+                        p.healer_attempts += 1;
+                    }
                 }
                 p.status = ParticleStatus::Circulating {
                     ring: RingKind::Sps,
@@ -2264,170 +2485,192 @@ impl OrganismCoordinator {
                 };
             }
 
-            // If all implicated Matter particles reported contract compliance (`files: []`),
-            // escalate the next SPS revolution to D3-blind Antimatter test verification!
-            if target_polarity == Polarity::Matter
-                && !any_matter_mutated
-                && !no_op_matter_roots.is_empty()
-            {
-                escalate_antimatter_roots = no_op_matter_roots;
+            if wave_executed_any_impulse && !warnings_only_polish {
+                sps_heal_waves_used += 1;
+            }
+
+            // `D14.1` Stage 1 -> Stage 2 Escalation (`Conditions 1 & 2`):
+            // If all implicated Matter particles left canonical AST unchanged (`files: []` or
+            // comment/whitespace-only) OR asserted `contract_compliant: true` (or hit Matter's
+            // beam cap), escalate the next SPS revolution to D3-blind Antimatter test verification!
+            if target_polarity == Polarity::Matter {
+                if !any_noncompliant_matter_ast_mutated
+                    && !compliant_or_noop_matter_roots.is_empty()
+                {
+                    escalate_antimatter_roots = compliant_or_noop_matter_roots;
+                    consecutive_stalled_matter_waves = 0;
+                } else if wave_executed_any_impulse {
+                    last_wave_was_matter = true;
+                    last_matter_wave_had_coulomb = wave_matter_had_coulomb;
+                    last_matter_wave_roots = wave_matter_roots;
+                }
             } else if target_polarity == Polarity::Antimatter && !escalated_anti_roots.is_empty() {
-                // VSM System 4 Gate A (`D17`): evaluated strictly after a full bilateral
-                // `Matter -> D3-blind Antimatter` cycle on `fingerprint`!
-                let gate_a_fired = s4_gates.observe_sps_bilateral_cycle(
-                    &fingerprint,
-                    any_antimatter_mutated,
-                    current_antimatter_petition.is_some(),
-                );
-                if gate_a_fired && bunch.s4_amendments_used < self.config.vsm.max_s4_amendments {
-                    let mut bilateral_implicated = implicated_ids.clone();
-                    for bp in &beam_particles {
-                        if bp.polarity == Polarity::Matter
-                            && !bp.is_fissioned()
-                            && escalated_anti_roots.iter().any(|r| {
-                                bp.module_name.split("::").next().unwrap_or(&bp.module_name) == r
-                            })
-                            && !bilateral_implicated.contains(&bp.id)
-                        {
-                            bilateral_implicated.push(bp.id);
-                        }
-                    }
-                    // `D18` Coulomb-before-System-4 guard: when `coulomb_healer > base_healer`,
-                    // require at least 1 completed Coulomb-tier repair attempt on `fingerprint`
-                    // before invoking `System 4`, promoting implicated `Matter` across the Coulomb
-                    // barrier on the next revolution if not yet attempted!
-                    let tried_coulomb = !reaction_plan.topology.has_coulomb_upshift()
-                        || beam_particles.iter().any(|bp| {
-                            (bilateral_implicated.is_empty()
-                                || bilateral_implicated.contains(&bp.id))
-                                && bp.coulomb_attempts_on_fingerprint >= 1
-                        });
-                    if !tried_coulomb {
-                        for bp in &mut beam_particles {
+                if !antimatter_retry_roots.is_empty() {
+                    // Preserve Antimatter escalation turn when an S3* anti-hollowing rollback
+                    // rejected Turn 1 and remaining `max_sps_antimatter_attempts` budget exists!
+                    escalate_antimatter_roots = antimatter_retry_roots;
+                } else {
+                    // VSM System 4 Gate A (`D17`): evaluated strictly after a full bilateral
+                    // `Matter -> D3-blind Antimatter` cycle on `fingerprint`!
+                    let gate_a_fired = s4_gates.observe_sps_bilateral_cycle(
+                        &fingerprint,
+                        any_antimatter_mutated,
+                        current_antimatter_petition.is_some(),
+                    );
+                    if gate_a_fired && bunch.s4_amendments_used < self.config.vsm.max_s4_amendments
+                    {
+                        let mut bilateral_implicated = implicated_ids.clone();
+                        for bp in &beam_particles {
                             if bp.polarity == Polarity::Matter
                                 && !bp.is_fissioned()
-                                && (bilateral_implicated.is_empty()
-                                    || bilateral_implicated.contains(&bp.id))
+                                && escalated_anti_roots.iter().any(|r| {
+                                    bp.module_name.split("::").next().unwrap_or(&bp.module_name)
+                                        == r
+                                })
+                                && !bilateral_implicated.contains(&bp.id)
                             {
-                                bp.active_failure_fingerprint = Some(fingerprint.clone());
-                                bp.consecutive_fingerprint_failures =
-                                    reaction_plan.coulomb_barrier_attempts;
+                                bilateral_implicated.push(bp.id);
                             }
                         }
-                    } else {
-                        let det_diag = format_diagnostics_for_s4(&combined_diags);
-                        if let Some(wf) = &wf_ctx
-                            && wf.allow_cross_crate_backtrack
-                            && let Some(cross_pet) = last_matter_petition
-                                .as_ref()
-                                .and_then(|mp| {
-                                    try_parse_cross_crate_petition(
-                                        &wf.package_name,
-                                        &wf.upstream_packages,
-                                        mp,
-                                    )
-                                })
-                                .or_else(|| {
-                                    current_antimatter_petition.as_ref().and_then(|ap| {
+                        // `D18` Coulomb-before-System-4 guard: when `coulomb_healer > base_healer`,
+                        // require at least 1 completed Coulomb-tier repair attempt on `fingerprint`
+                        // before invoking `System 4`, promoting implicated `Matter` across the Coulomb
+                        // barrier on the next revolution if not yet attempted!
+                        let tried_coulomb = !reaction_plan.topology.has_coulomb_upshift()
+                            || beam_particles.iter().any(|bp| {
+                                (bilateral_implicated.is_empty()
+                                    || bilateral_implicated.contains(&bp.id))
+                                    && bp.coulomb_attempts_on_fingerprint >= 1
+                            });
+                        if !tried_coulomb {
+                            for bp in &mut beam_particles {
+                                if bp.polarity == Polarity::Matter
+                                    && !bp.is_fissioned()
+                                    && (bilateral_implicated.is_empty()
+                                        || bilateral_implicated.contains(&bp.id))
+                                {
+                                    bp.active_failure_fingerprint = Some(fingerprint.clone());
+                                    bp.consecutive_fingerprint_failures =
+                                        reaction_plan.coulomb_barrier_attempts;
+                                }
+                            }
+                        } else {
+                            let det_diag = format_diagnostics_for_s4(&combined_diags);
+                            if let Some(wf) = &wf_ctx
+                                && wf.allow_cross_crate_backtrack
+                                && let Some(cross_pet) = last_matter_petition
+                                    .as_ref()
+                                    .and_then(|mp| {
                                         try_parse_cross_crate_petition(
                                             &wf.package_name,
                                             &wf.upstream_packages,
-                                            ap,
+                                            mp,
                                         )
                                     })
-                                })
-                        {
-                            return Ok(BunchExecutionOutcome::NeedsCrossCrateBacktrack {
-                                petition: cross_pet,
-                                deterministic_diagnostic: det_diag,
-                                downstream_contract_files: contract_files,
-                                total_orbits,
-                                total_tokens,
-                                algedonic_alerts,
-                            });
-                        }
-                        let outcome = self
-                            .execute_system4_arbitration(
-                                run_id,
-                                RingKind::Sps,
-                                &req.task,
-                                &reaction_plan,
-                                &skeleton,
-                                &pkg_scope,
-                                &entry_rel,
-                                &manifest_rel,
-                                &src_root_str,
-                                &worktrees,
-                                &mut bunch,
-                                &mut contract_particle,
-                                &mut contract_files,
-                                &mut last_green_antimatter,
-                                &mut beam_particles,
-                                &bilateral_implicated,
-                                &det_diag,
-                                last_matter_petition.take(),
-                                current_antimatter_petition.take(),
-                                &mut total_tokens,
-                                &mut algedonic_alerts,
-                            )
-                            .await?;
-                        match outcome {
-                            S4ExecutionOutcome::Rejected { target_beam } => {
-                                for bp in &mut beam_particles {
-                                    if bp.polarity == target_beam
-                                        && (bilateral_implicated.is_empty()
-                                            || bilateral_implicated.contains(&bp.id))
-                                    {
-                                        bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                                    .or_else(|| {
+                                        current_antimatter_petition.as_ref().and_then(|ap| {
+                                            try_parse_cross_crate_petition(
+                                                &wf.package_name,
+                                                &wf.upstream_packages,
+                                                ap,
+                                            )
+                                        })
+                                    })
+                            {
+                                return Ok(BunchExecutionOutcome::NeedsCrossCrateBacktrack {
+                                    petition: cross_pet,
+                                    deterministic_diagnostic: det_diag,
+                                    downstream_contract_files: contract_files,
+                                    total_orbits,
+                                    total_tokens,
+                                    algedonic_alerts,
+                                });
+                            }
+                            let outcome = self
+                                .execute_system4_arbitration(
+                                    run_id,
+                                    RingKind::Sps,
+                                    &req.task,
+                                    &reaction_plan,
+                                    &skeleton,
+                                    &pkg_scope,
+                                    &entry_rel,
+                                    &manifest_rel,
+                                    &src_root_str,
+                                    &worktrees,
+                                    &mut bunch,
+                                    &mut contract_particle,
+                                    &mut contract_files,
+                                    &mut last_green_antimatter,
+                                    &mut beam_particles,
+                                    &bilateral_implicated,
+                                    &det_diag,
+                                    last_matter_petition.take(),
+                                    current_antimatter_petition.take(),
+                                    &mut total_tokens,
+                                    &mut algedonic_alerts,
+                                )
+                                .await?;
+                            match outcome {
+                                S4ExecutionOutcome::Rejected { target_beam } => {
+                                    for bp in &mut beam_particles {
+                                        if bp.polarity == target_beam
+                                            && (bilateral_implicated.is_empty()
+                                                || bilateral_implicated.contains(&bp.id))
+                                        {
+                                            bp.healer_attempts =
+                                                bp.healer_attempts.saturating_sub(1);
+                                        }
+                                    }
+                                    if target_beam == Polarity::Antimatter {
+                                        escalate_antimatter_roots = escalated_anti_roots;
                                     }
                                 }
-                                if target_beam == Polarity::Antimatter {
-                                    escalate_antimatter_roots = escalated_anti_roots;
-                                }
-                            }
-                            S4ExecutionOutcome::ClarifiedDocOnly => {
-                                pending_heal_audit = None;
-                                s4_gates.clear_sps_history();
-                                for bp in &mut beam_particles {
-                                    if bilateral_implicated.is_empty()
-                                        || bilateral_implicated.contains(&bp.id)
-                                    {
-                                        bp.healer_attempts = bp.healer_attempts.saturating_sub(1);
+                                S4ExecutionOutcome::ClarifiedDocOnly => {
+                                    pending_heal_audit = None;
+                                    s4_gates.clear_sps_history();
+                                    for bp in &mut beam_particles {
+                                        if bilateral_implicated.is_empty()
+                                            || bilateral_implicated.contains(&bp.id)
+                                        {
+                                            bp.healer_attempts =
+                                                bp.healer_attempts.saturating_sub(1);
+                                        }
                                     }
                                 }
-                            }
-                            S4ExecutionOutcome::AmendedSignatures { affected_ids } => {
-                                pending_heal_audit = None;
-                                s4_gates.clear_sps_history();
-                                if !affected_ids.is_empty() {
-                                    self.reconcile_affected_particles_in_ps(
-                                        run_id,
-                                        bunch_id,
-                                        &req.task,
-                                        &reaction_plan,
-                                        &skeleton,
-                                        &worktrees,
-                                        &pkg_scope,
-                                        &src_root_str,
-                                        &tests_root_str,
-                                        &frozen_contract_mem_id,
-                                        &contract_files,
-                                        &mut bunch,
-                                        &mut last_green_antimatter,
-                                        &mut beam_particles,
-                                        &affected_ids,
-                                        &mut pid,
-                                        &mut downshift_requested,
-                                        &mut total_orbits,
-                                        &mut total_tokens,
-                                        &mut algedonic_alerts,
-                                        upstream_delta_skeletons.as_ref(),
-                                        wf_ctx.as_ref().map(|w| w.shared_permits.clone()),
-                                    )
-                                    .await?;
+                                S4ExecutionOutcome::AmendedSignatures { affected_ids } => {
+                                    pending_heal_audit = None;
+                                    s4_gates.clear_sps_history();
+                                    if !affected_ids.is_empty() {
+                                        self.reconcile_affected_particles_in_ps(
+                                            run_id,
+                                            bunch_id,
+                                            &req.task,
+                                            &reaction_plan,
+                                            &skeleton,
+                                            &worktrees,
+                                            &pkg_scope,
+                                            &src_root_str,
+                                            &tests_root_str,
+                                            &frozen_contract_mem_id,
+                                            &contract_files,
+                                            &mut bunch,
+                                            &mut last_green_antimatter,
+                                            &mut beam_particles,
+                                            &affected_ids,
+                                            &mut pid,
+                                            &mut downshift_requested,
+                                            &mut total_orbits,
+                                            &mut total_tokens,
+                                            &mut algedonic_alerts,
+                                            upstream_delta_skeletons.as_ref(),
+                                            wf_ctx.as_ref().map(|w| w.shared_permits.clone()),
+                                        )
+                                        .await?;
+                                    }
                                 }
+                                S4ExecutionOutcome::InvalidRejectedBySandbox => {}
                             }
-                            S4ExecutionOutcome::InvalidRejectedBySandbox => {}
                         }
                     }
                 }
@@ -3513,10 +3756,16 @@ impl OrganismCoordinator {
     }
 
     async fn record_apoptosis_memory(&self, particle: &Particle, note: &str) {
+        let ring = match &particle.status {
+            ParticleStatus::Apoptosed { ring, .. } => *ring,
+            ParticleStatus::Quarantined { ring, .. } => *ring,
+            ParticleStatus::Circulating { ring, .. } => *ring,
+            _ => RingKind::Ps,
+        };
         self.emit(HadronEvent::ParticleApoptosed {
             run_id: particle.run_id,
             particle_id: particle.id,
-            ring: RingKind::Ps,
+            ring,
             reason: match &particle.status {
                 ParticleStatus::Apoptosed { reason, .. } => reason.clone(),
                 _ => DumpReason::ZeroVelocityStagnation { stagnant_orbits: 0 },
@@ -6637,6 +6886,111 @@ pub fn list_run_snapshots(data_dir: &Path) -> Result<Vec<RunStateSnapshot>> {
     Ok(out)
 }
 
+pub(crate) fn is_tests_diagnostic_path(path: &Path, tests_root: &Path) -> bool {
+    path.starts_with(tests_root)
+        || path.starts_with("tests")
+        || path.components().any(|c| c.as_os_str() == "tests")
+}
+
+/// Detects non-assertion Rust runtime arithmetic/indexing panics originating directly inside a
+/// `tests/*.rs` file (`D14.1` Wave-1 `Antimatter` fast-path), while explicitly excluding
+/// `assertion`, `Result::unwrap()`, `Option::unwrap()`, and `not yet implemented` panics so
+/// production `Matter` defects continue through `Stage 1 (Matter)` first.
+pub(crate) fn is_non_assertion_test_harness_panic(
+    diag: &StructuredDiagnostic,
+    tests_root: &Path,
+) -> bool {
+    if diag.level != crate::model::DiagnosticLevel::TestFailure
+        || diag.line == 0
+        || !is_tests_diagnostic_path(&diag.file, tests_root)
+        || !diag.file.extension().is_some_and(|e| e == "rs")
+    {
+        return false;
+    }
+
+    let lower = diag.rendered_span.to_ascii_lowercase();
+    if lower.contains("assertion")
+        || lower.contains("result::unwrap()")
+        || lower.contains("option::unwrap()")
+        || lower.contains("not yet implemented")
+    {
+        return false;
+    }
+
+    const HARNESS_FAULT_PATTERNS: &[&str] = &[
+        "attempt to add with overflow",
+        "attempt to subtract with overflow",
+        "attempt to multiply with overflow",
+        "attempt to divide by zero",
+        "attempt to divide with overflow",
+        "attempt to calculate the remainder with a divisor of zero",
+        "attempt to calculate the remainder with overflow",
+        "attempt to shift left with overflow",
+        "attempt to shift right with overflow",
+        "attempt to negate with overflow",
+        "index out of bounds",
+        "range end index",
+        "range start index",
+        "slice index starts at",
+        "is not a char boundary",
+    ];
+    HARNESS_FAULT_PATTERNS.iter().any(|pat| lower.contains(pat))
+}
+
+/// Extracts a thread-order- and line-number-invariant sorted signature of `Matter`-owned failing
+/// test identifiers (`"test \`<name>\` failed"`), excluding non-assertion `tests/*` runtime panics
+/// co-healed by `Antimatter` (`D14.1`).
+pub(crate) fn extract_matter_failed_test_signature(
+    det: &crate::model::DetectorReport,
+    tests_root: &Path,
+) -> Vec<String> {
+    let mut names: Vec<String> = det
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.level == crate::model::DiagnosticLevel::TestFailure
+                && !is_non_assertion_test_harness_panic(d, tests_root)
+        })
+        .map(|d| d.message.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn diagnostic_matches_module_root(file: &Path, module_name: &str, tests_root: &Path) -> bool {
+    let root = module_name.split("::").next().unwrap_or(module_name);
+    let file_str = file.to_string_lossy();
+    let tests_disp = tests_root.display();
+    file_str.starts_with(&format!("{tests_disp}/{root}_"))
+        || file_str == format!("{tests_disp}/{root}.rs")
+        || file_str.starts_with(&format!("tests/{root}_"))
+        || file_str == format!("tests/{root}.rs")
+}
+
+fn attribute_antimatter_diagnostics(
+    active_anti: &[(Uuid, String, Vec<PathBuf>)],
+    diags: &[StructuredDiagnostic],
+    tests_root: &Path,
+) -> Vec<Uuid> {
+    let mut matched = Vec::new();
+    for d in diags {
+        if !is_tests_diagnostic_path(&d.file, tests_root) {
+            continue;
+        }
+        for (id, mod_name, owned_paths) in active_anti {
+            if (validate_particle_mutation_path(&d.file, owned_paths).is_ok()
+                || diagnostic_matches_module_root(&d.file, mod_name, tests_root))
+                && !matched.contains(id)
+            {
+                matched.push(*id);
+            }
+        }
+    }
+    matched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6650,6 +7004,130 @@ mod tests {
     };
     use async_trait::async_trait;
     use std::sync::Mutex;
+
+    #[test]
+    fn d14_1_harness_panic_classifier_signature_and_ground_tier_healer_floor() {
+        use crate::config::LlmConfig;
+        use crate::topology::{ElementTier, TopologyConfig, resolve_and_validate_reaction_plan};
+
+        let tests_root = Path::new("tests");
+
+        // 1. Test-side arithmetic multiply overflow -> Wave-1 Antimatter fast-path!
+        let overflow_in_test = StructuredDiagnostic {
+            code: Some("TEST_FAIL".into()),
+            level: DiagnosticLevel::TestFailure,
+            file: PathBuf::from("tests/codec_adversarial.rs"),
+            line: 310,
+            message: "test `fuzz_stream` failed".into(),
+            rendered_span: "thread 'fuzz_stream' panicked at tests/codec_adversarial.rs:310:40:\nattempt to multiply with overflow".into(),
+        };
+        assert!(is_non_assertion_test_harness_panic(
+            &overflow_in_test,
+            tests_root
+        ));
+
+        // 2. Production `src/*` shift overflow -> MUST route to Matter, NOT Antimatter!
+        let overflow_in_src = StructuredDiagnostic {
+            file: PathBuf::from("src/replay.rs"),
+            line: 48,
+            rendered_span: "thread 'window_jump' panicked at src/replay.rs:48:9:\nattempt to shift left with overflow".into(),
+            ..overflow_in_test.clone()
+        };
+        assert!(!is_non_assertion_test_harness_panic(
+            &overflow_in_src,
+            tests_root
+        ));
+
+        // 3. `Result::unwrap()` inside `tests/*` -> MUST route to Matter first!
+        let unwrap_in_test = StructuredDiagnostic {
+            file: PathBuf::from("tests/codec_adversarial.rs"),
+            line: 88,
+            rendered_span: "thread 'decodes_valid' panicked at tests/codec_adversarial.rs:88:29:\ncalled `Result::unwrap()` on an `Err` value: BadCrc".into(),
+            ..overflow_in_test.clone()
+        };
+        assert!(!is_non_assertion_test_harness_panic(
+            &unwrap_in_test,
+            tests_root
+        ));
+
+        // 4. Standard `assert_eq!` failure inside `tests/*` -> Stage 1 Matter first!
+        let assert_in_test = StructuredDiagnostic {
+            file: PathBuf::from("tests/codec_adversarial.rs"),
+            line: 117,
+            rendered_span: "thread 'sliding' panicked at tests/codec_adversarial.rs:117:5:\nassertion `left == right` failed".into(),
+            ..overflow_in_test.clone()
+        };
+        assert!(!is_non_assertion_test_harness_panic(
+            &assert_in_test,
+            tests_root
+        ));
+
+        // 5. Thread-order & line-drift invariant failed-test signature
+        let det_a = DetectorReport {
+            passed: false,
+            total_tests: 7,
+            passed_tests: 5,
+            failed_tests: 2,
+            timed_out: false,
+            diagnostics: vec![assert_in_test.clone(), overflow_in_test.clone()],
+        };
+        let mut shifted = assert_in_test;
+        shifted.line = 125;
+        let det_b = DetectorReport {
+            diagnostics: vec![overflow_in_test, shifted],
+            ..det_a.clone()
+        };
+        assert_eq!(
+            extract_matter_failed_test_signature(&det_a, tests_root),
+            vec!["test `fuzz_stream` failed".to_string()]
+        );
+        assert_eq!(
+            extract_matter_failed_test_signature(&det_a, tests_root),
+            extract_matter_failed_test_signature(&det_b, tests_root)
+        );
+
+        // 6. Ground-Tier Healer Floor (`magnesium`: Carbon Antimatter never down-routes to Helium healer)
+        let catalog = vec![
+            ModelDescriptor {
+                id: "gemini-helium".into(),
+                display_name: None,
+                provider: crate::config::ProviderKind::Gemini,
+                owned_by: None,
+            },
+            ModelDescriptor {
+                id: "gemini-4-carbon".into(),
+                display_name: None,
+                provider: crate::config::ProviderKind::Gemini,
+                owned_by: None,
+            },
+            ModelDescriptor {
+                id: "gemini-4-neon".into(),
+                display_name: None,
+                provider: crate::config::ProviderKind::Gemini,
+                owned_by: None,
+            },
+        ];
+        let llm = LlmConfig {
+            provider: crate::config::ProviderKind::Gemini,
+            default_model: "gemini-helium".into(),
+            ..Default::default()
+        };
+        let plan = resolve_and_validate_reaction_plan(
+            &llm,
+            &TopologyConfig::default(),
+            Some("magnesium"),
+            &catalog,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.select_role_tier_and_model(ModelRole::Healer, false, false, false),
+            (ElementTier::Helium, "gemini-helium")
+        );
+        assert_eq!(
+            plan.select_role_tier_and_model(ModelRole::Healer, true, false, false),
+            (ElementTier::Carbon, "gemini-4-carbon")
+        );
+    }
 
     /// In-memory deterministic SandboxPort mock simulating:
     /// - Linac compile pass
@@ -6932,6 +7410,7 @@ mod tests {
                     }),
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 300,
                 }),
                 ModelRole::MatterCoder => Ok(RfImpulseResponse {
@@ -6944,6 +7423,7 @@ mod tests {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 250,
                 }),
                 ModelRole::AntimatterFalsifier => {
@@ -6962,6 +7442,7 @@ mod tests {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 240,
                     })
                 }
@@ -6975,6 +7456,7 @@ mod tests {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 220,
                 }),
                 _ => unreachable!(),
@@ -7397,6 +7879,7 @@ mod tests {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 200,
                     })
                 }
@@ -7429,6 +7912,7 @@ mod tests {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 260,
                     })
                 }
@@ -7931,6 +8415,7 @@ mod tests {
                     }),
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 100,
                 }),
                 ("core-lib", RingKind::Ps, ModelRole::MatterCoder) => Ok(RfImpulseResponse {
@@ -7943,6 +8428,7 @@ mod tests {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 80,
                 }),
                 ("core-lib", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
@@ -7956,6 +8442,7 @@ mod tests {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 80,
                     })
                 }
@@ -7987,6 +8474,7 @@ mod tests {
                         }),
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 90,
                     })
                 }
@@ -8000,6 +8488,7 @@ mod tests {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 70,
                 }),
                 ("rpc-tool", RingKind::Ps, ModelRole::AntimatterFalsifier) => {
@@ -8013,6 +8502,7 @@ mod tests {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 70,
                     })
                 }
@@ -8041,6 +8531,7 @@ mod tests {
                     }),
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 90,
                 }),
                 ("cli-tool", RingKind::Ps, ModelRole::MatterCoder | ModelRole::Healer) => {
@@ -8066,6 +8557,7 @@ mod tests {
                             "upstream:core-lib: format_badge: Need additive badge formatter in core-lib"
                                 .into(),
                         ),
+                    contract_compliant: false,
                         tokens_used: 85,
                     })
                 }
@@ -8080,6 +8572,7 @@ mod tests {
                         bunch_plan: None,
                         applied_skill_id: None,
                         contract_amendment_requested: None,
+                        contract_compliant: false,
                         tokens_used: 70,
                     })
                 }
@@ -8408,6 +8901,7 @@ mod tests {
                             bunch_plan: None,
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 180,
                         })
                     }
@@ -8436,6 +8930,7 @@ mod tests {
                             bunch_plan: None,
                             applied_skill_id: None,
                             contract_amendment_requested: None,
+                            contract_compliant: false,
                             tokens_used: 240,
                         })
                     }
