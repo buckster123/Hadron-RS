@@ -1,8 +1,8 @@
-# Hadron-RS `v1.0.0` Architecture & Cybernetic Physics Reference
+# Hadron-RS `v1.1.0` Architecture & Cybernetic Physics Reference
 
-Hadron-RS models autonomous software engineering as a **deterministic four-ring cybernetic particle accelerator** (`Linac → PS → SPS → LHC`) governed by **Stafford Beer's Viable System Model (`VSM S1–S5`)**. Every control decision outside bounded RF Cavity synthesis and `D3`-firewalled `System 4` contract arbitration executes in sub-millisecond/sub-second pure Rust (`D1`, `D2`).
+Hadron-RS models autonomous polyglot software engineering as a **deterministic four-ring cybernetic particle accelerator** (`Linac → PS → SPS → LHC`) governed by **Stafford Beer's Viable System Model (`VSM S1–S5`)**. Every control decision outside bounded RF Cavity synthesis and `D3`-firewalled `System 4` contract arbitration executes in sub-millisecond/sub-second 100% pure Rust with zero C linking (`D1`, `D2`, `D23`).
 
-For binding historical rationale and wire schemas, see [`docs/CHARTER.md`](docs/CHARTER.md) (`D1`–`D22`), [`docs/design.md`](docs/design.md), and [`docs/gotchas.md`](docs/gotchas.md).
+For binding historical rationale and wire schemas, see [`docs/CHARTER.md`](docs/CHARTER.md) (`D1`–`D23`), [`docs/design.md`](docs/design.md), and [`docs/gotchas.md`](docs/gotchas.md).
 
 ---
 
@@ -23,7 +23,7 @@ flowchart TD
     end
 
     subgraph Ports["Out-of-Process & Kernel Adapters"]
-        SB["hadron-sandbox\nLKG Git Worktrees · Cargo JSON Collimator\nsyn S3* AST Betrayal Auditor · Linux Landlock"]
+        SB["hadron-sandbox\nLKG Git Worktrees · Polyglot ToolchainDrivers (D23)\nsyn / oxc / ruff_python_parser S3* Auditors · Landlock"]
         LLM["hadron-llm\nMulti-Pool RF Client · Gemini & OpenAiCompat SSE\nParallel t=0 /models · 429 RetryInfo Cooldown"]
         CER["hadron-cerebro\nZero-Fork MemoryPort (`CerebroMode::Auto`)\nHTTP :8765 · `cerebro-mcp` stdio · Beam Scopes"]
     end
@@ -124,7 +124,32 @@ Every run emits monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `latest
 
 ---
 
-## 7. Empirical Summary (`v0.9.0` → `v1.0.0` Progression)
+## 7. Polyglot `ToolchainDriver` & 100% Pure-Rust `S3*` AST Auditors (`D23`)
+
+`v1.1.0` decouples workspace indexing, collimation, test detection, `S3*` betrayal auditing, shadow-free cytokinesis, and `Super-LHC` gates behind `LanguageKind::{Rust, TypeScript, Python, Go}`, `ToolchainDriver`, and `LanguageAstAuditor` with **zero C linking** (`cc` / `tree-sitter` C runtime never linked):
+
+| Language | Pure-Rust `S3*` Parser | Collimator (`P3`/`P7`) | Detector (`P1`/`P5`) | Shadow-Free Stage-1 Cytokinesis (`D11`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Rust (`rs`)** | `syn 2.0` | `cargo check` / `clippy --message-format=json` | `cargo test` + `proptest` | `src/<stem>/<child>.rs` (`mod.rs` banned vs `E0761`) |
+| **TypeScript (`ts`)** | `oxc_parser 0.155.0` | `tsc --noEmit` $\rightarrow$ `oxc` Node 22 erasable-TS & cross-file `TS_IMPORT_TYPE_REQUIRED` | `vitest --reporter=json` $\rightarrow$ `node --test` (`TAP` & `spec`) | `src/<stem>/<child>.ts` (`index.ts` banned) |
+| **Python (`py`)** | `ruff_python_parser 0.0.20` | `ruff check --output-format=json` + `python3 -B -m py_compile` | `.venv/bin/pytest` $\rightarrow$ `python3 -B -m unittest` (`PYTHONPATH=src:.`) | `src/<pkg>/_<stem>/<child>.py` (`__init__.py` & `<stem>/` banned) |
+
+- **Zero-Copy Canonicalized `Landlock` Symlinks**: Worktrees and `LKG` overlays symlink `node_modules` and `.venv` (resolving `std::fs::canonicalize` for `pnpm`/`uv` backing stores into read-only `Landlock` `PathBeneath` rules while blocking `<source_repo>/src`, sibling beam worktrees, and secret dirs, then unlinking symlinks prior to `LHC` `git diff`/`commit` extraction).
+- **Mixed-Language `WorkspaceDag` & `backend_first` `--wavefront auto`**: Unifies `Cargo.toml`, `package.json`, and `pyproject.toml` packages in one BM25F-scored `WorkspaceDag`, ordering backend (`Rust`/`Python`) packages in `Wavefront 0` ahead of `TypeScript` frontend/SDK packages in `Wavefront 1` (`[workspace.polyglot] polyglot_order = "backend_first"`), streaming `upstream_delta_skeletons` across `TT10`, and aggregating per-language gates at `Super-LHC`.
+
+---
+
+## 8. Empirical Summary (`v0.9.0` → `v1.0.0` → `v1.1.0` Progression)
+
+### A. `v1.1.0` Live Polyglot & Mixed `Rust → TypeScript` Super-Bunch Commissioning (`S38`)
+
+| Beam | Target & Runtime | Outcome | Key Telemetry |
+| :--- | :--- | :--- | :--- |
+| **`S38-1` TypeScript** | `ts-circuit-guard` (`node v22.22.2` + `oxc 0.155`) | **`EXTRACTED` @ `LHC` (`E=1.000`)** | **`3` orbits** *(theoretical min)*, `77.1s`, `56,158` tok (`83.5% He / 16.5% C`), **1st-pass `SPS`** (`10/10` `node:test`), `551` LOC |
+| **`S38-2` Python** | `py-wal-codec` (`Python 3.14.4` + `ruff 0.15.12`) | **`EXTRACTED` @ `LHC` (`E=1.000`)** | **`5` orbits**, `134.8s`, `76,156` tok (`77.0% He / 23.0% C`), live `S3*` `# type: ignore` rollback + **1st-pass `SPS`** (`11/11` `unittest`), `654` LOC |
+| **`S38-3` Mixed `Rust → TS`** | `WF0=[beacon-wire] ==TT10==> WF1=[beacon-sdk]` (`--wavefront auto`) | **`EXTRACTED` @ `Super-LHC` (`E=0.996`)** | **`7` orbits** (`3.5/pkg`), `243.1s`, `134,494` tok (`84.3% He / 15.7% C`), `22/22` suites (`181` asserts), `1` `He` skill minted, bit-identical FNV-1a wire output to `u64::MAX` |
+
+### B. `v0.9.0` → `v1.0.0` Controlled 5-Cell `crc32-frame-replay-guard` Matrix (`S30` vs. `S33`)
 
 Comparing the identical `crc32-frame-replay-guard` benchmark task across `v0.9.0` (`S30`) and `v1.0.0` (`S33`) demonstrates the direct impact of `D14.1` Bilateral `SPS` and `D21.1` `cno_cycle` catalysis:
 
