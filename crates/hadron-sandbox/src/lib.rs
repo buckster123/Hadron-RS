@@ -4,6 +4,7 @@
 pub mod ast_audit;
 pub mod collimator;
 pub mod driver;
+pub mod py_driver;
 pub mod rfq;
 pub mod runner;
 pub mod ts_driver;
@@ -13,6 +14,7 @@ pub use driver::{
     LanguageAstAuditor, RustAstAuditor, RustToolchainDriver, ToolchainDriver,
     probe_polyglot_toolchains,
 };
+pub use py_driver::{PythonAstAuditor, PythonToolchainDriver};
 pub use ts_driver::{OxcTsAstAuditor, TypeScriptToolchainDriver};
 
 use async_trait::async_trait;
@@ -43,6 +45,7 @@ pub struct LocalSandboxAdapter {
     last_source_stamp: Arc<std::sync::Mutex<std::time::SystemTime>>,
     rust_driver: Arc<RustToolchainDriver>,
     ts_driver: Arc<TypeScriptToolchainDriver>,
+    py_driver: Arc<PythonToolchainDriver>,
 }
 
 impl LocalSandboxAdapter {
@@ -61,6 +64,11 @@ impl LocalSandboxAdapter {
             ts_any_policy,
             collimator_lock.clone(),
         ));
+        let py_driver = Arc::new(PythonToolchainDriver::new(
+            config.clone(),
+            forbid_unsafe,
+            collimator_lock.clone(),
+        ));
         Self {
             data_dir,
             config,
@@ -70,6 +78,7 @@ impl LocalSandboxAdapter {
             last_source_stamp,
             rust_driver,
             ts_driver,
+            py_driver,
         }
     }
 
@@ -87,6 +96,7 @@ impl LocalSandboxAdapter {
         match lang {
             LanguageKind::Rust => Ok(self.rust_driver.as_ref()),
             LanguageKind::TypeScript => Ok(self.ts_driver.as_ref()),
+            LanguageKind::Python => Ok(self.py_driver.as_ref()),
             other => Err(HadronError::Sandbox(format!(
                 "toolchain driver for '{}' ({}) is not yet active in this slice",
                 other.display_name(),
@@ -324,6 +334,25 @@ impl SandboxPort for LocalSandboxAdapter {
                 ..Default::default()
             });
         }
+        if scope.language != LanguageKind::Rust || !worktree_dir.join("Cargo.toml").is_file() {
+            if !scope.crate_rel_dir.as_os_str().is_empty() || scope.language != LanguageKind::Rust {
+                return self
+                    .driver_for(scope.language)?
+                    .run_collimator(
+                        worktree_dir,
+                        shared_target_dir,
+                        &[],
+                        Polarity::Matter,
+                        0,
+                        scope,
+                    )
+                    .await;
+            }
+            return Ok(CollimatorReport {
+                compiled: true,
+                ..Default::default()
+            });
+        }
         let _guard = self.collimator_lock.lock().await;
         self.prepare_shared_target_for_worktree(
             worktree_dir,
@@ -407,96 +436,194 @@ impl SandboxPort for LocalSandboxAdapter {
         audited_paths: &[PathBuf],
         head_files: &BTreeMap<PathBuf, HeadFileBaseline>,
     ) -> Result<CollimatorReport> {
-        let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(
-            worktree_dir,
-            shared_target_dir,
-            Path::new(""),
-            None,
-        );
-        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
-        let spec = runner::SandboxCommandSpec {
-            program: "cargo".to_string(),
-            args: vec![
-                "clippy".to_string(),
-                "--workspace".to_string(),
-                "--all-targets".to_string(),
-                "--message-format=json".to_string(),
-                "--".to_string(),
-                "-D".to_string(),
-                "warnings".to_string(),
-            ],
-            cwd: worktree_dir.to_path_buf(),
-            shared_target_dir: shared_target_dir.to_path_buf(),
-            extra_readonly_paths: extra_ro,
-            extra_env: Vec::new(),
-            proptest_cases: None,
-            timeout: Duration::from_secs(self.config.collimator_timeout_secs),
-            enable_landlock: self.config.enable_landlock,
-        };
-        let out = runner::run_sandboxed_command(&spec).await?;
-        let (mut errors, warnings, mut diagnostics) =
-            collimator::parse_cargo_json_diagnostics(&out.stdout);
-        if out.timed_out {
-            errors += 1;
-            diagnostics.push(StructuredDiagnostic {
-                code: Some("SUPER_LHC_TIMEOUT".to_string()),
-                level: DiagnosticLevel::Error,
-                file: PathBuf::from("<workspace>"),
-                line: 0,
-                message: "cargo clippy --workspace --all-targets timed out".to_string(),
-                rendered_span: String::new(),
-            });
-        } else if !out.exit_ok && errors == 0 {
-            errors += 1;
-            let stderr_msg = out.stderr.trim();
-            diagnostics.push(StructuredDiagnostic {
-                code: Some("CARGO_EXEC_ERR".to_string()),
-                level: DiagnosticLevel::Error,
-                file: PathBuf::from("Cargo.toml"),
-                line: 0,
-                message: if stderr_msg.is_empty() {
-                    format!(
-                        "cargo clippy --workspace exited non-zero ({:?})",
-                        out.exit_code
-                    )
-                } else {
-                    stderr_msg.lines().take(6).collect::<Vec<_>>().join(" | ")
-                },
-                rendered_span: String::new(),
-            });
-        }
-        let compiled = out.exit_ok && errors == 0 && !out.timed_out;
+        let has_cargo = worktree_dir.join("Cargo.toml").is_file();
+        let rust_audited: Vec<PathBuf> = audited_paths
+            .iter()
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e == "rs")
+            })
+            .cloned()
+            .collect();
+        let run_rust_gate = has_cargo && (audited_paths.is_empty() || !rust_audited.is_empty());
 
-        let mut ast_audit = ast_audit::audit_worktree_paths(
-            worktree_dir,
-            audited_paths,
-            Polarity::Matter,
-            0,
-            self.forbid_unsafe,
-        )
-        .unwrap_or_default();
+        let mut compiled = true;
+        let mut errors: u32 = 0;
+        let mut warnings: u32 = 0;
+        let mut diagnostics: Vec<StructuredDiagnostic> = Vec::new();
+        let mut ast_audit = AstAuditReport::default();
 
-        let ambient_betrayals = ast_audit::audit_ambient_preservation(
-            worktree_dir,
-            audited_paths,
-            head_files,
-            !head_files.is_empty(),
-        );
-        for ab in ambient_betrayals {
-            if !ast_audit.betrayals.contains(&ab) {
-                ast_audit.betrayals.push(ab);
+        if run_rust_gate {
+            let _guard = self.collimator_lock.lock().await;
+            self.prepare_shared_target_for_worktree(
+                worktree_dir,
+                shared_target_dir,
+                Path::new(""),
+                None,
+            );
+            let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+            let spec = runner::SandboxCommandSpec {
+                program: "cargo".to_string(),
+                args: vec![
+                    "clippy".to_string(),
+                    "--workspace".to_string(),
+                    "--all-targets".to_string(),
+                    "--message-format=json".to_string(),
+                    "--".to_string(),
+                    "-D".to_string(),
+                    "warnings".to_string(),
+                ],
+                cwd: worktree_dir.to_path_buf(),
+                shared_target_dir: shared_target_dir.to_path_buf(),
+                extra_readonly_paths: extra_ro,
+                extra_env: Vec::new(),
+                proptest_cases: None,
+                timeout: Duration::from_secs(self.config.collimator_timeout_secs),
+                enable_landlock: self.config.enable_landlock,
+            };
+            let out = runner::run_sandboxed_command(&spec).await?;
+            let (mut r_errors, r_warnings, mut r_diags) =
+                collimator::parse_cargo_json_diagnostics(&out.stdout);
+            if out.timed_out {
+                r_errors += 1;
+                r_diags.push(StructuredDiagnostic {
+                    code: Some("SUPER_LHC_TIMEOUT".to_string()),
+                    level: DiagnosticLevel::Error,
+                    file: PathBuf::from("<workspace>"),
+                    line: 0,
+                    message: "cargo clippy --workspace --all-targets timed out".to_string(),
+                    rendered_span: String::new(),
+                });
+            } else if !out.exit_ok && r_errors == 0 {
+                r_errors += 1;
+                let stderr_msg = out.stderr.trim();
+                r_diags.push(StructuredDiagnostic {
+                    code: Some("CARGO_EXEC_ERR".to_string()),
+                    level: DiagnosticLevel::Error,
+                    file: PathBuf::from("Cargo.toml"),
+                    line: 0,
+                    message: if stderr_msg.is_empty() {
+                        format!(
+                            "cargo clippy --workspace exited non-zero ({:?})",
+                            out.exit_code
+                        )
+                    } else {
+                        stderr_msg.lines().take(6).collect::<Vec<_>>().join(" | ")
+                    },
+                    rendered_span: String::new(),
+                });
             }
+            compiled &= out.exit_ok && r_errors == 0 && !out.timed_out;
+            errors += r_errors;
+            warnings += r_warnings;
+            diagnostics.extend(r_diags);
+
+            let rust_head_files: BTreeMap<PathBuf, HeadFileBaseline> = head_files
+                .iter()
+                .filter(|(p, _)| p.extension().and_then(|e| e.to_str()) == Some("rs"))
+                .map(|(p, b)| (p.clone(), b.clone()))
+                .collect();
+            let mut r_ast = ast_audit::audit_worktree_paths(
+                worktree_dir,
+                &rust_audited,
+                Polarity::Matter,
+                0,
+                self.forbid_unsafe,
+            )
+            .unwrap_or_default();
+            let ambient_betrayals = ast_audit::audit_ambient_preservation(
+                worktree_dir,
+                &rust_audited,
+                &rust_head_files,
+                !rust_head_files.is_empty(),
+            );
+            for ab in ambient_betrayals {
+                if !r_ast.betrayals.contains(&ab) {
+                    r_ast.betrayals.push(ab);
+                }
+            }
+            for b in &r_ast.betrayals {
+                diagnostics.push(StructuredDiagnostic {
+                    code: Some("S3_STAR_BETRAYAL".to_string()),
+                    level: DiagnosticLevel::BetrayalViolation,
+                    file: b.file.clone(),
+                    line: b.line,
+                    message: b.detail.clone(),
+                    rendered_span: String::new(),
+                });
+            }
+            ast_audit.total_fn_count += r_ast.total_fn_count;
+            ast_audit.stub_fn_count += r_ast.stub_fn_count;
+            ast_audit.assertion_count += r_ast.assertion_count;
+            ast_audit.loc += r_ast.loc;
+            ast_audit.file_locs.extend(r_ast.file_locs);
+            ast_audit.branch_nodes += r_ast.branch_nodes;
+            ast_audit.betrayals.extend(r_ast.betrayals);
         }
-        for b in &ast_audit.betrayals {
-            diagnostics.push(StructuredDiagnostic {
-                code: Some("S3_STAR_BETRAYAL".to_string()),
-                level: DiagnosticLevel::BetrayalViolation,
-                file: b.file.clone(),
-                line: b.line,
-                message: b.detail.clone(),
-                rendered_span: String::new(),
-            });
+
+        // Polyglot Super-LHC collimation across touched TypeScript & Python packages (`D23`).
+        for pkg in rfq::discover_non_rust_packages(worktree_dir) {
+            let pkg_paths: Vec<PathBuf> = audited_paths
+                .iter()
+                .filter(|p| {
+                    LanguageKind::from_path(p) == Some(pkg.language)
+                        && (pkg.crate_rel_dir.as_os_str().is_empty()
+                            || p.starts_with(&pkg.crate_rel_dir))
+                })
+                .cloned()
+                .collect();
+            if !audited_paths.is_empty() && pkg_paths.is_empty() {
+                continue;
+            }
+            let pkg_head: BTreeMap<PathBuf, HeadFileBaseline> = head_files
+                .iter()
+                .filter(|(p, _)| {
+                    LanguageKind::from_path(p) == Some(pkg.language)
+                        && (pkg.crate_rel_dir.as_os_str().is_empty()
+                            || p.starts_with(&pkg.crate_rel_dir))
+                })
+                .map(|(p, b)| (p.clone(), b.clone()))
+                .collect();
+            let scope = SandboxPackageScope {
+                target_package: Some(pkg.name.clone()),
+                crate_rel_dir: pkg.crate_rel_dir.clone(),
+                language: pkg.language,
+                target_kind: pkg.target_kind.clone(),
+                is_brownfield: !pkg_head.is_empty(),
+                is_multi_crate_workspace: true,
+                head_files: pkg_head,
+            };
+            let sub = self
+                .driver_for(pkg.language)?
+                .run_collimator(
+                    worktree_dir,
+                    shared_target_dir,
+                    &pkg_paths,
+                    Polarity::Matter,
+                    0,
+                    &scope,
+                )
+                .await?;
+            compiled &= sub.compiled && sub.warning_count == 0;
+            if sub.warning_count > 0 && sub.error_count == 0 {
+                // Super-LHC enforces zero lint warnings across all languages (`clippy -D warnings` / `ruff`).
+                errors += sub.warning_count;
+            }
+            errors += sub.error_count;
+            warnings += sub.warning_count;
+            diagnostics.extend(sub.diagnostics);
+            ast_audit.total_fn_count += sub.ast_audit.total_fn_count;
+            ast_audit.stub_fn_count += sub.ast_audit.stub_fn_count;
+            ast_audit.assertion_count += sub.ast_audit.assertion_count;
+            ast_audit.loc += sub.ast_audit.loc;
+            ast_audit.file_locs.extend(sub.ast_audit.file_locs);
+            ast_audit.branch_nodes += sub.ast_audit.branch_nodes;
+            for b in sub.ast_audit.betrayals {
+                if !ast_audit.betrayals.contains(&b) {
+                    ast_audit.betrayals.push(b);
+                }
+            }
         }
 
         Ok(CollimatorReport {
@@ -515,61 +642,126 @@ impl SandboxPort for LocalSandboxAdapter {
         packages: &[String],
         ring: RingKind,
     ) -> Result<DetectorReport> {
-        let _guard = self.collimator_lock.lock().await;
-        self.prepare_shared_target_for_worktree(
-            worktree_dir,
-            shared_target_dir,
-            Path::new(""),
-            None,
-        );
-        let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
-        let mut args = vec!["test".to_string()];
+        let non_rust_pkgs = rfq::discover_non_rust_packages(worktree_dir);
+        let mut selected_non_rust = Vec::new();
+        let mut rust_packages = Vec::new();
+
         if packages.is_empty() {
-            args.push("--workspace".to_string());
+            selected_non_rust = non_rust_pkgs;
         } else {
-            for pkg in packages {
-                let clean = pkg.trim();
-                if !clean.is_empty() {
-                    args.push("-p".to_string());
-                    args.push(clean.to_string());
+            for raw in packages {
+                let clean = raw.trim();
+                if clean.is_empty() {
+                    continue;
+                }
+                let norm = clean.replace('_', "-");
+                if let Some(nr) = non_rust_pkgs
+                    .iter()
+                    .find(|p| p.name == clean || p.name.replace('_', "-") == norm)
+                {
+                    selected_non_rust.push(nr.clone());
+                } else {
+                    rust_packages.push(clean.to_string());
                 }
             }
         }
-        let test_spec = runner::SandboxCommandSpec {
-            program: "cargo".to_string(),
-            args,
-            cwd: worktree_dir.to_path_buf(),
-            shared_target_dir: shared_target_dir.to_path_buf(),
-            extra_readonly_paths: extra_ro,
-            extra_env: Vec::new(),
-            proptest_cases: Some(self.proptest_cases_for_ring(ring)),
-            timeout: Duration::from_secs(self.config.detector_timeout_secs),
-            enable_landlock: self.config.enable_landlock,
+
+        let has_cargo = worktree_dir.join("Cargo.toml").is_file();
+        let run_rust_tests = has_cargo && (packages.is_empty() || !rust_packages.is_empty());
+
+        let mut agg = DetectorReport {
+            passed: true,
+            total_tests: 0,
+            passed_tests: 0,
+            failed_tests: 0,
+            timed_out: false,
+            diagnostics: Vec::new(),
         };
-        let out = runner::run_sandboxed_command(&test_spec).await?;
-        if out.timed_out {
-            return Ok(DetectorReport {
-                passed: false,
-                total_tests: 0,
-                passed_tests: 0,
-                failed_tests: 1,
-                timed_out: true,
-                diagnostics: vec![StructuredDiagnostic {
-                    code: Some("DETECTOR_TIMEOUT".to_string()),
-                    level: DiagnosticLevel::TestFailure,
-                    file: PathBuf::from("tests"),
-                    line: 0,
-                    message: "multi-package cargo test timed out and was killed by sandbox SIGKILL"
-                        .to_string(),
-                    rendered_span: String::new(),
-                }],
-            });
+
+        if run_rust_tests {
+            let rust_rep = {
+                let _guard = self.collimator_lock.lock().await;
+                self.prepare_shared_target_for_worktree(
+                    worktree_dir,
+                    shared_target_dir,
+                    Path::new(""),
+                    None,
+                );
+                let extra_ro = Self::resolve_worktree_gitdir_ro(worktree_dir);
+                let mut args = vec!["test".to_string()];
+                if rust_packages.is_empty() {
+                    args.push("--workspace".to_string());
+                } else {
+                    for pkg in &rust_packages {
+                        args.push("-p".to_string());
+                        args.push(pkg.clone());
+                    }
+                }
+                let test_spec = runner::SandboxCommandSpec {
+                    program: "cargo".to_string(),
+                    args,
+                    cwd: worktree_dir.to_path_buf(),
+                    shared_target_dir: shared_target_dir.to_path_buf(),
+                    extra_readonly_paths: extra_ro,
+                    extra_env: Vec::new(),
+                    proptest_cases: Some(self.proptest_cases_for_ring(ring)),
+                    timeout: Duration::from_secs(self.config.detector_timeout_secs),
+                    enable_landlock: self.config.enable_landlock,
+                };
+                let out = runner::run_sandboxed_command(&test_spec).await?;
+                if out.timed_out {
+                    DetectorReport {
+                        passed: false,
+                        total_tests: 0,
+                        passed_tests: 0,
+                        failed_tests: 1,
+                        timed_out: true,
+                        diagnostics: vec![StructuredDiagnostic {
+                            code: Some("DETECTOR_TIMEOUT".to_string()),
+                            level: DiagnosticLevel::TestFailure,
+                            file: PathBuf::from("tests"),
+                            line: 0,
+                            message:
+                                "multi-package cargo test timed out and was killed by sandbox SIGKILL"
+                                    .to_string(),
+                            rendered_span: String::new(),
+                        }],
+                    }
+                } else {
+                    collimator::parse_cargo_test_output(out.exit_ok, &out.stdout, &out.stderr)
+                }
+            };
+            agg.passed &= rust_rep.passed;
+            agg.total_tests += rust_rep.total_tests;
+            agg.passed_tests += rust_rep.passed_tests;
+            agg.failed_tests += rust_rep.failed_tests;
+            agg.timed_out |= rust_rep.timed_out;
+            agg.diagnostics.extend(rust_rep.diagnostics);
         }
-        Ok(collimator::parse_cargo_test_output(
-            out.exit_ok,
-            &out.stdout,
-            &out.stderr,
-        ))
+
+        for pkg in &selected_non_rust {
+            let scope = SandboxPackageScope {
+                target_package: Some(pkg.name.clone()),
+                crate_rel_dir: pkg.crate_rel_dir.clone(),
+                language: pkg.language,
+                target_kind: pkg.target_kind.clone(),
+                is_brownfield: false,
+                is_multi_crate_workspace: true,
+                head_files: BTreeMap::new(),
+            };
+            let sub = self
+                .driver_for(pkg.language)?
+                .run_detector(worktree_dir, shared_target_dir, ring, &scope)
+                .await?;
+            agg.passed &= sub.passed;
+            agg.total_tests += sub.total_tests;
+            agg.passed_tests += sub.passed_tests;
+            agg.failed_tests += sub.failed_tests;
+            agg.timed_out |= sub.timed_out;
+            agg.diagnostics.extend(sub.diagnostics);
+        }
+
+        Ok(agg)
     }
 
     fn audit_paths(

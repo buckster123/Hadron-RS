@@ -3893,3 +3893,644 @@ async fn real_node22_typescript_accelerator_enforces_landlock_d3_eacces_heals_im
         "extracted git diff must never stage symlinked node_modules: {diff_text}"
     );
 }
+
+#[tokio::test]
+async fn real_python314_and_ruff_accelerator_enforces_landlock_d3_eacces_heals_ruff_f821_and_extracts_lhc()
+ {
+    let py_ok = std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let ruff_ok = std::process::Command::new("ruff")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !py_ok || !ruff_ok {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("py_window_guard");
+    std::fs::create_dir_all(repo_dir.join("src/py_window_guard")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".venv")).unwrap();
+    std::fs::write(repo_dir.join(".venv/pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+
+    std::fs::write(
+        repo_dir.join("pyproject.toml"),
+        r#"[project]
+name = "py-window-guard"
+version = "0.1.0"
+description = "Bounded window capacity guard"
+requires-python = ">=3.11"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("src/py_window_guard/__init__.py"),
+        "\"\"\"Window guard package.\"\"\"\n\nVERSION = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["init"][..],
+        &["add", "pyproject.toml", "src/py_window_guard/__init__.py"][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-m",
+            "init brownfield python repo",
+        ][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_py_data"),
+        ..Default::default()
+    };
+    let sandbox = Arc::new(
+        LocalSandboxAdapter::new(
+            cfg.data_dir.clone(),
+            cfg.sandbox.clone(),
+            cfg.vsm.forbid_unsafe,
+        )
+        .with_ts_any_policy(cfg.vsm.forbid_ts_any),
+    );
+    let expect_landlock = matches!(
+        hadron_core::SandboxPort::landlock_status(sandbox.as_ref()),
+        hadron_core::LandlockStatus::Enforced { .. }
+    );
+
+    struct PyRoleAwareLlm {
+        matter_ps_calls: std::sync::atomic::AtomicU32,
+        healer_calls: std::sync::atomic::AtomicU32,
+        saw_f821_diag: std::sync::atomic::AtomicBool,
+        expect_landlock: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for PyRoleAwareLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<hadron_core::ModelDescriptor>> {
+            ScriptedMockLlmClient::new(vec![], 0.96).list_models().await
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &hadron_core::RfPromptContext,
+        ) -> hadron_core::Result<hadron_core::RfImpulseResponse> {
+            use hadron_core::{
+                BunchPlan, FileMutation, LanguageKind, ModelRole, PlannedModule, RfImpulseResponse,
+            };
+            use std::path::PathBuf;
+            use std::sync::atomic::Ordering;
+
+            assert_eq!(ctx.language, LanguageKind::Python);
+
+            match ctx.role {
+                ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                    summary: "Freeze WindowSpec Python contract".into(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "Bounded Python window clamper".into(),
+                        contract_paths: vec![PathBuf::from("src/py_window_guard/__init__.py")],
+                        modules: vec![PlannedModule {
+                            module_name: "guard".into(),
+                            matter_paths: vec![PathBuf::from("src/py_window_guard/guard.py")],
+                            antimatter_paths: vec![PathBuf::from(
+                                "tests/test_guard_adversarial.py",
+                            )],
+                            depends_on: vec![],
+                        }],
+                    }),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("src/py_window_guard/__init__.py"),
+                            content: "\"\"\"Window guard package.\"\"\"\nfrom dataclasses import dataclass\nfrom .guard import clamp_window\n\nVERSION = \"0.1.0\"\n\n@dataclass(frozen=True)\nclass WindowSpec:\n    capacity: int\n\n__all__ = [\"VERSION\", \"WindowSpec\", \"clamp_window\"]\n".into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("src/py_window_guard/guard.py"),
+                            content: "from __future__ import annotations\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from . import WindowSpec\n\ndef clamp_window(_spec: WindowSpec, _value: int) -> int:\n    raise NotImplementedError(\"TODO\")\n".into(),
+                        },
+                    ],
+                    delete_files: vec![],
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    contract_compliant: false,
+                    tokens_used: 300,
+                }),
+                ModelRole::MatterCoder => {
+                    let call_idx = self.matter_ps_calls.fetch_add(1, Ordering::SeqCst);
+                    if call_idx == 0 {
+                        // Orbit 1: reference undefined `missing_cap` -> `ruff` must report `F821` Error (`K = 0.0`)!
+                        Ok(RfImpulseResponse {
+                            summary: "Orbit 1 Python draft with undefined variable".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/py_window_guard/guard.py"),
+                                content: "from __future__ import annotations\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from . import WindowSpec\n\ndef clamp_window(spec: WindowSpec, value: int) -> int:\n    return min(value, missing_cap + spec.capacity)\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: false,
+                            tokens_used: 190,
+                        })
+                    } else {
+                        if ctx
+                            .active_diagnostics
+                            .iter()
+                            .any(|d| d.code.as_deref() == Some("F821"))
+                        {
+                            self.saw_f821_diag.store(true, Ordering::SeqCst);
+                        }
+                        // Orbit 2: fix `F821`, omit lower-bound `0` clamp to trigger SPS collision heal!
+                        Ok(RfImpulseResponse {
+                            summary: "Fix undefined variable, clamp upper bound only".into(),
+                            bunch_plan: None,
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/py_window_guard/guard.py"),
+                                content: "from __future__ import annotations\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from . import WindowSpec\n\ndef clamp_window(spec: WindowSpec, value: int) -> int:\n    return min(value, spec.capacity)\n".into(),
+                            }],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: false,
+                            tokens_used: 185,
+                        })
+                    }
+                }
+                ModelRole::AntimatterFalsifier => {
+                    let landlock_check = if self.expect_landlock {
+                        "        with self.assertRaises(PermissionError):\n            os.listdir(os.path.abspath(\"..\"))\n"
+                    } else {
+                        "        self.assertTrue(isinstance(os.path.abspath(\"..\"), str))\n"
+                    };
+                    let test_src = format!(
+                        "import os\nimport unittest\nfrom py_window_guard import VERSION, WindowSpec, clamp_window\n\n\nclass GuardAdversarialTests(unittest.TestCase):\n    def test_landlock_d3_physical_blindness(self) -> None:\n{landlock_check}        self.assertEqual(VERSION, \"0.1.0\")\n\n    def test_clamps_both_upper_and_negative_bounds(self) -> None:\n        spec = WindowSpec(capacity=10)\n        self.assertEqual(clamp_window(spec, 6), 6)\n        self.assertEqual(clamp_window(spec, 25), 10)\n        self.assertEqual(clamp_window(spec, -5), 0)\n"
+                    );
+                    Ok(RfImpulseResponse {
+                        summary: "Adversarial Python unittest suite + Landlock EACCES probe".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/test_guard_adversarial.py"),
+                            content: test_src,
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 240,
+                    })
+                }
+                ModelRole::Healer => {
+                    if ctx.polarity == hadron_core::Polarity::Antimatter {
+                        return Ok(RfImpulseResponse {
+                            summary: "Antimatter unittest suite already contract compliant".into(),
+                            bunch_plan: None,
+                            files: vec![],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: true,
+                            tokens_used: 90,
+                        });
+                    }
+                    self.healer_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(RfImpulseResponse {
+                        summary: "Clamp negative inputs to 0 and upper bound to spec.capacity".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("src/py_window_guard/guard.py"),
+                            content: "from __future__ import annotations\nfrom typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from . import WindowSpec\n\ndef clamp_window(spec: WindowSpec, value: int) -> int:\n    return max(0, min(value, spec.capacity))\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 180,
+                    })
+                }
+                other => panic!("unexpected role in Python E2E test: {other:?}"),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &hadron_core::CoherenceRequest,
+        ) -> hadron_core::Result<hadron_core::CoherenceVerdict> {
+            Ok(hadron_core::CoherenceVerdict {
+                coherence_score: 0.97,
+                rationale: "Python contract and unittest collisions verified".into(),
+                tokens_used: 75,
+            })
+        }
+    }
+
+    let llm = Arc::new(PyRoleAwareLlm {
+        matter_ps_calls: std::sync::atomic::AtomicU32::new(0),
+        healer_calls: std::sync::atomic::AtomicU32::new(0),
+        saw_f821_diag: std::sync::atomic::AtomicBool::new(false),
+        expect_landlock,
+    });
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let bus = Arc::new(BroadcastEventBus::default());
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: None,
+            task: "Add clamp_window in py-window-guard preserving VERSION".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        report.extracted,
+        "Python 3.14 + ruff accelerator run must extract at LHC: {report:?}"
+    );
+    assert!(
+        llm.saw_f821_diag.load(std::sync::atomic::Ordering::SeqCst),
+        "Python Collimator must catch ruff F821 undefined name on PS Orbit 1"
+    );
+    assert_eq!(
+        llm.matter_ps_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    assert_eq!(
+        llm.healer_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert!(repo_dir.join("src/py_window_guard/guard.py").is_file());
+    assert!(repo_dir.join("tests/test_guard_adversarial.py").is_file());
+    let diff_text = report.extracted_diff.as_deref().unwrap_or("");
+    assert!(
+        !diff_text.contains("diff --git a/.venv"),
+        "extracted git diff must never stage symlinked .venv: {diff_text}"
+    );
+}
+
+#[tokio::test]
+async fn real_polyglot_rust_wf0_into_typescript_wf1_auto_wavefront_cascades_delta_skeletons_and_extracts_super_lhc()
+ {
+    // Verify Node 22.18+ is available for the TypeScript WF1 bunch.
+    let Ok(node_out) = std::process::Command::new("node").arg("--version").output() else {
+        return;
+    };
+    let ver = String::from_utf8_lossy(&node_out.stdout);
+    let mut parts = ver.trim().trim_start_matches('v').split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    if (major, minor) < (22, 18) {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("polyglot_monorepo");
+    std::fs::create_dir_all(repo_dir.join("crates/telemetry-core/src")).unwrap();
+    std::fs::create_dir_all(repo_dir.join("packages/telemetry-sdk/src")).unwrap();
+
+    std::fs::write(
+        repo_dir.join("Cargo.toml"),
+        r#"[workspace]
+resolver = "2"
+members = ["crates/telemetry-core"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("crates/telemetry-core/Cargo.toml"),
+        r#"[package]
+name = "telemetry-core"
+version = "0.1.0"
+edition = "2024"
+description = "Rust backend telemetry pulse wire encoder"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("crates/telemetry-core/src/lib.rs"),
+        "//! Rust telemetry pulse wire contract.\n\npub fn schema_version() -> u32 {\n    1\n}\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        repo_dir.join("packages/telemetry-sdk/package.json"),
+        r#"{
+  "name": "telemetry-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TypeScript frontend SDK for telemetry pulse frames"
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("packages/telemetry-sdk/src/index.ts"),
+        "// TypeScript telemetry SDK.\nexport const SDK_SCHEMA_VERSION = 1;\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["init"][..],
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-m",
+            "init mixed rust + typescript monorepo",
+        ][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_polyglot_data"),
+        ..Default::default()
+    };
+    let sandbox = Arc::new(
+        LocalSandboxAdapter::new(
+            cfg.data_dir.clone(),
+            cfg.sandbox.clone(),
+            cfg.vsm.forbid_unsafe,
+        )
+        .with_ts_any_policy(cfg.vsm.forbid_ts_any),
+    );
+
+    struct MixedWavefrontLlm {
+        ts_saw_rust_upstream_skeleton: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl hadron_core::LlmPort for MixedWavefrontLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<hadron_core::ModelDescriptor>> {
+            ScriptedMockLlmClient::new(vec![], 0.96).list_models().await
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &hadron_core::RfPromptContext,
+        ) -> hadron_core::Result<hadron_core::RfImpulseResponse> {
+            use hadron_core::{
+                BunchPlan, FileMutation, LanguageKind, ModelRole, PlannedModule, RfImpulseResponse,
+            };
+            use std::path::PathBuf;
+            use std::sync::atomic::Ordering;
+
+            let pkg = ctx.target_package.as_deref().unwrap_or("");
+            match (pkg, ctx.language, ctx.role) {
+                ("telemetry-core", LanguageKind::Rust, ModelRole::SpecArchitect) => {
+                    Ok(RfImpulseResponse {
+                        summary: "Freeze Rust PulseFrame wire struct".into(),
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "Rust PulseFrame encoder".into(),
+                            contract_paths: vec![PathBuf::from("crates/telemetry-core/src/lib.rs")],
+                            modules: vec![PlannedModule {
+                                module_name: "pulse".into(),
+                                matter_paths: vec![PathBuf::from(
+                                    "crates/telemetry-core/src/pulse.rs",
+                                )],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "crates/telemetry-core/tests/pulse_adversarial.rs",
+                                )],
+                                depends_on: vec![],
+                            }],
+                        }),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("crates/telemetry-core/src/lib.rs"),
+                                content: "//! Rust telemetry pulse wire contract.\n\npub mod pulse;\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct PulseFrame {\n    pub seq: u32,\n    pub millivolts: i32,\n}\n\npub fn schema_version() -> u32 {\n    1\n}\n".into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("crates/telemetry-core/src/pulse.rs"),
+                                content: "use crate::PulseFrame;\n\npub fn encode_pulse_wire(_frame: &PulseFrame) -> String {\n    todo!()\n}\n".into(),
+                            },
+                        ],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 310,
+                    })
+                }
+                ("telemetry-core", LanguageKind::Rust, ModelRole::MatterCoder) => {
+                    Ok(RfImpulseResponse {
+                        summary: "Implement Rust encode_pulse_wire".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("crates/telemetry-core/src/pulse.rs"),
+                            content: "use crate::PulseFrame;\n\npub fn encode_pulse_wire(frame: &PulseFrame) -> String {\n    format!(\"PULSE:{}:{}\", frame.seq, frame.millivolts)\n}\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 180,
+                    })
+                }
+                ("telemetry-core", LanguageKind::Rust, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "Rust PulseFrame wire tests".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from(
+                                "crates/telemetry-core/tests/pulse_adversarial.rs",
+                            ),
+                            content: "use telemetry_core::{PulseFrame, pulse::encode_pulse_wire, schema_version};\n\n#[test]\nfn encodes_pulse_wire_and_preserves_version() {\n    assert_eq!(schema_version(), 1);\n    let f = PulseFrame { seq: 9, millivolts: -42 };\n    assert_eq!(encode_pulse_wire(&f), \"PULSE:9:-42\");\n}\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 200,
+                    })
+                }
+                ("telemetry-sdk", LanguageKind::TypeScript, ModelRole::SpecArchitect) => {
+                    if ctx
+                        .upstream_delta_skeletons
+                        .as_deref()
+                        .is_some_and(|s| s.contains("PulseFrame") && s.contains("encode_pulse_wire"))
+                    {
+                        self.ts_saw_rust_upstream_skeleton
+                            .store(true, Ordering::SeqCst);
+                    }
+                    Ok(RfImpulseResponse {
+                        summary: "Freeze TypeScript PulseFrame decoder matching Rust WF0".into(),
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "TypeScript PulseFrame wire parser".into(),
+                            contract_paths: vec![PathBuf::from(
+                                "packages/telemetry-sdk/src/index.ts",
+                            )],
+                            modules: vec![PlannedModule {
+                                module_name: "pulse".into(),
+                                matter_paths: vec![PathBuf::from(
+                                    "packages/telemetry-sdk/src/pulse.ts",
+                                )],
+                                antimatter_paths: vec![PathBuf::from(
+                                    "packages/telemetry-sdk/tests/pulse.adversarial.test.ts",
+                                )],
+                                depends_on: vec![],
+                            }],
+                        }),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("packages/telemetry-sdk/src/index.ts"),
+                                content: "// TypeScript telemetry SDK.\nexport const SDK_SCHEMA_VERSION = 1;\nexport interface PulseFrame {\n  readonly seq: number;\n  readonly millivolts: number;\n}\nexport * from \"./pulse.ts\";\n".into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("packages/telemetry-sdk/src/pulse.ts"),
+                                content: "import type { PulseFrame } from \"./index.ts\";\nexport function decodePulseWire(_raw: string): PulseFrame | null {\n  throw new Error(\"TODO\");\n}\n".into(),
+                            },
+                        ],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 290,
+                    })
+                }
+                ("telemetry-sdk", LanguageKind::TypeScript, ModelRole::MatterCoder) => {
+                    Ok(RfImpulseResponse {
+                        summary: "Implement TypeScript decodePulseWire".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from("packages/telemetry-sdk/src/pulse.ts"),
+                            content: "import type { PulseFrame } from \"./index.ts\";\nexport function decodePulseWire(raw: string): PulseFrame | null {\n  const parts = raw.split(\":\");\n  if (parts.length !== 3 || parts[0] !== \"PULSE\") {\n    return null;\n  }\n  const seq = Number(parts[1]);\n  const millivolts = Number(parts[2]);\n  if (!Number.isInteger(seq) || seq < 0 || !Number.isInteger(millivolts)) {\n    return null;\n  }\n  return { seq, millivolts };\n}\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 210,
+                    })
+                }
+                ("telemetry-sdk", LanguageKind::TypeScript, ModelRole::AntimatterFalsifier) => {
+                    Ok(RfImpulseResponse {
+                        summary: "TypeScript Node 22 tests for PulseFrame wire format".into(),
+                        bunch_plan: None,
+                        files: vec![FileMutation {
+                            path: PathBuf::from(
+                                "packages/telemetry-sdk/tests/pulse.adversarial.test.ts",
+                            ),
+                            content: "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { SDK_SCHEMA_VERSION, decodePulseWire } from \"../src/index.ts\";\n\ntest(\"decodes Rust PULSE wire frame and rejects malformed frames\", () => {\n  assert.equal(SDK_SCHEMA_VERSION, 1);\n  assert.deepEqual(decodePulseWire(\"PULSE:9:-42\"), { seq: 9, millivolts: -42 });\n  assert.equal(decodePulseWire(\"BAD:9:1\"), null);\n});\n".into(),
+                        }],
+                        delete_files: vec![],
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 220,
+                    })
+                }
+                other => panic!("unexpected polyglot wavefront dispatch: {other:?}"),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &hadron_core::CoherenceRequest,
+        ) -> hadron_core::Result<hadron_core::CoherenceVerdict> {
+            Ok(hadron_core::CoherenceVerdict {
+                coherence_score: 0.98,
+                rationale: "Rust WF0 and TypeScript WF1 PulseFrame wire contract aligned".into(),
+                tokens_used: 90,
+            })
+        }
+    }
+
+    let llm = Arc::new(MixedWavefrontLlm {
+        ts_saw_rust_upstream_skeleton: std::sync::atomic::AtomicBool::new(false),
+    });
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let bus = Arc::new(BroadcastEventBus::default());
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+
+    let run_id = uuid::Uuid::new_v4();
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: Some(run_id),
+            task: "Add PulseFrame wire encoder and decoder across telemetry-core and telemetry-sdk"
+                .into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: true,
+            focus_paths: Vec::new(),
+            reaction: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        report.extracted,
+        "Mixed Rust WF0 -> TypeScript WF1 Super-Bunch must extract at Super-LHC: {report:?}"
+    );
+    assert!(
+        llm.ts_saw_rust_upstream_skeleton
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "TypeScript WF1 SpecArchitect must receive Rust WF0 `PulseFrame` upstream_delta_skeletons across TT10!"
+    );
+    assert!(
+        repo_dir
+            .join("crates/telemetry-core/src/pulse.rs")
+            .is_file()
+    );
+    assert!(
+        repo_dir
+            .join("packages/telemetry-sdk/src/pulse.ts")
+            .is_file()
+    );
+
+    let events_path = repo_dir
+        .join(".hadron/runs")
+        .join(run_id.to_string())
+        .join("events.jsonl");
+    let envs = hadron_core::flight::read_flight_events_since(&events_path, 0).unwrap();
+    let dossier = hadron_core::RunDossier::from_envelopes(&envs);
+    assert_eq!(
+        dossier.wavefront_planner_source.as_deref(),
+        Some("rfq_bm25")
+    );
+    let wf_pairs: Vec<(usize, String)> = dossier
+        .wavefronts
+        .iter()
+        .map(|w| (w.wavefront_idx, w.package_name.clone()))
+        .collect();
+    assert_eq!(
+        wf_pairs,
+        vec![
+            (0, "telemetry-core".to_string()),
+            (1, "telemetry-sdk".to_string()),
+        ],
+        "backend_first polyglot_order must schedule Rust telemetry-core in WF0 and TS telemetry-sdk in WF1"
+    );
+    let passed_sum: u32 = dossier.wavefronts.iter().map(|w| w.tests_passed).sum();
+    assert!(
+        passed_sum >= 2,
+        "Wavefront collision suites must pass across both Cargo and Node 22 packages, got {passed_sum}"
+    );
+}

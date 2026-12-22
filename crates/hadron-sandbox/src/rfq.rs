@@ -74,17 +74,60 @@ pub async fn index_workspace(
     // if the caller passed a member subdirectory (`crates/hadron-tui`) whose parent `.git` and root
     // `Cargo.toml` sit one or two directories higher! Walk upward to locate the outermost Cargo
     // workspace root first so Landlock covers the true workspace root.
-    let discovered_root = discover_outermost_cargo_root(workspace_path);
-    if !discovered_root.join("Cargo.toml").is_file()
-        && (workspace_path.join("package.json").is_file()
-            || workspace_path.join("tsconfig.json").is_file())
-    {
-        return build_typescript_single_package_skeleton(
-            workspace_path,
-            task,
-            target_package,
-            focus_paths,
-        );
+    let discovered_root = discover_outermost_repo_root(workspace_path);
+    let non_rust_pkgs = discover_non_rust_packages(&discovered_root);
+    let has_cargo = discovered_root.join("Cargo.toml").is_file();
+
+    // 1. Explicit `--package <wanted>` targeting a TypeScript or Python package in a pure or mixed monorepo!
+    if let Some(wanted) = target_package.map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted_norm = wanted.replace('_', "-");
+        if let Some(pkg) = non_rust_pkgs
+            .iter()
+            .find(|p| p.name == wanted || p.name.replace('_', "-") == wanted_norm)
+        {
+            let is_multi = has_cargo || non_rust_pkgs.len() > 1;
+            return Ok(build_non_rust_skeleton_from_meta(
+                &discovered_root,
+                pkg,
+                is_multi,
+                task,
+                focus_paths,
+            ));
+        }
+    }
+
+    // 2. Direct path inside a specific non-Rust sub-package directory, or pure non-Rust workspace without Cargo.toml!
+    if !workspace_path.join("Cargo.toml").is_file() {
+        let req_canon =
+            std::fs::canonicalize(workspace_path).unwrap_or_else(|_| workspace_path.to_path_buf());
+        for pkg in &non_rust_pkgs {
+            let pkg_abs = if pkg.crate_rel_dir.as_os_str().is_empty() {
+                discovered_root.clone()
+            } else {
+                discovered_root.join(&pkg.crate_rel_dir)
+            };
+            let pkg_canon = std::fs::canonicalize(&pkg_abs).unwrap_or(pkg_abs);
+            if req_canon == pkg_canon && (!has_cargo || !pkg.crate_rel_dir.as_os_str().is_empty()) {
+                let is_multi = has_cargo || non_rust_pkgs.len() > 1;
+                return Ok(build_non_rust_skeleton_from_meta(
+                    &discovered_root,
+                    pkg,
+                    is_multi,
+                    task,
+                    focus_paths,
+                ));
+            }
+        }
+        if !has_cargo && let Some(first_pkg) = non_rust_pkgs.first() {
+            let is_multi = non_rust_pkgs.len() > 1;
+            return Ok(build_non_rust_skeleton_from_meta(
+                &discovered_root,
+                first_pkg,
+                is_multi,
+                task,
+                focus_paths,
+            ));
+        }
     }
 
     let spec = SandboxCommandSpec {
@@ -133,7 +176,7 @@ pub async fn index_workspace(
         return build_fallback_single_crate_skeleton(&ws_root, task, target_package, focus_paths);
     }
 
-    let is_multi_crate_workspace = member_pkgs.len() > 1;
+    let is_multi_crate_workspace = member_pkgs.len() + non_rust_pkgs.len() > 1;
     let selected_pkg = select_target_package(&member_pkgs, workspace_path, task, target_package)?;
 
     let manifest_abs = PathBuf::from(&selected_pkg.manifest_path);
@@ -178,8 +221,9 @@ pub async fn index_workspace(
     Ok(skel)
 }
 
-/// Discovers the full Cargo workspace member dependency DAG (`cargo metadata --no-deps`, `D19`),
-/// recording only normal & build dependencies between workspace members (excluding `dev-dependencies`).
+/// Discovers the full workspace member dependency DAG (`D19` & `D23` Polyglot), unifying
+/// Cargo (`Cargo.toml`), TypeScript (`package.json` / `tsconfig.json`), and Python (`pyproject.toml`)
+/// packages in pure or mixed-language monorepos.
 pub async fn index_workspace_dag(
     workspace_path: &Path,
     shared_target_dir: &Path,
@@ -191,12 +235,13 @@ pub async fn index_workspace_dag(
             workspace_path.display()
         )));
     }
-    let discovered_root = discover_outermost_cargo_root(workspace_path);
-    if !discovered_root.join("Cargo.toml").is_file()
-        && (workspace_path.join("package.json").is_file()
-            || workspace_path.join("tsconfig.json").is_file())
-    {
-        return Ok(build_typescript_workspace_dag(workspace_path));
+    let discovered_root = discover_outermost_repo_root(workspace_path);
+    let non_rust_pkgs = discover_non_rust_packages(&discovered_root);
+    if !discovered_root.join("Cargo.toml").is_file() {
+        return Ok(WorkspaceDag {
+            workspace_root: discovered_root,
+            packages: non_rust_pkgs,
+        });
     }
     let spec = SandboxCommandSpec {
         program: "cargo".to_string(),
@@ -290,6 +335,14 @@ pub async fn index_workspace_dag(
             entry_signature_stub,
         });
     }
+    for nr in discover_non_rust_packages(&ws_root) {
+        if !packages
+            .iter()
+            .any(|p| p.manifest_rel_path == nr.manifest_rel_path || p.name == nr.name)
+        {
+            packages.push(nr);
+        }
+    }
     packages.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(WorkspaceDag {
@@ -377,7 +430,7 @@ fn harvest_package_bm25_signals(
     )
 }
 
-fn discover_outermost_cargo_root(start: &Path) -> PathBuf {
+fn discover_outermost_repo_root(start: &Path) -> PathBuf {
     let canon = std::fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
     let mut cur = if canon.is_file() {
         canon.parent().unwrap_or(&canon).to_path_buf()
@@ -387,16 +440,25 @@ fn discover_outermost_cargo_root(start: &Path) -> PathBuf {
     let mut outermost_manifest_dir = cur.clone();
 
     loop {
-        if cur.join("Cargo.toml").is_file() {
+        let has_manifest = cur.join("Cargo.toml").is_file()
+            || cur.join("package.json").is_file()
+            || cur.join("tsconfig.json").is_file()
+            || cur.join("pyproject.toml").is_file()
+            || cur.join("pnpm-workspace.yaml").is_file();
+        if has_manifest {
             outermost_manifest_dir = cur.clone();
-            if let Ok(txt) = std::fs::read_to_string(cur.join("Cargo.toml"))
-                && txt.contains("[workspace]")
-            {
-                return cur;
-            }
         }
         if cur.join(".git").exists() {
+            if has_manifest || cur.join("crates").is_dir() || cur.join("packages").is_dir() {
+                return cur;
+            }
             return outermost_manifest_dir;
+        }
+        if let Ok(txt) = std::fs::read_to_string(cur.join("Cargo.toml"))
+            && txt.contains("[workspace]")
+            && cur.parent().is_none_or(|p| !p.join(".git").exists())
+        {
+            return cur;
         }
         let Some(parent) = cur.parent() else {
             break;
@@ -607,82 +669,467 @@ fn build_fallback_single_crate_skeleton(
     Ok(skel)
 }
 
-fn build_typescript_single_package_skeleton(
+fn build_non_rust_skeleton_from_meta(
     ws_root: &Path,
+    meta: &WorkspacePackageMeta,
+    is_multi_crate_workspace: bool,
     task: &str,
-    target_package: Option<&str>,
     focus_paths: &[PathBuf],
-) -> Result<RepoSkeleton> {
-    let pkg_json = std::fs::read_to_string(ws_root.join("package.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
-    let pkg_name = target_package
-        .map(str::to_string)
-        .or_else(|| {
-            pkg_json
-                .as_ref()
-                .and_then(|v| v["name"].as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "ts-app".to_string());
-    let entry_rel_path =
-        if ws_root.join("src/index.ts").is_file() || !ws_root.join("src/main.ts").is_file() {
-            PathBuf::from("src/index.ts")
-        } else {
-            PathBuf::from("src/main.ts")
-        };
+) -> RepoSkeleton {
     let mut skel = RepoSkeleton {
         workspace_root: ws_root.to_path_buf(),
-        target_package: pkg_name,
-        crate_rel_dir: PathBuf::new(),
-        language: LanguageKind::TypeScript,
-        target_kind: CrateTargetKind::default(),
+        target_package: meta.name.clone(),
+        crate_rel_dir: meta.crate_rel_dir.clone(),
+        language: meta.language,
+        target_kind: meta.target_kind.clone(),
         is_brownfield: false,
-        is_multi_crate_workspace: false,
-        entry_rel_path,
-        manifest_rel_path: PathBuf::from("package.json"),
+        is_multi_crate_workspace,
+        entry_rel_path: meta.entry_rel_path.clone(),
+        manifest_rel_path: meta.manifest_rel_path.clone(),
         head_files: BTreeMap::new(),
         focus_files: Vec::new(),
         rendered_summary: String::new(),
     };
     populate_skeleton_from_disk(&mut skel, task, focus_paths);
-    Ok(skel)
+    skel
 }
 
-fn build_typescript_workspace_dag(ws_root: &Path) -> WorkspaceDag {
-    let pkg_json = std::fs::read_to_string(ws_root.join("package.json"))
+/// Discovers all TypeScript (`package.json` / `tsconfig.json`) and Python (`pyproject.toml`)
+/// packages inside `ws_root` (at root, 1-level subdirs, and 2-level `packages/*`/`apps/*`/`services/*`
+/// containers), wiring intra-language workspace dependencies and BM25F signals (`D19.1` / `D23`).
+pub(crate) fn discover_non_rust_packages(ws_root: &Path) -> Vec<WorkspacePackageMeta> {
+    let mut candidate_dirs: Vec<PathBuf> = vec![PathBuf::new()];
+    if let Ok(entries) = std::fs::read_dir(ws_root) {
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let fname = e.file_name();
+                let s = fname.to_string_lossy();
+                if matches!(
+                    s.as_ref(),
+                    ".git"
+                        | ".hadron"
+                        | "target"
+                        | "node_modules"
+                        | ".venv"
+                        | "venv"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                        | "tests"
+                        | "src"
+                        | "docs"
+                        | "benchmarks"
+                        | "config"
+                        | "deploy"
+                        | "scripts"
+                ) {
+                    return None;
+                }
+                e.file_type().ok().filter(|ft| ft.is_dir())?;
+                Some(PathBuf::from(fname))
+            })
+            .collect();
+        subdirs.sort();
+        for rel in subdirs {
+            let name_str = rel.to_string_lossy().into_owned();
+            candidate_dirs.push(rel.clone());
+            if matches!(
+                name_str.as_str(),
+                "packages" | "apps" | "services" | "python" | "web" | "clients" | "workers"
+            ) && let Ok(nested) = std::fs::read_dir(ws_root.join(&rel))
+            {
+                let mut nested_dirs: Vec<PathBuf> = nested
+                    .flatten()
+                    .filter_map(|ne| {
+                        let nfname = ne.file_name();
+                        let ns = nfname.to_string_lossy();
+                        if ns.starts_with('.') || ns == "node_modules" {
+                            return None;
+                        }
+                        ne.file_type().ok().filter(|ft| ft.is_dir())?;
+                        Some(rel.join(nfname))
+                    })
+                    .collect();
+                nested_dirs.sort();
+                candidate_dirs.extend(nested_dirs);
+            }
+        }
+    }
+
+    let mut raw_pkgs: Vec<(WorkspacePackageMeta, Vec<String>)> = Vec::new();
+    for rel_dir in candidate_dirs {
+        let abs_dir = if rel_dir.as_os_str().is_empty() {
+            ws_root.to_path_buf()
+        } else {
+            ws_root.join(&rel_dir)
+        };
+        if let Some((ts_meta, ts_deps)) = try_build_ts_package_meta(ws_root, &rel_dir, &abs_dir) {
+            raw_pkgs.push((ts_meta, ts_deps));
+        }
+        if let Some((py_meta, py_deps)) = try_build_py_package_meta(ws_root, &rel_dir, &abs_dir) {
+            raw_pkgs.push((py_meta, py_deps));
+        }
+    }
+
+    let known_names: BTreeMap<String, String> = raw_pkgs
+        .iter()
+        .flat_map(|(m, _)| {
+            [
+                (m.name.clone(), m.name.clone()),
+                (m.name.replace('_', "-"), m.name.clone()),
+            ]
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(raw_pkgs.len());
+    for (mut meta, declared_deps) in raw_pkgs {
+        let mut ws_deps = Vec::new();
+        for dep in declared_deps {
+            let norm = dep.replace('_', "-");
+            if let Some(canon) = known_names.get(&dep).or_else(|| known_names.get(&norm))
+                && canon != &meta.name
+            {
+                ws_deps.push(canon.clone());
+            }
+        }
+        ws_deps.sort();
+        ws_deps.dedup();
+        meta.workspace_deps = ws_deps;
+        out.push(meta);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn try_build_ts_package_meta(
+    ws_root: &Path,
+    crate_rel_dir: &Path,
+    abs_dir: &Path,
+) -> Option<(WorkspacePackageMeta, Vec<String>)> {
+    let has_pkg_json = abs_dir.join("package.json").is_file();
+    let has_tsconfig = abs_dir.join("tsconfig.json").is_file();
+    if !has_pkg_json && !has_tsconfig {
+        return None;
+    }
+
+    let pkg_json = std::fs::read_to_string(abs_dir.join("package.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+
+    let src_rel_dir = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("src")
+    } else {
+        crate_rel_dir.join("src")
+    };
+    let mut ts_files = Vec::new();
+    collect_ext_files_recursive(ws_root, &src_rel_dir, &["ts", "tsx", "mts"], &mut ts_files);
+    ts_files.sort();
+    ts_files.dedup();
+
+    // Skip root `package.json` if it is purely a monorepo `"workspaces"` aggregator with zero `src/*.ts`!
+    let has_workspaces_field = pkg_json
+        .as_ref()
+        .is_some_and(|v| !v["workspaces"].is_null());
+    if has_workspaces_field && ts_files.is_empty() {
+        return None;
+    }
+    // Also skip root `package.json` if a root `Cargo.toml` exists and root has no `.ts` files and no `tsconfig.json`.
+    if crate_rel_dir.as_os_str().is_empty()
+        && ws_root.join("Cargo.toml").is_file()
+        && ts_files.is_empty()
+        && !has_tsconfig
+    {
+        return None;
+    }
+
+    let fallback_name = crate_rel_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("ts-package");
     let name = pkg_json
         .as_ref()
         .and_then(|v| v["name"].as_str())
-        .unwrap_or("ts-package")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_name)
         .to_string();
     let description = pkg_json
         .as_ref()
         .and_then(|v| v["description"].as_str())
         .map(str::to_string);
-    let entry_rel_path = PathBuf::from("src/index.ts");
-    let entry_stub = std::fs::read_to_string(ws_root.join(&entry_rel_path))
-        .ok()
-        .map(|s| crate::ts_driver::extract_ts_head_baseline(&s, &entry_rel_path).signature_stub);
-    WorkspaceDag {
-        workspace_root: ws_root.to_path_buf(),
-        packages: vec![WorkspacePackageMeta {
+
+    let mut declared_deps = Vec::new();
+    if let Some(deps_obj) = pkg_json
+        .as_ref()
+        .and_then(|v| v["dependencies"].as_object())
+    {
+        for k in deps_obj.keys() {
+            declared_deps.push(k.clone());
+        }
+    }
+
+    let entry_file =
+        if abs_dir.join("src/index.ts").is_file() || !abs_dir.join("src/main.ts").is_file() {
+            "src/index.ts"
+        } else {
+            "src/main.ts"
+        };
+    let entry_rel_path = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from(entry_file)
+    } else {
+        crate_rel_dir.join(entry_file)
+    };
+    let manifest_fname = if has_pkg_json {
+        "package.json"
+    } else {
+        "tsconfig.json"
+    };
+    let manifest_rel_path = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from(manifest_fname)
+    } else {
+        crate_rel_dir.join(manifest_fname)
+    };
+
+    let mut exported_symbols = Vec::new();
+    let mut module_stems = Vec::new();
+    let mut crate_doc = None;
+    let mut entry_signature_stub = None;
+
+    for rel in &ts_files {
+        if let Some(stem) = rel.file_stem().and_then(|s| s.to_str())
+            && !matches!(stem, "index" | "main")
+        {
+            module_stems.push(stem.to_string());
+        }
+        let Ok(src) = std::fs::read_to_string(ws_root.join(rel)) else {
+            continue;
+        };
+        let base = crate::ts_driver::extract_ts_head_baseline(&src, rel);
+        if *rel == entry_rel_path {
+            entry_signature_stub = Some(base.signature_stub.clone());
+            let doc_lines: Vec<&str> = src
+                .lines()
+                .take(20)
+                .map(str::trim)
+                .filter(|l| l.starts_with("//") || l.starts_with("/*") || l.starts_with('*'))
+                .map(|l| {
+                    l.trim_start_matches(['/', '*', ' '])
+                        .trim_end_matches("*/")
+                        .trim()
+                })
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !doc_lines.is_empty() {
+                crate_doc = Some(doc_lines.join(" "));
+            }
+        }
+        for sym in base.pub_symbols {
+            let ident = sym.split_whitespace().last().unwrap_or(&sym);
+            if ident != "placeholder" {
+                exported_symbols.push(ident.to_string());
+            }
+        }
+    }
+    exported_symbols.sort();
+    exported_symbols.dedup();
+    module_stems.sort();
+    module_stems.dedup();
+
+    Some((
+        WorkspacePackageMeta {
             name,
             language: LanguageKind::TypeScript,
-            manifest_rel_path: PathBuf::from("package.json"),
-            crate_rel_dir: PathBuf::new(),
+            manifest_rel_path,
+            crate_rel_dir: crate_rel_dir.to_path_buf(),
             entry_rel_path,
             target_kind: CrateTargetKind::default(),
             description,
             workspace_deps: Vec::new(),
-            exported_symbols: Vec::new(),
-            module_stems: Vec::new(),
-            crate_doc: None,
-            entry_signature_stub: entry_stub,
-        }],
+            exported_symbols,
+            module_stems,
+            crate_doc,
+            entry_signature_stub,
+        },
+        declared_deps,
+    ))
+}
+
+fn try_build_py_package_meta(
+    ws_root: &Path,
+    crate_rel_dir: &Path,
+    abs_dir: &Path,
+) -> Option<(WorkspacePackageMeta, Vec<String>)> {
+    let pyproject_path = abs_dir.join("pyproject.toml");
+    if !pyproject_path.is_file() {
+        return None;
     }
+    let raw_toml = std::fs::read_to_string(&pyproject_path).ok()?;
+    let parsed: toml::Value = toml::from_str(&raw_toml).ok()?;
+    let project_tbl = parsed.get("project").and_then(toml::Value::as_table);
+
+    let src_rel_dir = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("src")
+    } else {
+        crate_rel_dir.join("src")
+    };
+    let mut py_files = Vec::new();
+    collect_ext_files_recursive(ws_root, &src_rel_dir, &["py", "pyi"], &mut py_files);
+    py_files.sort();
+    py_files.dedup();
+
+    // Skip pure `uv` workspace root aggregators lacking `[project]` and lacking `src/**/*.py`.
+    if project_tbl.is_none() && py_files.is_empty() {
+        return None;
+    }
+
+    let fallback_name = crate_rel_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("py-package");
+    let name = project_tbl
+        .and_then(|t| t.get("name"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_name)
+        .to_string();
+    let description = project_tbl
+        .and_then(|t| t.get("description"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_string);
+
+    let mut declared_deps = Vec::new();
+    if let Some(deps_arr) = project_tbl
+        .and_then(|t| t.get("dependencies"))
+        .and_then(toml::Value::as_array)
+    {
+        for item in deps_arr {
+            if let Some(spec) = item.as_str() {
+                let pkg_part = spec
+                    .split(['>', '<', '=', '!', '~', '[', ';', ' '])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !pkg_part.is_empty() {
+                    declared_deps.push(pkg_part.to_string());
+                }
+            }
+        }
+    }
+
+    let pkg_snake = name.replace('-', "_");
+    let entry_in_pkg = if abs_dir
+        .join("src")
+        .join(&pkg_snake)
+        .join("__init__.py")
+        .is_file()
+    {
+        PathBuf::from("src").join(&pkg_snake).join("__init__.py")
+    } else if let Some(existing_sub_init) = discover_single_src_subpackage_init(abs_dir) {
+        existing_sub_init
+    } else if abs_dir.join("src/__init__.py").is_file() {
+        PathBuf::from("src/__init__.py")
+    } else {
+        PathBuf::from("src").join(&pkg_snake).join("__init__.py")
+    };
+    let entry_rel_path = if crate_rel_dir.as_os_str().is_empty() {
+        entry_in_pkg
+    } else {
+        crate_rel_dir.join(entry_in_pkg)
+    };
+    let manifest_rel_path = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("pyproject.toml")
+    } else {
+        crate_rel_dir.join("pyproject.toml")
+    };
+
+    let mut exported_symbols = Vec::new();
+    let mut module_stems = Vec::new();
+    let mut crate_doc = None;
+    let mut entry_signature_stub = None;
+
+    for rel in &py_files {
+        if let Some(stem) = rel.file_stem().and_then(|s| s.to_str())
+            && stem != "__init__"
+        {
+            module_stems.push(stem.to_string());
+        }
+        let Ok(src) = std::fs::read_to_string(ws_root.join(rel)) else {
+            continue;
+        };
+        let base = crate::py_driver::extract_py_head_baseline(&src, rel);
+        if *rel == entry_rel_path {
+            entry_signature_stub = Some(base.signature_stub.clone());
+            if let Some(doc) = extract_leading_py_docstring(&src) {
+                crate_doc = Some(doc);
+            }
+        }
+        for sym in base.pub_symbols {
+            let ident = sym
+                .strip_prefix("__all__:")
+                .or_else(|| sym.split_whitespace().last())
+                .unwrap_or(&sym);
+            if ident != "placeholder" {
+                exported_symbols.push(ident.to_string());
+            }
+        }
+    }
+    exported_symbols.sort();
+    exported_symbols.dedup();
+    module_stems.sort();
+    module_stems.dedup();
+
+    Some((
+        WorkspacePackageMeta {
+            name,
+            language: LanguageKind::Python,
+            manifest_rel_path,
+            crate_rel_dir: crate_rel_dir.to_path_buf(),
+            entry_rel_path,
+            target_kind: CrateTargetKind::default(),
+            description,
+            workspace_deps: Vec::new(),
+            exported_symbols,
+            module_stems,
+            crate_doc,
+            entry_signature_stub,
+        },
+        declared_deps,
+    ))
+}
+
+fn discover_single_src_subpackage_init(abs_dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(abs_dir.join("src")).ok()?;
+    let mut found = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() && p.join("__init__.py").is_file() {
+            found.push(PathBuf::from("src").join(e.file_name()).join("__init__.py"));
+        }
+    }
+    found.sort();
+    (found.len() == 1).then(|| found.remove(0))
+}
+
+fn extract_leading_py_docstring(src: &str) -> Option<String> {
+    let trimmed = src.trim_start();
+    for quote in ["\"\"\"", "'''"] {
+        if let Some(after) = trimmed.strip_prefix(quote)
+            && let Some(end) = after.find(quote)
+        {
+            let doc = after[..end]
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !doc.is_empty() {
+                return Some(doc);
+            }
+        }
+    }
+    None
 }
 
 fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths: &[PathBuf]) {
@@ -711,6 +1158,30 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
                 continue;
             };
             let base = crate::ts_driver::extract_ts_head_baseline(&src, &rel);
+            skel.head_files.insert(rel, base);
+        }
+    } else if skel.language == LanguageKind::Python {
+        let mut py_files = Vec::new();
+        collect_ext_files_recursive(
+            &skel.workspace_root,
+            &src_root,
+            &["py", "pyi"],
+            &mut py_files,
+        );
+        collect_ext_files_recursive(
+            &skel.workspace_root,
+            &tests_root,
+            &["py", "pyi"],
+            &mut py_files,
+        );
+        py_files.sort();
+        py_files.dedup();
+        for rel in py_files {
+            let full = skel.workspace_root.join(&rel);
+            let Ok(src) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            let base = crate::py_driver::extract_py_head_baseline(&src, &rel);
             skel.head_files.insert(rel, base);
         }
     } else {
@@ -751,7 +1222,12 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
         .head_files
         .values()
         .flat_map(|b| &b.pub_symbols)
-        .filter(|s| s.as_str() != "fn placeholder" && s.as_str() != "export placeholder")
+        .filter(|s| {
+            !matches!(
+                s.as_str(),
+                "fn placeholder" | "export placeholder" | "def placeholder"
+            )
+        })
         .count();
 
     skel.is_brownfield = src_file_count >= 2

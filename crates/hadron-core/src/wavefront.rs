@@ -5,6 +5,7 @@
 //! transitive intermediate crates cleanly, rejecting dependency cycles, and distinguishing
 //! [`CrateTargetKind::Lib`] from [`CrateTargetKind::BinOnly`].
 
+use crate::config::{PolyglotOrder, PolyglotWorkspaceConfig};
 use crate::error::{HadronError, Result};
 use crate::model::LanguageKind;
 use serde::{Deserialize, Serialize};
@@ -290,6 +291,104 @@ pub fn plan_kahn_wavefronts(
         package_scores: BTreeMap::new(),
         planner_source: None,
     })
+}
+
+/// Applies explicit cross-language `[workspace.polyglot] edges = [["upstream", "downstream"]]`
+/// (`D23`) into `dag.packages[*].workspace_deps` prior to BM25 closure and Kahn topological sorting.
+pub fn apply_polyglot_config_edges(
+    dag: &mut WorkspaceDag,
+    polyglot: &PolyglotWorkspaceConfig,
+) -> Result<()> {
+    for [raw_up, raw_down] in &polyglot.edges {
+        if raw_up.trim().is_empty() || raw_down.trim().is_empty() {
+            continue;
+        }
+        let up = dag.resolve_package_name(raw_up)?;
+        let down = dag.resolve_package_name(raw_down)?;
+        if up == down {
+            return Err(HadronError::Config(format!(
+                "[workspace.polyglot] self-edge on package '{up}' is invalid"
+            )));
+        }
+        if let Some(pkg) = dag.packages.iter_mut().find(|p| p.name == down)
+            && !pkg.workspace_deps.contains(&up)
+        {
+            pkg.workspace_deps.push(up);
+            pkg.workspace_deps.sort();
+            pkg.workspace_deps.dedup();
+        }
+    }
+    Ok(())
+}
+
+/// Under `--wavefront auto` with `polyglot_order = "backend_first"` (`D23`), orders co-selected
+/// backend (`Rust` / `Python`) packages in an earlier wavefront than `TypeScript` frontend/SDK
+/// packages so backend wire contracts flow across `TT10` as `upstream_delta_skeletons`.
+pub fn apply_polyglot_auto_backend_first(
+    dag: &mut WorkspaceDag,
+    selected_raw: &[String],
+    polyglot: &PolyglotWorkspaceConfig,
+) {
+    if polyglot.polyglot_order != PolyglotOrder::BackendFirst {
+        return;
+    }
+    let mut selected_canon = BTreeSet::new();
+    for raw in selected_raw {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(c) = dag.resolve_package_name(part) {
+                selected_canon.insert(c);
+            }
+        }
+    }
+    let backends: Vec<String> = dag
+        .packages
+        .iter()
+        .filter(|p| {
+            selected_canon.contains(&p.name)
+                && matches!(p.language, LanguageKind::Rust | LanguageKind::Python)
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    let frontends: Vec<String> = dag
+        .packages
+        .iter()
+        .filter(|p| selected_canon.contains(&p.name) && p.language == LanguageKind::TypeScript)
+        .map(|p| p.name.clone())
+        .collect();
+    if backends.is_empty() || frontends.is_empty() {
+        return;
+    }
+
+    let mut direct_deps: BTreeMap<String, BTreeSet<String>> = dag
+        .packages
+        .iter()
+        .map(|p| {
+            (
+                p.name.clone(),
+                p.workspace_deps.iter().cloned().collect::<BTreeSet<_>>(),
+            )
+        })
+        .collect();
+
+    for fe in &frontends {
+        for be in &backends {
+            // Never introduce a cycle if an explicit edge already ordered `fe -> be`.
+            let be_upstreams = compute_reachable_upstreams(be, &direct_deps);
+            if be_upstreams.contains(fe) {
+                continue;
+            }
+            if let Some(pkg) = dag.packages.iter_mut().find(|p| &p.name == fe)
+                && !pkg.workspace_deps.contains(be)
+            {
+                pkg.workspace_deps.push(be.clone());
+                pkg.workspace_deps.sort();
+                pkg.workspace_deps.dedup();
+            }
+            if let Some(set) = direct_deps.get_mut(fe) {
+                set.insert(be.clone());
+            }
+        }
+    }
 }
 
 /// Output of the zero-LLM `D19.1` multi-field BM25 `--wavefront auto` package selector (`< 50 ms`).

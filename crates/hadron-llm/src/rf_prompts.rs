@@ -98,6 +98,8 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
 
     let system = if ctx.language == LanguageKind::TypeScript {
         build_typescript_system_prompt(ctx, &src_prefix, &tests_prefix)
+    } else if ctx.language == LanguageKind::Python {
+        build_python_system_prompt(ctx, &src_prefix, &tests_prefix)
     } else {
         match ctx.role {
         ModelRole::SpecArchitect => {
@@ -259,6 +261,15 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
                      plus 2–3 cohesive single-depth child files `{src_prefix}/{stem}/<child>.ts` (keep EVERY file strictly below {target_child_loc} LOC!). \
                      NEVER create `{src_prefix}/{stem}/index.ts` (banned against path shadowing!). \
                      You may reap obsolete child files under `{src_prefix}/{stem}/*.ts` via `\"delete_files\": []`.\n",
+                    ctx.diff_line_cap
+                ));
+            } else if ctx.language == LanguageKind::Python {
+                user.push_str(&format!(
+                    "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
+                     Split `{stem}.py` NOW into a lean facade `{stem}.py` re-exporting from 2–3 cohesive single-depth child files under \
+                     `_<stem>/<child>.py` (note the REQUIRED leading underscore `_` on the child directory `_`+`{stem}`, and NEVER create \
+                     `_<stem>/__init__.py` or unprefixed `{stem}/` — banned against Python package/module shadowing! Keep EVERY file strictly \
+                     below {target_child_loc} LOC!). You may reap obsolete child files under `_<stem>/*.py` via `\"delete_files\": []`.\n",
                     ctx.diff_line_cap
                 ));
             } else {
@@ -436,6 +447,46 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
 ```
 "#
             ));
+        } else if ctx.language == LanguageKind::Python {
+            let py_entry = ctx
+                .contract_files
+                .keys()
+                .next()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| format!("{src_prefix}/__init__.py"));
+            let py_dir = Path::new(&py_entry)
+                .parent()
+                .map(|p| p.display().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| src_prefix.clone());
+            user.push_str(&format!(
+                r#"
+## Required JSON Output Schema
+```json
+{{
+  "summary": "Brief 1-sentence technical summary of Python contract architecture",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "bunch_plan": {{
+    "goal_summary": "Concise architectural summary",
+    "contract_paths": ["{py_entry}"],
+    "modules": [
+      {{
+        "module_name": "module_a",
+        "matter_paths": ["{py_dir}/module_a.py"],
+        "antimatter_paths": ["{tests_prefix}/test_module_a_adversarial.py"],
+        "depends_on": []
+      }}
+    ]
+  }},
+  "files": [
+    {{ "path": "{py_entry}", "content": "from dataclasses import dataclass\nfrom .module_a import run_example\n\n@dataclass(frozen=True)\nclass Example:\n    id: str\n\n__all__ = [\"Example\", \"run_example\"]\n" }},
+    {{ "path": "{py_dir}/module_a.py", "content": "from __future__ import annotations\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import Example\n\ndef run_example(_item: Example) -> str:\n    raise NotImplementedError(\"TODO\")\n" }}
+  ]
+}}
+```
+"#
+            ));
         } else {
             user.push_str(&format!(
                 r#"
@@ -582,6 +633,113 @@ fn build_typescript_system_prompt(
             "You are Hadron-RS VSM System 4 Architect (TypeScript Stagnation Pivot). Re-architect the `contract_files` \
              and `bunch_plan` using Node 22 erasable TypeScript (`import type`, explicit `.ts` imports, zero `any`) to break \
              the coupling or contract deadlock documented in the failure memories. Respond ONLY with a single JSON object."
+                .to_string()
+        }
+        ModelRole::CoherenceCritic => {
+            "You are Hadron-RS CoherenceCritic. Score alignment with user intent."
+                .to_string()
+        }
+    }
+}
+
+fn build_python_system_prompt(
+    ctx: &RfPromptContext,
+    src_prefix: &str,
+    tests_prefix: &str,
+) -> String {
+    let py_entry = ctx
+        .contract_files
+        .keys()
+        .next()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| format!("{src_prefix}/__init__.py"));
+    let py_pkg_dir = Path::new(&py_entry)
+        .parent()
+        .map(|p| p.display().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| src_prefix.to_string());
+    let import_pkg = match Path::new(&py_pkg_dir).file_name().and_then(|n| n.to_str()) {
+        Some("src") => "src".to_string(),
+        Some(other) if !other.is_empty() => other.replace('-', "_"),
+        _ => ctx
+            .target_package
+            .as_deref()
+            .unwrap_or("app")
+            .replace('-', "_"),
+    };
+
+    match ctx.role {
+        ModelRole::SpecArchitect => {
+            if ctx.repo_skeleton_summary.is_some() {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Brownfield Python RFQ Injector Mode, D16/D23). \
+                     You are injecting a cohesive feature slice into an EXISTING Python package (`{import_pkg}`, contract entry `{py_entry}`). \
+                     CRITICAL S3* INVARIANT (`AmbientSymbolDeletion`): NEVER delete, rename, or remove any pre-existing public function, \
+                     class, `__all__` export, or import in `{py_entry}` or any existing file! Keep 100% of existing code in `{py_entry}` \
+                     intact and append shared contract `@dataclass`/`Protocol` types + `from .<slice> import ...` re-exports \
+                     (`contract_paths: [\"{py_entry}\"]`). Put type-annotated `raise NotImplementedError(\"TODO\")` function/method stubs \
+                     in a NEW `{py_pkg_dir}/<slice>.py` (`matter_paths: [\"{py_pkg_dir}/<slice>.py\"]`, avoiding circular imports or using \
+                     `TYPE_CHECKING`), and assign `{tests_prefix}/test_<slice>_adversarial.py` \
+                     (`antimatter_paths: [\"{tests_prefix}/test_<slice>_adversarial.py\"]`). Ensure zero `ruff` warnings (no unused imports!), \
+                     zero `# noqa` / `# type: ignore`, and never touch `pyproject.toml`. Respond ONLY with a single valid JSON object."
+                )
+            } else {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Python 3.14 Mode, D23). Produce a clean, `ruff`-warning-free Python \
+                     Neutral ContractParticle plus a `bunch_plan` decomposing 1 to 2 cohesive modules. Put shared `@dataclass` / `Protocol` / \
+                     exception types, docstrings, `__all__`, and `from .<name> import ...` re-exports in `{py_entry}` \
+                     (`contract_paths: [\"{py_entry}\"]`), and put each module's type-annotated function/class stubs \
+                     (`raise NotImplementedError(\"TODO\")` in bodies, prefixing unused params with `_`) in `{py_pkg_dir}/<name>.py` \
+                     (`matter_paths: [\"{py_pkg_dir}/<name>.py\"]`, `antimatter_paths: [\"{tests_prefix}/test_<name>_adversarial.py\"]`). \
+                     Ensure zero circular runtime imports (put shared contract dataclasses in `{py_entry}` or guard type-only back-imports \
+                     with `if TYPE_CHECKING:`), zero unused imports (`ruff F401`), and never touch `pyproject.toml`. \
+                     Respond ONLY with a single valid JSON object."
+                )
+            }
+        }
+        ModelRole::MatterCoder => format!(
+            "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Language: Python 3.14, Ring: {}). \
+             Implement production Python code strictly inside your `owned_files` to satisfy the read-only `contract_files` \
+             with zero `raise NotImplementedError` / `pass` / `...` stubs (except inside `Protocol`/`@abstractmethod`), \
+             zero `# noqa` / `# type: ignore` / `# pyright: ignore` suppressions, zero `eval` / `exec` / `ctypes`, and \
+             zero `ruff` lint warnings (remove all unused imports & unused variables!). Keep total diff within ~{} lines. \
+             Only if a frozen contract signature directly contradicts the Task Goal, set `contract_amendment_requested` to a \
+             concise 1-sentence petition (`Symbol: rationale`, no code). Respond ONLY with a single JSON object.",
+            ctx.ring.as_str(),
+            ctx.diff_line_cap
+        ),
+        ModelRole::AntimatterFalsifier => format!(
+            "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter, Language: Python 3.14, D3-Blind). \
+             You NEVER see Matter's implementation code. Write focused, high-signal adversarial Python tests (~100–220 lines) \
+             strictly inside your `owned_files` (`{tests_prefix}/test_*.py`) using standard-library `import unittest` \
+             (`class Test...(unittest.TestCase):` with `self.assertEqual` / `self.assertRaises` so both `unittest` and `pytest` \
+             execute every test cleanly!), importing the public contract from `{import_pkg}` (`PYTHONPATH=src:.` is active). \
+             NEVER use `@unittest.skip`, `@pytest.mark.skip`, `@pytest.mark.xfail`, `# noqa`, `assert True`, or unused imports \
+             (`ruff F401`). Respond ONLY with a single valid JSON object."
+        ),
+        ModelRole::Healer => {
+            if ctx.polarity == Polarity::Antimatter {
+                "You are Hadron-RS Antimatter HealerAgent (D3-Blind Python Test Audit & Ruff Polish Lane, D14.1/D23). \
+                 You NEVER see Matter's implementation code. Audit the diagnostics below against `Read-Only Contract Files` and \
+                 fix any test-side runtime faults, invalid assumptions not guaranteed by `contract_files`, or `ruff` lint warnings \
+                 (e.g. `F401` unused imports) in your `owned_files` (`tests/*`) — NEVER add `# noqa`, `@unittest.skip`, \
+                 `@pytest.mark.skip`, or drop assertion count below baseline. If your tests strictly reflect `contract_files`, \
+                 set `\"contract_compliant\": true` and `\"files\": []`. Respond ONLY with a single JSON object."
+                    .to_string()
+            } else {
+                "You are Hadron-RS HealerAgent (Python Adaptive Immune Quarantine & Ruff Polish Lane, D14.1/D23). \
+                 Perform a minimal surgical repair on `owned_files` to eliminate every Python runtime, `ruff`, `S3*`, or collision \
+                 test failure below without using `# noqa`, `# type: ignore`, `eval`, or `exec`, while obeying `Read-Only Contract Files`. \
+                 If your `owned_files` ALREADY strictly satisfy every invariant in `Read-Only Contract Files` and the failure stems \
+                 from an invalid black-box test assumption, set `\"contract_compliant\": true` and `\"files\": []`. \
+                 Respond ONLY with a single JSON object."
+                    .to_string()
+            }
+        }
+        ModelRole::System4Architect => {
+            "You are Hadron-RS VSM System 4 Architect (Python Stagnation Pivot). Re-architect the `contract_files` \
+             and `bunch_plan` with clean, circular-import-free Python 3.14 types and zero `ruff` warnings to break \
+             the contract deadlock documented in the failure memories. Respond ONLY with a single JSON object."
                 .to_string()
         }
         ModelRole::CoherenceCritic => {

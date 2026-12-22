@@ -635,7 +635,7 @@ pub(crate) async fn probe_typescript_doctor_row(
     }
 }
 
-async fn probe_python_doctor_row(workspace_hint: Option<&Path>) -> LanguageDoctorRow {
+pub(crate) async fn probe_python_doctor_row(workspace_hint: Option<&Path>) -> LanguageDoctorRow {
     let py = probe_path_or_local(
         workspace_hint.map(|w| w.join(".venv/bin/python")),
         "python3",
@@ -680,8 +680,8 @@ async fn probe_python_doctor_row(workspace_hint: Option<&Path>) -> LanguageDocto
 
     LanguageDoctorRow {
         language: LanguageKind::Python,
-        ast_status: "ruff_python_parser (pure Rust, staged S37)".to_string(),
-        ast_ready: false,
+        ast_status: "ruff_python_parser 0.0.20 (pure Rust, active)".to_string(),
+        ast_ready: true,
         runtime_status: parts.join(" | "),
         runtime_ready,
     }

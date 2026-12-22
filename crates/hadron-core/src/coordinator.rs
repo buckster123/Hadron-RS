@@ -262,10 +262,14 @@ impl OrganismCoordinator {
                     });
                 }
 
-                // Multi-bunch Cross-Crate Wavefront Planning (`D19` & `D19.1`):
+                // Multi-bunch Cross-Crate Wavefront Planning (`D19`, `D19.1`, & `D23` Polyglot):
                 if requested_packages.len() >= 2 || req.wavefront_auto {
-                    let dag = self.sandbox.index_workspace_dag(&req.workspace_path).await?;
+                    let mut dag = self.sandbox.index_workspace_dag(&req.workspace_path).await?;
                     if !dag.packages.is_empty() {
+                        crate::wavefront::apply_polyglot_config_edges(
+                            &mut dag,
+                            &self.config.workspace.polyglot,
+                        )?;
                         let max_wf_crates = self.config.vsm.max_wavefront_crates.max(1);
                         let mut sub_task_briefs = BTreeMap::new();
                         let mut planner_tokens = 0u64;
@@ -365,6 +369,13 @@ impl OrganismCoordinator {
                             vec![dag.packages[0].name.clone()]
                         };
 
+                        if requested_packages.is_empty() && req.wavefront_auto {
+                            crate::wavefront::apply_polyglot_auto_backend_first(
+                                &mut dag,
+                                &selected_raw,
+                                &self.config.workspace.polyglot,
+                            );
+                        }
                         let mut super_plan =
                             plan_kahn_wavefronts(&dag, &selected_raw, sub_task_briefs)?;
                         super_plan.package_scores = package_scores;
@@ -5287,7 +5298,11 @@ impl OrganismCoordinator {
                 let ws_scope = SandboxPackageScope {
                     target_package: None,
                     crate_rel_dir: PathBuf::new(),
-                    language: crate::model::LanguageKind::Rust,
+                    language: wf
+                        .packages
+                        .first()
+                        .map(|p| p.language)
+                        .unwrap_or(crate::model::LanguageKind::Rust),
                     target_kind: crate::wavefront::CrateTargetKind::default(),
                     is_brownfield: !all_head_files.is_empty(),
                     is_multi_crate_workspace: true,
@@ -6266,7 +6281,7 @@ fn render_upstream_delta_skeletons(
         let mut changed_sources = BTreeMap::new();
         for (rel, bytes) in &stage.delta_files {
             if rel.starts_with(&src_root)
-                && rel.extension().is_some_and(|e| e == "rs")
+                && crate::model::LanguageKind::from_path(rel).is_some()
                 && (!stage.skeleton.head_files.contains_key(rel)
                     || stage.touched_paths.contains(rel)
                     || stage.contract_files.contains_key(rel))
@@ -6280,15 +6295,36 @@ fn render_upstream_delta_skeletons(
         if stubs.is_empty() {
             continue;
         }
-        out.push_str(&format!(
-            "### Upstream Crate `{}` (`use {}::...;`)\n",
-            pkg_name,
-            pkg_name.replace('-', "_")
-        ));
+        let (header, fence) = match stage.skeleton.language {
+            crate::model::LanguageKind::Rust => (
+                format!(
+                    "### Upstream Rust Crate `{}` (`use {}::...;` / JSON wire types)\n",
+                    pkg_name,
+                    pkg_name.replace('-', "_")
+                ),
+                "rust",
+            ),
+            crate::model::LanguageKind::TypeScript => (
+                format!("### Upstream TypeScript Package `{pkg_name}`\n"),
+                "ts",
+            ),
+            crate::model::LanguageKind::Python => (
+                format!(
+                    "### Upstream Python Package `{}` (`import {}` / wire types)\n",
+                    pkg_name,
+                    pkg_name.replace('-', "_")
+                ),
+                "python",
+            ),
+            crate::model::LanguageKind::Go => {
+                (format!("### Upstream Go Module `{pkg_name}`\n"), "go")
+            }
+        };
+        out.push_str(&header);
         for (rel, stub) in stubs {
             if !stub.trim().is_empty() {
                 out.push_str(&format!(
-                    "#### `{}`\n```rust\n{}\n```\n",
+                    "#### `{}`\n```{fence}\n{}\n```\n",
                     rel.display(),
                     stub.trim()
                 ));
@@ -6732,8 +6768,11 @@ fn read_existing_files(root: &Path, rel_paths: &[PathBuf]) -> BTreeMap<PathBuf, 
                     .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                     .map(|e| e.path())
                     .filter(|p| {
-                        p.extension().and_then(|ext| ext.to_str()) == Some("rs")
-                            && p.file_stem().and_then(|s| s.to_str()) != Some("mod")
+                        crate::model::LanguageKind::from_path(p).is_some()
+                            && !matches!(
+                                p.file_stem().and_then(|s| s.to_str()),
+                                Some("mod" | "index" | "__init__")
+                            )
                     })
                     .collect();
                 children.sort();
