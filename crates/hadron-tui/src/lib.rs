@@ -6,7 +6,10 @@
 pub mod runner;
 pub mod ui;
 
-pub use runner::{run_inline_tui, run_static_snapshot_tui, run_top_attach, run_top_replay};
+pub use runner::{
+    run_inline_tui, run_static_snapshot_tui, run_top_attach, run_top_attach_following,
+    run_top_replay,
+};
 pub use ui::{FocusedPane, HudModeKind, HudViewState, ReplayUiInfo, render_hud};
 
 /// Renders a single headless 4-pane Synchrotron HUD frame to a plain text string (`width × height`)

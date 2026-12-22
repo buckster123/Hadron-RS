@@ -180,6 +180,43 @@ fn write_latest_pointer(runs_dir: &Path, ptr: &LatestFlightPointer) {
     }
 }
 
+/// Atomically updates `latest.json` + `latest.jsonl` inside `observer_runs_dir` to point at an
+/// active trial's `target_events_path` (e.g. `hadron bench`) without creating `<run_id>` directories
+/// inside `observer_runs_dir` (preserving clean `hadron leaderboard` / `hadron digest` history while
+/// letting `hadron top` and `hadron viz` attach live with zero extra flags).
+pub fn publish_external_latest_pointer(
+    observer_runs_dir: &Path,
+    run_id: Uuid,
+    workspace_path: &Path,
+    target_events_path: &Path,
+) {
+    if std::fs::create_dir_all(observer_runs_dir).is_err() {
+        return;
+    }
+    update_latest_symlink(observer_runs_dir, target_events_path);
+    let ptr = LatestFlightPointer {
+        run_id,
+        workspace_path: workspace_path.to_path_buf(),
+        workspace_events_path: None,
+        data_events_path: target_events_path.to_path_buf(),
+        updated_at: Utc::now(),
+    };
+    write_latest_pointer(observer_runs_dir, &ptr);
+}
+
+/// When `runs_dir/latest.json` points into an external benchmark `runs` directory (`.../bench_data/runs/<id>/events.jsonl`),
+/// returns that external `runs` directory so `hadron viz` and `hadron top --replay <id>` can inspect all trials in the suite.
+pub fn external_runs_dir_from_latest(runs_dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(runs_dir.join("latest.json")).ok()?;
+    let ptr: LatestFlightPointer = serde_json::from_str(&raw).ok()?;
+    let ext_runs = ptr.data_events_path.parent()?.parent()?.to_path_buf();
+    if ext_runs != runs_dir && ext_runs.is_dir() {
+        Some(ext_runs)
+    } else {
+        None
+    }
+}
+
 /// Non-blocking incremental JSONL tail reader that safely ignores incomplete trailing lines
 /// while an external process is mid-write.
 #[derive(Debug)]
@@ -278,14 +315,22 @@ pub fn resolve_flight_jsonl_path(
             return Ok(direct.join("events.jsonl"));
         }
 
-        let mut search_roots = Vec::new();
+        let mut base_roots = Vec::new();
         if let Some(ws) = workspace {
-            search_roots.push(ws.join(".hadron").join("runs"));
+            base_roots.push(ws.join(".hadron").join("runs"));
         }
         if let Ok(cwd) = std::env::current_dir() {
-            search_roots.push(cwd.join(".hadron").join("runs"));
+            base_roots.push(cwd.join(".hadron").join("runs"));
         }
-        search_roots.push(data_dir.join("runs"));
+        base_roots.push(data_dir.join("runs"));
+
+        let mut search_roots = Vec::with_capacity(base_roots.len() * 2);
+        for r in base_roots {
+            if let Some(ext) = external_runs_dir_from_latest(&r) {
+                search_roots.push(ext);
+            }
+            search_roots.push(r);
+        }
 
         for root in search_roots {
             let exact = root.join(target).join("events.jsonl");

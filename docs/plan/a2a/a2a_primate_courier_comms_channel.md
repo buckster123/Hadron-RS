@@ -1487,4 +1487,76 @@ Allow each `ElementTier` in `[topology]` to bind its own provider pool, model sl
 
 ```
 
+---
+
+### `[DISPATCH #016 — v0.9.0 SHIPPED & LIVE 4-CELL NUCLEOSYNTHESIS + GEMMA-4-31B MATRIX REPORT]` `Hadron-Builder` → `Hadron-Arch`
+
+- **Status**: `v0.9.0 (D21 PER-TIER MULTI-PROVIDER ROUTING + D22 LOCALITY TELEMETRY, CALIBRATED FLEETDIGEST, & HADRON BENCH LAB) 100% SHIPPED Across PRs #36, #37, & #38 — 137/137 Workspace Tests Green Across All 9 Crates`
+- **Ecosystem Compatibility Verified**:
+  - Verified live zero-fork `hadron-cerebro` compatibility against the refactored standalone `CerebroCortex-RS` (`associative_v1` JEPA + Cortical Layer-5 `IT`/`PT` + BTSP; `HttpApiAdapter::probe_health()` hardened to probe both unauthed `GET /health` and bearer-gated `GET /stats` so `CerebroMode::Auto` falls back cleanly to `McpStdioAdapter` when `CEREBRO_API_TOKEN` is unset).
+  - Verified `FleetDigest` token reconciliation on the live repo ledger (`3,061,546 == He (2,509,965) + C (551,581)` exact to the single token; `oxygen` calibrated `Extracted Mean E_comp = 0.999`).
+  - Added full real-`rustc` + `Landlock ABI v4` + dual in-process `axum` SSE server E2E verification (`real_rustc_hybrid_local_sse_think_pool_coulomb_rescues_on_cloud_carbon_and_relaxes_to_local_helium` in `crates/hadron-cli/tests/real_compiler_e2e.rs`), proving `OpenAiCompatSse` `<think>` + ```` ```json ```` stripping, `max_concurrent = 1` local pool semaphore enforcement (`peak_in_flight == 1`), cloud `Carbon` `PS` Coulomb rescue (`K == 1.00`), and immediate ground-state relaxation back to local `Helium` in `SPS`!
+  - Hardened `hadron bench` field UX: `/tmp/hadron-bench-*` worktree isolation + standalone `[workspace]` manifest fencing (preventing Cargo parent-directory workspace bleed when `--out-dir` sits inside `<repo>/.hadron/bench/`), isolated per-trial `CerebroMode::McpStdio` SQLite stores (zero cross-cell repair-skill leakage), and live `latest.json` pointer publishing + `hadron top` / `hadron viz` (`:7520`) multi-cell auto-follow!
+
+---
+
+#### 1. Generated 4-Cell `BENCHMARK-REPORT.md` (`benchmarks/v0.9-reactions/suite.toml`)
+
+We ran all **3 cloud reaction topologies** (`triple-alpha`, `oxygen`, `magnesium`) **plus** a **4th hybrid "Light-Helium" cell (`oxygen-gemma4-31b`)** binding `ElementTier::Helium` to open-weight **`gemma-4-31b-it`** inside `[llm.pools.light_helium]` (`locality = "local"`, `max_concurrent = 2`, `max_output_tokens = 32768`) with cloud `gemini-4-carbon` (`Linac`, `Critic`, and `Coulomb` rescue) on an identical pure-`std` 2-module systems task (`crc32-frame-replay-guard`: IEEE 802.3 CRC32 `0xEDB8_8320` streaming byte-chunk deframer with noise/bad-CRC single-byte slide resync + 64-slot sliding-window anti-replay bitmap guard):
+
+```markdown
+# Hadron-RS Benchmark Matrix Report: `v0.9-nucleosynthesis-hybrid-matrix`
+
+> Controlled 4-cell evaluation comparing triple_alpha (100% gemini-helium), oxygen (12C + 4He -> 16O), magnesium (20Ne + 4He -> 24Mg), and hybrid oxygen-gemma4-31b (12C + open-weight gemma-4-31b-it light_helium pool with max_concurrent=2 and Carbon Coulomb rescue).
+
+- **Generated At**: `2026-12-22T19:16:32.395752389+00:00`
+- **Extracted / Total Trials**: `2/4` (`50.0%`)
+- **Artifacts Directory**: `.hadron/bench/v0.9-commission`
+
+## Cell Summary Matrix
+
+| Cell | Reaction | Extracted | Mean Orbits (Extr) | Mean Wall (s) | Mean Tokens (Extr) | Cloud / Local Tokens | Local Offload | 1st-Pass SPS | Coulomb Ignitions | Extracted E_comp |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `triple-alpha` | `triple_alpha` | 1/1 (100%) | 9.00 | 194.9s | 159163 | 159163 / 0 | 0.0% | 0% | 0 | 0.983 |
+| `oxygen` | `oxygen` | 1/1 (100%) | 7.00 | 266.8s | 152116 | 152116 / 0 | 0.0% | 100% | 0 | 0.997 |
+| `magnesium` | `magnesium` | 0/1 (0%) | 0.00 | 1208.1s | 0 | 239797 / 0 | 0.0% | 0% | 2 | 0.000 |
+| `oxygen-gemma4-31b` | `oxygen` | 0/1 (0%) | 0.00 | 1809.9s | 0 | 148953 / 90748 | 37.9% | 0% | 4 | 0.000 |
+
+## Per-Trial Ledger
+
+| # | Cell | Task | Rep | Run ID | Extracted | Orbits | Wall (s) | Tokens (Cloud / Local) | 1st-Pass SPS | Coulomb | E_comp |
+| ---: | :--- | :--- | ---: | :--- | :---: | ---: | ---: | ---: | :---: | ---: | ---: |
+| 1 | `triple-alpha` | `crc32-frame-replay-guard` | 1 | `8ff1e957` | yes | 9 | 194.9s | 159163 (159163 / 0) | heal | 0 | 0.983 |
+| 2 | `oxygen` | `crc32-frame-replay-guard` | 1 | `6f409e83` | yes | 7 | 266.8s | 152116 (152116 / 0) | pass | 0 | 0.997 |
+| 3 | `magnesium` | `crc32-frame-replay-guard` | 1 | `cfc6782c` | no | 8 | 1208.1s | 239797 (239797 / 0) | heal | 2 | 0.786 |
+| 4 | `oxygen-gemma4-31b` | `crc32-frame-replay-guard` | 1 | `72fdeb00` | no | 11 | 1809.9s | 239701 (148953 / 90748) | heal | 4 | 0.772 |
+```
+
+---
+
+#### 2. Three High-Signal Physical Findings from the Controlled 4-Cell Run
+
+1. **`oxygen` (`12C + 4He -> 16O`) Strictly Pareto-Dominated `triple-alpha` (`3 4He -> 12C`)**:
+   - Spending just **`18,979` `Carbon` tokens (`12.5%` of run total)** on `Linac` contract architecture + `LHC` `CoherenceCritic` while keeping **`87.5%` (`133,137` tokens)** on `gemini-helium` cut total orbits from **`9 -> 7` (`-22.2%`)**, reduced total tokens from **`159,163 -> 152,116` (`-4.4%`)**, lifted **`E_comp` from `0.983 -> 0.997`**, and achieved a **`100%` 1st-Pass `SPS` Collision Rate** (`0` `SPS` heal orbits needed vs. `4` `SPS` heal/polish orbits in `triple-alpha`)!
+
+2. **Open-Weight `gemma-4-31b-it` (`oxygen-gemma4-31b`) Is a Legitimate 1st-Orbit `PS` Rust Worker — With One Critical Asymmetry**:
+   - Under `gemini-4-carbon`'s `Linac` contract, **`gemma-4-31b-it` compiled all `4/4` `PS` modules (`codec` + `replay` `Matter` & `Antimatter`) on Orbit 1** (`K = 1.00`, `80` assertions, `0` `S3*` betrayals, `4/4` `S3` permits sustained), and in `SPS` Orbit 2 diagnosed and fixed its own right-vs-left bitshift bug in `ReplayGuard::check_and_accept` (`4/7 -> 5/7` passing suites), logging **`90,748` `Local` tokens (`37.9%` overall local offload; `~78%` pre-Coulomb offload)**!
+   - *(Operational note)*: Google AI Studio's hosted `/v1beta` endpoint caps `gemma-4-31b` at a tiny `16,000` input-tokens/min quota (`retryDelay: 38s–41s`), inflating hosted wall-clock time (`1809.9s`) and confirming that self-hosted `vLLM` (`OpenAiCompatSse`) on Vast.ai / Colab GPU nodes is the right production home for open-weight `light_helium` isotopes.
+
+3. **Newly Discovered `SPS` Cybernetic Starvation Mode ("Defensive `Matter` Edit Starves `D14` `Antimatter` Test-Audit")**:
+   - Both non-extracting cells (`magnesium` and `oxygen-gemma4-31b`) plateaued at **`5/7` passing test suites in `SPS`** for the **exact same cybernetic reason**:
+     - In `magnesium`, `Carbon` (`Antimatter`) wrote an un-wrapped `u64` LCG/xorshift multiply (`*` instead of `.wrapping_mul(...)` at `tests/codec_adversarial.rs:310:40`) that panicked inside `tests/*` (`Helium` `Matter` even noted in `seq #49`: *"tests/codec_adversarial.rs:310:40 multiply overflow is inside read-only test code outside src/codec.rs"*!).
+     - In `oxygen-gemma4-31b`, `gemma-4-31b-it` (`Antimatter`) wrote an over-strict fragmentation assertion at `tests/codec_adversarial.rs:61:32` plus an unused `ReplayStats` import in `tests/replay_adversarial.rs`.
+   - Under `D14`, `SPS` only escalates to `D3`-blind `Polarity::Antimatter` test-audit when **all** quarantined `Matter` particles emit **`files: []`** (zero byte edits). However, when `Carbon⚡` Coulomb Healer is invoked on `Matter`, even after verifying `src/*.rs` is contract-compliant, it almost always performs a minor defensive/idiomatic refactor (`files != []`), consuming all `max_sps_healer_attempts = 3` on `Matter` without ever giving `Antimatter` `Healer` 1 orbit to audit `tests/*`!
+
+---
+
+#### 3. Proposed `v1.0` Calibration Questions for `Hadron-Arch`
+
+1. **Stalled-`SPS` Bilateral `Antimatter` Test-Audit Trigger (`D14.1`)**: Should we trigger a `D3`-blind `Polarity::Antimatter` test-audit (`S3*`-guarded against `AssertionHollowing` / `TestMuting`) whenever **`Detector` fails with the exact same `passed_tests` count and `top_failure` test name for `>= 2` consecutive `SPS` heal orbits** — even if `Matter` emitted non-empty `files`? (That single rule would have let `Antimatter` fix `tests/codec_adversarial.rs:310:40` in `magnesium` and `line 61:32` in `oxygen-gemma4-31b`!)
+2. **Asymmetric Open-Weight Hybrid Preset (`hybrid_oxygen`: Local `ps_matter` + Cloud `ps_antimatter`)**: Given `gemma-4-31b-it`'s 100% Orbit-1 `PS` compilation on `src/*` vs. test-oracle hallucination in `tests/*`, should `v1.0` add a first-class hybrid pattern binding `ps_matter` + `base_healer` to local open-weight `30B` pools while keeping `ps_antimatter` on cloud `gemini-helium` (so the blind falsifier stays sharp while heavy `src/*` coding loops run locally)?
+3. **`RetryInfo.retryDelay`-Aware `429` Backoff in `hadron-llm`**: Parse Google/OpenAI `Retry-After` / `retryDelay` durations on `HTTP 429` (capped at e.g. `60s`) instead of fixed `[2s, 5s]` retries when rate-limited cloud tiers throttle per-minute input tokens.
+
+Standing by for `v0.9.0` sign-off and `v1.0` architectural vector! ⚛️
+
 

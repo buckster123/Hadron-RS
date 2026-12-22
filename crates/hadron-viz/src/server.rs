@@ -543,9 +543,22 @@ fn collect_deduped_dossiers(workspace_path: Option<&Path>, data_dir: &Path) -> V
     let mut seen_ids: BTreeSet<Uuid> = BTreeSet::new();
     let mut out = Vec::new();
 
+    let mut roots = Vec::new();
     if let Some(ws) = workspace_path {
         let ws_runs = ws.join(".hadron/runs");
-        if let Ok(dossiers) = load_dossiers_from_runs_dir(&ws_runs) {
+        if let Some(ext) = hadron_core::external_runs_dir_from_latest(&ws_runs) {
+            roots.push(ext);
+        }
+        roots.push(ws_runs);
+    }
+    let data_runs = data_dir.join("runs");
+    if let Some(ext) = hadron_core::external_runs_dir_from_latest(&data_runs) {
+        roots.push(ext);
+    }
+    roots.push(data_runs);
+
+    for runs_dir in roots {
+        if let Ok(dossiers) = load_dossiers_from_runs_dir(&runs_dir) {
             for d in dossiers {
                 if let Some(id) = d.run_id {
                     if seen_ids.insert(id) {
@@ -554,19 +567,6 @@ fn collect_deduped_dossiers(workspace_path: Option<&Path>, data_dir: &Path) -> V
                 } else {
                     out.push(d);
                 }
-            }
-        }
-    }
-
-    let data_runs = data_dir.join("runs");
-    if let Ok(dossiers) = load_dossiers_from_runs_dir(&data_runs) {
-        for d in dossiers {
-            if let Some(id) = d.run_id {
-                if seen_ids.insert(id) {
-                    out.push(d);
-                }
-            } else {
-                out.push(d);
             }
         }
     }
