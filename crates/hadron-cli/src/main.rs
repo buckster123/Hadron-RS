@@ -20,7 +20,7 @@ use hadron_llm::MultiProviderLlmClient;
 use hadron_sandbox::LocalSandboxAdapter;
 use hadron_tui::{
     HudModeKind, HudViewState, ReplayUiInfo, render_hud_snapshot_string, run_inline_tui,
-    run_static_snapshot_tui, run_top_attach, run_top_replay,
+    run_static_snapshot_tui, run_top_attach_following, run_top_replay,
 };
 use owo_colors::OwoColorize;
 use std::path::PathBuf;
@@ -1065,7 +1065,7 @@ async fn cmd_top(
             if replay.is_some() {
                 run_top_replay(events_path, speed).await
             } else {
-                run_top_attach(events_path).await
+                run_top_attach_following(events_path, Some(cfg.data_dir.clone()), ws_canon).await
             }
         }
         Err(flight_err) => {

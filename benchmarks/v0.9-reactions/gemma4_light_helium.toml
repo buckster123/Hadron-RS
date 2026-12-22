@@ -1,0 +1,41 @@
+# Hybrid "Light-Helium" Override (`D21` + `D22`, `v0.9.0` Cell 4)
+# Routes `Carbon` (`Linac`, `System 4`, `LHC Critic`, and `Coulomb` rescue) through the default
+# `cloud` Gemini pool (`max_concurrent = 4`) while binding `Helium` (`PS` `Matter`/`Antimatter` +
+# base `SPS` `Healer`) to open-weight `gemma-4-31b-it` in `[llm.pools.light_helium]` tagged
+# `locality = "local"` (`max_concurrent = 2`, `max_output_tokens = 32768`).
+
+max_budget_usd = 10.0
+
+[cerebro]
+mode = "mcp_stdio"
+
+[llm]
+provider = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+api_key_env = "GEMINI_API_KEY"
+default_model = "gemini-helium"
+allow_tier_downshift = false
+default_temperature = 0.2
+max_output_tokens = 65536
+locality = "cloud"
+max_concurrent = 4
+
+[llm.pools.light_helium]
+provider = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+api_key_env = "GEMINI_API_KEY"
+locality = "local"
+max_concurrent = 2
+max_output_tokens = 32768
+
+[topology]
+default_reaction = "oxygen"
+allow_coulomb_escalation = false
+coulomb_barrier_attempts = 2
+verify_ignition_models = true
+
+[topology.elements.helium]
+pool = "light_helium"
+model = "gemma-4-31b-it"
+temperature = 0.2
+max_output_tokens = 32768

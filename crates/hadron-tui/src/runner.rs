@@ -52,12 +52,35 @@ impl Drop for TerminalGuard {
 /// Attaches out-of-process to a live or latest `events.jsonl` flight recording.
 /// Pressing `q`, `Esc`, or `Ctrl+C` detaches safely without interrupting the running job.
 pub async fn run_top_attach(events_path: PathBuf) -> Result<()> {
+    run_top_attach_following(events_path, None, None).await
+}
+
+/// Attaches out-of-process to `events_path` and, when `follow_data_dir` is provided, automatically
+/// pivots onto newly started runs (e.g. multi-cell `hadron bench` transitions) as `latest.json` rotates.
+pub async fn run_top_attach_following(
+    mut events_path: PathBuf,
+    follow_data_dir: Option<PathBuf>,
+    follow_workspace: Option<PathBuf>,
+) -> Result<()> {
     let mut guard = TerminalGuard::enter()?;
     let mut reader = FlightTailReader::new(events_path.clone());
     let mut state = HudState::new();
     let mut view = HudViewState::new(HudModeKind::LiveAttach, events_path.display().to_string());
 
     loop {
+        if let Some(data_dir) = &follow_data_dir
+            && view.tick.is_multiple_of(8)
+            && let Ok(latest_path) =
+                hadron_core::resolve_flight_jsonl_path(data_dir, follow_workspace.as_deref(), None)
+            && latest_path != events_path
+            && latest_path.is_file()
+        {
+            events_path = latest_path;
+            reader = FlightTailReader::new(events_path.clone());
+            state = HudState::new();
+            view = HudViewState::new(HudModeKind::LiveAttach, events_path.display().to_string());
+        }
+
         if let Ok(batch) = reader.poll_next_batch() {
             for env in &batch {
                 state.apply_envelope(env);

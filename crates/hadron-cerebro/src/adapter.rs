@@ -375,9 +375,10 @@ impl HttpApiAdapter {
             .map_err(|e| HadronError::Memory(format!("{ctx}: invalid JSON response: {e}")))
     }
 
-    /// Fast authenticated `GET /health` probe (`1500 ms` timeout).
-    /// Succeeds strictly on `HTTP 200 OK` + JSON `{"status": "ok"}` so `401 Unauthorized`
-    /// on token-protected `cerebro-api` daemons triggers clean fallback instead of broken binding.
+    /// Fast authenticated `GET /health` + `GET /stats` probe (`1500 ms` timeout).
+    /// Standalone `cerebro-api` serves `GET /health` unauthenticated (`200 OK {"status":"ok"}`)
+    /// while gating `/stats`, `/recall`, and `/remember` behind bearer auth (`401`), so we verify
+    /// both `/health` and `/stats` before binding `HttpApiAdapter` in `CerebroMode::Auto`.
     pub async fn probe_health(&self) -> std::result::Result<(), String> {
         let req = self.auth(
             self.http
@@ -395,11 +396,24 @@ impl HttpApiAdapter {
             .map_err(|e| format!("failed reading /health body ({e})"))?;
         let val: Value =
             serde_json::from_str(&body).map_err(|e| format!("invalid /health JSON ({e})"))?;
-        if val["status"].as_str() == Some("ok") {
-            Ok(())
-        } else {
-            Err(format!("unexpected /health status: {val}"))
+        if val["status"].as_str() != Some("ok") {
+            return Err(format!("unexpected /health status: {val}"));
         }
+
+        let auth_req = self.auth(
+            self.http
+                .get(format!("{}/stats", self.base_url))
+                .timeout(std::time::Duration::from_millis(1500)),
+        );
+        let auth_resp = auth_req
+            .send()
+            .await
+            .map_err(|e| format!("/stats unreachable ({e})"))?;
+        let auth_status = auth_resp.status();
+        if !auth_status.is_success() {
+            return Err(format!("/stats HTTP {auth_status}"));
+        }
+        Ok(())
     }
 }
 

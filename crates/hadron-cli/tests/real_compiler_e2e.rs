@@ -2430,3 +2430,371 @@ fn rpc_app_grade_and_ping_work_end_to_end() {
         ]
     );
 }
+
+#[tokio::test]
+async fn real_rustc_hybrid_local_sse_think_pool_coulomb_rescues_on_cloud_carbon_and_relaxes_to_local_helium()
+ {
+    use axum::{Json, Router, extract::State, response::IntoResponse, routing::get, routing::post};
+    use hadron_core::{
+        EndpointLocality, EventSink, HadronConfig, HadronEvent, OrganismCoordinator, RingKind,
+        RunDossier, RunRequest, read_flight_events_since,
+    };
+    use hadron_llm::MultiProviderLlmClient;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("hybrid_crate");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+
+    std::fs::write(
+        repo_dir.join("Cargo.toml"),
+        "[package]\nname = \"hybrid-crate\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("src/lib.rs"), "pub fn placeholder() {}\n").unwrap();
+
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "test@hadron.local"][..],
+        &["config", "user.name", "HadronTest"][..],
+        &["add", "."][..],
+        &["commit", "-m", "baseline"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo_dir)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+
+    #[derive(Default)]
+    struct HybridMockState {
+        local_active: AtomicUsize,
+        local_peak: AtomicUsize,
+        local_tricky_ps_calls: AtomicUsize,
+        local_sps_healer_calls: AtomicUsize,
+        cloud_coulomb_ps_calls: AtomicUsize,
+    }
+
+    let state = Arc::new(HybridMockState::default());
+
+    // 1. Local OpenAI-compat SSE server (`max_concurrent = 1`, `<think>` + ```json fences)
+    let local_state = state.clone();
+    let local_app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async {
+                Json(json!({
+                    "object": "list",
+                    "data": [
+                        { "id": "qwen3-coder-30b-a3b", "owned_by": "vllm", "apexrouter": { "status": "up", "healthy": true } },
+                        { "id": "dead-backend", "owned_by": "vllm", "apexrouter": { "status": "down", "healthy": false } }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|State(st): State<Arc<HybridMockState>>, Json(body): Json<Value>| async move {
+                let cur = st.local_active.fetch_add(1, Ordering::SeqCst) + 1;
+                st.local_peak.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(35)).await;
+
+                let sys = body["messages"][0]["content"].as_str().unwrap_or("");
+                let usr = body["messages"][1]["content"].as_str().unwrap_or("");
+
+                let rf_json = if sys.contains("HealerAgent") {
+                    st.local_sps_healer_calls.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "summary": "relaxed local Helium fixed clamp cap in SPS",
+                        "files": [{
+                            "path": "src/tricky.rs",
+                            "content": "pub fn clamp_mul(a: u32, b: u32, cap: u32) -> u32 {\n    a.saturating_mul(b).min(cap)\n}\n"
+                        }]
+                    })
+                } else if sys.contains("AntimatterFalsifier") && usr.contains("## Module: `fast`") {
+                    json!({
+                        "summary": "fast adversarial tests",
+                        "files": [{
+                            "path": "tests/fast_adversarial.rs",
+                            "content": "use hybrid_crate::fast::add_one;\n\n#[test]\nfn adds_one_saturating() {\n    assert_eq!(add_one(41), 42);\n    assert_eq!(add_one(u32::MAX), u32::MAX);\n}\n"
+                        }]
+                    })
+                } else if sys.contains("AntimatterFalsifier") && usr.contains("## Module: `tricky`") {
+                    json!({
+                        "summary": "tricky adversarial tests",
+                        "files": [{
+                            "path": "tests/tricky_adversarial.rs",
+                            "content": "use hybrid_crate::tricky::clamp_mul;\n\n#[test]\nfn multiplies_and_clamps_to_cap() {\n    assert_eq!(clamp_mul(3, 4, 20), 12);\n    assert_eq!(clamp_mul(10, 5, 40), 40);\n}\n"
+                        }]
+                    })
+                } else if usr.contains("## Module: `fast`") {
+                    json!({
+                        "summary": "fast implementation",
+                        "files": [{
+                            "path": "src/fast.rs",
+                            "content": "pub fn add_one(x: u32) -> u32 {\n    x.saturating_add(1)\n}\n"
+                        }]
+                    })
+                } else {
+                    // `tricky` in PS on local Helium: fail twice with `E0308` to trigger cloud Carbon Coulomb rescue!
+                    st.local_tricky_ps_calls.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "summary": "local helium E0308 failure",
+                        "files": [{
+                            "path": "src/tricky.rs",
+                            "content": "pub fn clamp_mul(_a: u32, _b: u32, _cap: u32) -> u32 {\n    \"type_mismatch_e0308\"\n}\n"
+                        }]
+                    })
+                };
+
+                let payload_str = serde_json::to_string(&rf_json).unwrap();
+                let frame1 = json!({
+                    "choices": [{ "delta": { "reasoning_content": "Analyzing module contract..." } }]
+                });
+                let frame2 = json!({
+                    "choices": [{ "delta": { "content": format!("<think>Drafting safe Rust patch</think>\n```json\n{payload_str}\n```") } }],
+                    "usage": { "prompt_tokens": 180, "completion_tokens": 70, "total_tokens": 250 }
+                });
+                let sse = format!("data: {frame1}\n\ndata: {frame2}\n\ndata: [DONE]\n");
+                st.local_active.fetch_sub(1, Ordering::SeqCst);
+                ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            }),
+        )
+        .with_state(local_state);
+
+    // 2. Cloud Gemini SSE server (`gemini-4-carbon` for Linac, Coulomb PS rescue, and LHC Critic)
+    let cloud_state = state.clone();
+    let cloud_app = Router::new()
+        .route(
+            "/v1beta/models",
+            get(|| async {
+                Json(json!({
+                    "models": [{
+                        "name": "models/gemini-4-carbon",
+                        "displayName": "Gemini 4 Carbon",
+                        "supportedGenerationMethods": ["generateContent"]
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/v1beta/models/{action}",
+            post(|State(st): State<Arc<HybridMockState>>, Json(body): Json<Value>| async move {
+                let sys = body["systemInstruction"]["parts"][0]["text"]
+                    .as_str()
+                    .unwrap_or("");
+                let resp_obj = if sys.contains("SpecAgent") {
+                    json!({
+                        "summary": "2-module hybrid contract",
+                        "files": [
+                            {
+                                "path": "src/lib.rs",
+                                "content": "pub mod fast;\npub mod tricky;\n"
+                            },
+                            {
+                                "path": "src/fast.rs",
+                                "content": "pub fn add_one(_x: u32) -> u32 {\n    todo!()\n}\n"
+                            },
+                            {
+                                "path": "src/tricky.rs",
+                                "content": "pub fn clamp_mul(_a: u32, _b: u32, _cap: u32) -> u32 {\n    todo!()\n}\n"
+                            }
+                        ],
+                        "bunch_plan": {
+                            "goal_summary": "Hybrid saturating add_one and clamp_mul",
+                            "contract_paths": ["src/lib.rs"],
+                            "modules": [
+                                {
+                                    "module_name": "fast",
+                                    "matter_paths": ["src/fast.rs"],
+                                    "antimatter_paths": ["tests/fast_adversarial.rs"]
+                                },
+                                {
+                                    "module_name": "tricky",
+                                    "matter_paths": ["src/tricky.rs"],
+                                    "antimatter_paths": ["tests/tricky_adversarial.rs"]
+                                }
+                            ]
+                        }
+                    })
+                } else if sys.contains("Coherence Critic") {
+                    json!({
+                        "coherence_score": 0.99,
+                        "rationale": "hybrid local+cloud Coulomb rescue verified"
+                    })
+                } else {
+                    // Cloud Carbon Coulomb PS rescue on `tricky`! Restores `K == 1.00` (omitting `.min(cap)` so SPS proves relaxation back to local Helium!).
+                    st.cloud_coulomb_ps_calls.fetch_add(1, Ordering::SeqCst);
+                    json!({
+                        "summary": "cloud Carbon Coulomb rescue restored K == 1.00",
+                        "files": [{
+                            "path": "src/tricky.rs",
+                            "content": "pub fn clamp_mul(a: u32, b: u32, _cap: u32) -> u32 {\n    a.saturating_mul(b)\n}\n"
+                        }]
+                    })
+                };
+
+                let text = serde_json::to_string(&resp_obj).unwrap();
+                let frame = json!({
+                    "candidates": [{
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                { "thought": true, "text": "Cloud Carbon reasoning..." },
+                                { "text": text }
+                            ]
+                        },
+                        "finishReason": "STOP"
+                    }],
+                    "usageMetadata": { "totalTokenCount": 400 }
+                });
+                let sse = format!("data: {frame}\n\ndata: [DONE]\n");
+                ([(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            }),
+        )
+        .with_state(cloud_state);
+
+    let local_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_addr = local_listener.local_addr().unwrap();
+    let local_srv = tokio::spawn(async move {
+        let _ = axum::serve(local_listener, local_app).await;
+    });
+
+    let cloud_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cloud_addr = cloud_listener.local_addr().unwrap();
+    let cloud_srv = tokio::spawn(async move {
+        let _ = axum::serve(cloud_listener, cloud_app).await;
+    });
+
+    let key_var = "HADRON_TEST_HYBRID_CLOUD_KEY";
+    // Set test-scoped env var for cloud pool before client construction
+    unsafe {
+        std::env::set_var(key_var, "test-hybrid-cloud-key");
+    }
+
+    let data_dir = tmp.path().join("hadron_data");
+    let toml_cfg = format!(
+        r#"
+        data_dir = "{}"
+
+        [llm]
+        provider = "gemini"
+        base_url = "http://{cloud_addr}/v1beta"
+        api_key_env = "{key_var}"
+        default_model = "gemini-4-carbon"
+        locality = "cloud"
+        max_concurrent = 4
+
+        [llm.pools.local_router]
+        provider = "openai_compat"
+        base_url = "http://{local_addr}/v1"
+        locality = "local"
+        max_concurrent = 1
+
+        [topology]
+        default_reaction = "oxygen"
+        coulomb_barrier_attempts = 2
+        verify_ignition_models = true
+
+        [topology.elements.helium]
+        pool = "local_router"
+        model = "qwen3-coder-30b-a3b"
+        "#,
+        data_dir.display()
+    );
+
+    let cfg = HadronConfig::from_toml_str(&toml_cfg).unwrap();
+    let llm = Arc::new(MultiProviderLlmClient::new(cfg.llm.clone()).unwrap());
+    let memory = Arc::new(hadron_cerebro::InMemoryMockAdapter::new());
+    let sandbox = Arc::new(hadron_sandbox::LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        cfg.vsm.forbid_unsafe,
+    ));
+    let bus = Arc::new(hadron_core::BroadcastEventBus::default());
+    let mut rx = bus.subscribe();
+
+    let coord = OrganismCoordinator::new(cfg.clone(), memory, sandbox, llm, bus);
+    let run_id = uuid::Uuid::new_v4();
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: Some(run_id),
+            task: "Implement saturating add_one and clamp_mul".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: false,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: Some("oxygen".into()),
+        })
+        .await
+        .unwrap();
+
+    local_srv.abort();
+    cloud_srv.abort();
+
+    assert!(
+        report.extracted,
+        "hybrid local+cloud run must extract at LHC: {report:?}"
+    );
+    assert_eq!(report.final_ring, RingKind::Lhc);
+    assert_eq!(
+        state.local_peak.load(Ordering::SeqCst),
+        1,
+        "local_router `max_concurrent = 1` semaphore must prevent parallel PS wave from exceeding 1 concurrent local request!"
+    );
+    assert_eq!(
+        state.local_tricky_ps_calls.load(Ordering::SeqCst),
+        2,
+        "local Helium must attempt `tricky` twice before hitting Coulomb barrier"
+    );
+    assert_eq!(
+        state.cloud_coulomb_ps_calls.load(Ordering::SeqCst),
+        1,
+        "cloud Carbon must fire exactly 1 Coulomb PS rescue impulse"
+    );
+    assert_eq!(
+        state.local_sps_healer_calls.load(Ordering::SeqCst),
+        1,
+        "once cloud Carbon restores K == 1.00, `tricky` must relax immediately back to local Helium for SPS healing!"
+    );
+
+    let mut saw_local_locality = false;
+    let mut saw_cloud_locality = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let HadronEvent::RfImpulseCompleted {
+            locality: Some(loc),
+            ..
+        } = ev
+        {
+            match loc {
+                EndpointLocality::Local => saw_local_locality = true,
+                EndpointLocality::Cloud => saw_cloud_locality = true,
+            }
+        }
+    }
+    assert!(saw_local_locality && saw_cloud_locality);
+
+    let events_path = repo_dir
+        .join(".hadron/runs")
+        .join(run_id.to_string())
+        .join("events.jsonl");
+    let envs = read_flight_events_since(&events_path, 0).unwrap();
+    let dossier = RunDossier::from_envelopes(&envs);
+    assert_eq!(dossier.coulomb_ignitions, 1);
+    assert_eq!(dossier.local_tokens, 6 * 250); // fast(M+A) + tricky(2*M + A) + SPS healer(1) = 6 local impulses
+    assert_eq!(dossier.cloud_tokens, 3 * 400); // Linac(1) + Coulomb PS(1) + CoherenceCritic(1) = 3 cloud impulses
+    assert!(dossier.local_offload_pct > 50.0);
+    assert_eq!(dossier.pool_tokens.get("local_router"), Some(&(6 * 250)));
+    assert_eq!(dossier.pool_tokens.get("default"), Some(&(3 * 400)));
+}

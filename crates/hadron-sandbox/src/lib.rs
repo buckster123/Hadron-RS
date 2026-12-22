@@ -316,6 +316,21 @@ impl SandboxPort for LocalSandboxAdapter {
                 message: "cargo check exceeded collimator timeout".to_string(),
                 rendered_span: String::new(),
             });
+        } else if !check_out.exit_ok && errors == 0 {
+            errors += 1;
+            let stderr_msg = check_out.stderr.trim();
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("CARGO_EXEC_ERR".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("Cargo.toml"),
+                line: 0,
+                message: if stderr_msg.is_empty() {
+                    format!("cargo check exited non-zero ({:?})", check_out.exit_code)
+                } else {
+                    stderr_msg.lines().take(6).collect::<Vec<_>>().join(" | ")
+                },
+                rendered_span: String::new(),
+            });
         }
 
         let compiled = check_out.exit_ok && errors == 0 && !check_out.timed_out;
@@ -520,6 +535,24 @@ impl SandboxPort for LocalSandboxAdapter {
                 message: "cargo check --workspace --tests timed out".to_string(),
                 rendered_span: String::new(),
             });
+        } else if !out.exit_ok && errors == 0 {
+            errors += 1;
+            let stderr_msg = out.stderr.trim();
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("CARGO_EXEC_ERR".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("Cargo.toml"),
+                line: 0,
+                message: if stderr_msg.is_empty() {
+                    format!(
+                        "cargo check --workspace exited non-zero ({:?})",
+                        out.exit_code
+                    )
+                } else {
+                    stderr_msg.lines().take(6).collect::<Vec<_>>().join(" | ")
+                },
+                rendered_span: String::new(),
+            });
         }
         Ok(CollimatorReport {
             compiled: out.exit_ok && errors == 0 && !out.timed_out,
@@ -583,6 +616,24 @@ impl SandboxPort for LocalSandboxAdapter {
                 file: PathBuf::from("<workspace>"),
                 line: 0,
                 message: "cargo clippy --workspace --all-targets timed out".to_string(),
+                rendered_span: String::new(),
+            });
+        } else if !out.exit_ok && errors == 0 {
+            errors += 1;
+            let stderr_msg = out.stderr.trim();
+            diagnostics.push(StructuredDiagnostic {
+                code: Some("CARGO_EXEC_ERR".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("Cargo.toml"),
+                line: 0,
+                message: if stderr_msg.is_empty() {
+                    format!(
+                        "cargo clippy --workspace exited non-zero ({:?})",
+                        out.exit_code
+                    )
+                } else {
+                    stderr_msg.lines().take(6).collect::<Vec<_>>().join(" | ")
+                },
                 rendered_span: String::new(),
             });
         }

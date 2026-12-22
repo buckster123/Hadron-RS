@@ -1,0 +1,70 @@
+# Hadron-RS v0.9.0 Controlled 4-Cell Nucleosynthesis & Light-Helium Matrix (`D18` + `D21` + `D22`)
+#
+# Dry-run check (zero spend):
+#   hadron bench benchmarks/v0.9-reactions/suite.toml --out-dir .hadron/bench/v0.9-commission --dry-run
+#
+# Live execution:
+#   hadron bench benchmarks/v0.9-reactions/suite.toml --out-dir .hadron/bench/v0.9-commission
+
+suite_id = "v0.9-nucleosynthesis-hybrid-matrix"
+description = "Controlled 4-cell evaluation comparing triple_alpha (100% gemini-helium), oxygen (12C + 4He -> 16O), magnesium (20Ne + 4He -> 24Mg), and hybrid oxygen-gemma4-31b (12C + open-weight gemma-4-31b-it light_helium pool with max_concurrent=2 and Carbon Coulomb rescue)."
+
+[[tasks]]
+id = "crc32-frame-replay-guard"
+include_proptest = false
+target_ring = "lhc"
+mass_ceiling_loc = 360
+prompt = """
+Build a pure-Rust (`std` only, zero external crates, zero `unsafe`) authenticated framing & anti-replay transport core decomposed into two cohesive modules (`codec` and `replay`) under `src/lib.rs`:
+
+1. **IEEE 802.3 CRC32 Binary Frame Codec & Streaming Deframer (`codec`)**:
+   - Frame wire layout (all multi-byte integers little-endian):
+     * 2-byte magic prefix: `[0x48, 0x44]` (`"HD"`)
+     * `epoch: u16`
+     * `seq: u64`
+     * `payload_len: u16`
+     * `payload: [u8; payload_len]`
+     * `crc32: u32` — standard reflected IEEE 802.3 CRC32 (`0xEDB8_8320`, init `0xFFFF_FFFF`, final XOR `0xFFFF_FFFF`) computed over `magic + epoch + seq + payload_len + payload`.
+   - Provide `crc32_ieee(bytes: &[u8]) -> u32` (verify standard check vector `crc32_ieee(b"123456789") == 0xCBF4_3926`), `encode_frame(epoch: u16, seq: u64, payload: &[u8], max_payload_len: u16) -> Result<Vec<u8>, FrameError>`, and `decode_exact_frame(buf: &[u8], max_payload_len: u16) -> Result<Frame, FrameError>`.
+   - Provide stateful `StreamDeframer::new(max_payload_len: u16)` with `push_bytes(&mut self, chunk: &[u8]) -> Vec<Result<Frame, FrameError>>` and `buffered_len(&self) -> usize`:
+     * Must reassemble frames across arbitrary 1-byte or multi-frame byte chunks.
+     * If bytes precede a valid `[0x48, 0x44]` magic header, emit `Err(FrameError::CorruptMagic)` once per discarded noise run (or resync cleanly) and advance to `[0x48, 0x44]`.
+     * If `payload_len > max_payload_len`, emit `Err(FrameError::PayloadTooLarge { len, max })`, advance past the rejected 2-byte magic prefix to resynchronize on subsequent frames, and never allocate unbounded memory.
+     * If a complete candidate frame fails CRC32 verification, emit `Err(FrameError::BadCrc { expected, actual })` and advance 1 byte past the false/corrupted magic prefix so any valid frame starting later in the buffer is still recovered.
+
+2. **64-Slot Sliding-Window Anti-Replay Guard (`replay`)**:
+   - Provide `ReplayGuard::new()` tracking `(current_epoch: Option<u16>, highest_seq: u64, window_bitmap: u64)` plus telemetry counters `ReplayStats { accepted: u64, duplicates: u64, too_old: u64, stale_epoch: u64, epoch_resets: u64 }`:
+     * `check_and_accept(&mut self, epoch: u16, seq: u64) -> Result<(), ReplayReject>`:
+       - First packet initializes `current_epoch = Some(epoch)`, `highest_seq = seq`, `window_bitmap = 1`, `accepted += 1`.
+       - If `epoch < current_epoch`, reject with `Err(ReplayReject::StaleEpoch { current, got })` without mutating the window (`stale_epoch += 1`).
+       - If `epoch > current_epoch`, reset the window to `(epoch, highest_seq = seq, window_bitmap = 1)`, increment `epoch_resets` and `accepted`, and return `Ok(())`.
+       - Within the active epoch:
+         * If `seq > highest_seq`, advance the 64-slot bitmap by `delta = seq - highest_seq` (guarding `delta >= 64` cleanly with zero bitshift overflow panics!), mark bit 0 as seen, update `highest_seq = seq`, increment `accepted`, and return `Ok(())`.
+         * If `highest_seq - seq >= 64`, reject with `Err(ReplayReject::TooOld { highest: highest_seq, got: seq })` (`too_old += 1`).
+         * Otherwise (`offset = highest_seq - seq` in `0..64`), if `(window_bitmap >> offset) & 1 == 1`, reject with `Err(ReplayReject::Duplicate { seq })` (`duplicates += 1`); else set bit `offset`, increment `accepted`, and return `Ok(())`.
+     * Expose `stats(&self) -> ReplayStats` and `window_occupancy(&self) -> u32` (`window_bitmap.count_ones()`).
+
+In `tests/`, include deterministic pure-`std` adversarial unit and xorshift64 randomized state-machine oracle tests verifying `0xCBF4_3926`, 1-byte/random-chunk `StreamDeframer` splitting, corrupted-byte resynchronization, `delta == 64` / `u64::MAX` boundary sequence jumps without shift overflow, out-of-order 64-packet replay acceptance, and epoch transitions.
+"""
+
+[[matrix]]
+label = "triple-alpha"
+reaction = "triple_alpha"
+allow_coulomb_escalation = false
+repeats = 1
+
+[[matrix]]
+label = "oxygen"
+reaction = "oxygen"
+repeats = 1
+
+[[matrix]]
+label = "magnesium"
+reaction = "magnesium"
+repeats = 1
+
+[[matrix]]
+label = "oxygen-gemma4-31b"
+reaction = "oxygen"
+config_override = "gemma4_light_helium.toml"
+repeats = 1

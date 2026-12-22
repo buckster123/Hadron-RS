@@ -63,6 +63,9 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
     let tmp_path = ephem_tmp.path().to_path_buf();
 
     std::fs::create_dir_all(&spec.shared_target_dir)?;
+    let abs_target_dir = std::fs::canonicalize(&spec.shared_target_dir)
+        .unwrap_or_else(|_| spec.shared_target_dir.clone());
+    let abs_cwd = std::fs::canonicalize(&spec.cwd).unwrap_or_else(|_| spec.cwd.clone());
 
     let path_env =
         std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".to_string());
@@ -78,14 +81,14 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
 
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
-        .current_dir(&spec.cwd)
+        .current_dir(&abs_cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Invariant D7: strip ALL parent environment variables (API keys, tokens, SSH sockets).
         .env_clear()
         .env("PATH", &path_env)
-        .env("CARGO_TARGET_DIR", &spec.shared_target_dir)
+        .env("CARGO_TARGET_DIR", &abs_target_dir)
         .env("TMPDIR", &tmp_path)
         .env("CARGO_TERM_COLOR", "never");
 
@@ -111,12 +114,8 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
     #[cfg(target_os = "linux")]
     if spec.enable_landlock {
         let ro_paths = build_readonly_paths(rustup_home.as_deref(), &spec.extra_readonly_paths);
-        let rw_paths = build_readwrite_paths(
-            &spec.cwd,
-            &spec.shared_target_dir,
-            &tmp_path,
-            cargo_home.as_deref(),
-        );
+        let rw_paths =
+            build_readwrite_paths(&abs_cwd, &abs_target_dir, &tmp_path, cargo_home.as_deref());
 
         // SAFETY: `apply_landlock_in_child` performs only Landlock fd/syscall setup before `exec`
         // without spawning threads or mutating shared process state.

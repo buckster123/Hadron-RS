@@ -327,10 +327,13 @@ mod tests {
                     }
                     let body_bytes = &buf[body_start..(body_start + content_len).min(buf.len())];
 
-                    if let Some(tok) = required_token
+                    // Mirror standalone `cerebro-api`: `/health` is unauthenticated while `/stats`
+                    // and memory endpoints enforce bearer auth when `required_token` is configured.
+                    if path_only != "/health"
+                        && let Some(tok) = required_token
                         && auth_header != format!("Bearer {tok}")
                     {
-                        let msg = "invalid or missing token";
+                        let msg = "{\"error\":\"invalid or missing token\"}";
                         let resp = format!(
                             "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             msg.len(),
@@ -343,6 +346,7 @@ mod tests {
                     let body_json: Value = serde_json::from_slice(body_bytes).unwrap_or(json!({}));
                     let (status, out_val) = match (method, path_only) {
                         ("GET", "/health") => ("200 OK", json!({ "status": "ok" })),
+                        ("GET", "/stats") => ("200 OK", json!({ "total_memories": 0 })),
                         ("POST", "/procedures") => {
                             let id = format!("proc_{}", Uuid::new_v4().simple());
                             let mut tags = vec!["procedure".to_string()];

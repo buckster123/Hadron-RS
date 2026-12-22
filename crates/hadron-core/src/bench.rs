@@ -11,7 +11,7 @@ use crate::config::HadronConfig;
 use crate::coordinator::{OrganismCoordinator, RunRequest};
 use crate::dossier::RunDossier;
 use crate::error::{HadronError, Result};
-use crate::flight::read_flight_events_since;
+use crate::flight::{publish_external_latest_pointer, read_flight_events_since};
 use crate::model::RingKind;
 use crate::ports::{BroadcastEventBus, LlmPort, MemoryPort, SandboxPort};
 use crate::topology::reachable_reaction_pools;
@@ -211,6 +211,19 @@ pub fn sanitize_bench_slug(raw: &str) -> String {
     }
 }
 
+/// Resolves a benchmark path (`--out-dir` or scratch base) to an absolute filesystem path so
+/// sandboxed `cargo` / `Landlock` worktrees (`current_dir` in `/tmp`) never inherit relative `CARGO_TARGET_DIR` paths.
+fn absolutize_bench_path(raw: &Path) -> PathBuf {
+    let expanded = crate::config::expand_tilde(raw);
+    if expanded.is_absolute() {
+        expanded
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(expanded)
+    } else {
+        expanded
+    }
+}
+
 impl BenchSuiteSpec {
     pub fn from_toml_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
@@ -330,9 +343,14 @@ impl BenchSuiteSpec {
         out_dir: &Path,
         scratch_base: &Path,
     ) -> Result<(PathBuf, Vec<PlannedBenchTrial>)> {
+        let abs_out_dir = absolutize_bench_path(out_dir);
+        let abs_scratch_base = absolutize_bench_path(scratch_base);
         let suite_slug = sanitize_bench_slug(&self.suite_id);
-        let scratch_root = scratch_base.join(format!("hadron-bench-{suite_slug}"));
-        let shared_bench_data_dir = out_dir.join("bench_data");
+        let scratch_root = abs_scratch_base.join(format!("hadron-bench-{suite_slug}"));
+        // Keep `bench_data` (git worktrees + Cargo `target_cache`) inside `/tmp/hadron-bench-*`
+        // so `--out-dir .hadron/bench/...` inside a parent Cargo workspace never causes Cargo
+        // inside trial worktrees to walk up into the parent repo's `Cargo.toml`!
+        let shared_bench_data_dir = scratch_root.join("bench_data");
 
         let mut planned = Vec::new();
         let mut trial_index = 0usize;
@@ -379,13 +397,20 @@ impl BenchSuiteSpec {
                         r
                     );
                     let scratch_workspace_dir = scratch_root.join(&trial_id);
-                    let archive_dir = out_dir.join("trials").join(&trial_id);
+                    let archive_dir = abs_out_dir.join("trials").join(&trial_id);
 
                     let mut trial_cfg = cell_cfg.clone();
                     // Share warmed `target_cache` across cells while giving each trial an isolated
-                    // Cerebro directory so minted repair skills never cross-contaminate A/B cells!
+                    // Cerebro SQLite directory (`McpStdio`) so minted repair skills never pollute
+                    // the live `:8765` daemon or cross-contaminate A/B cells!
                     trial_cfg.data_dir = shared_bench_data_dir.clone();
                     trial_cfg.cerebro.data_dir = Some(archive_dir.join("cerebro"));
+                    if matches!(
+                        trial_cfg.cerebro.mode,
+                        crate::config::CerebroMode::Auto | crate::config::CerebroMode::Http
+                    ) {
+                        trial_cfg.cerebro.mode = crate::config::CerebroMode::McpStdio;
+                    }
                     if let Some(ceil) = task.mass_ceiling_loc {
                         trial_cfg.morphogens.mass_ceiling_loc = ceil.max(120);
                     }
@@ -560,7 +585,7 @@ pub fn materialize_bench_scratch_workspace(task: &BenchTaskSpec, scratch_dir: &P
             .replace('-', "_")
     );
     let mut manifest = format!(
-        "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n"
+        "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n"
     );
     for (dep, ver) in &task.dependencies {
         let _ = writeln!(manifest, "{dep} = \"{ver}\"");
@@ -641,8 +666,9 @@ pub async fn execute_bench_suite<F>(
 where
     F: FnMut(&HadronConfig) -> Result<BenchAdapterPorts>,
 {
-    std::fs::create_dir_all(out_dir)?;
-    let (scratch_root, planned_trials) = spec.plan_trials(base_cfg, out_dir, scratch_base)?;
+    let abs_out_dir = absolutize_bench_path(out_dir);
+    std::fs::create_dir_all(&abs_out_dir)?;
+    let (scratch_root, planned_trials) = spec.plan_trials(base_cfg, &abs_out_dir, scratch_base)?;
     let mut outcomes = Vec::with_capacity(planned_trials.len());
 
     for trial in planned_trials {
@@ -650,6 +676,33 @@ where
         materialize_bench_scratch_workspace(&trial.task, &trial.scratch_workspace_dir)?;
 
         let run_id = Uuid::new_v4();
+        // Pre-create `events.jsonl` and publish live `latest.json` / `latest.jsonl` pointers into
+        // `$HADRON_DATA_DIR/runs` and `<cwd>/.hadron/runs` so `hadron top` and `hadron viz` attach
+        // and auto-follow live benchmark cells with zero extra flags!
+        let live_run_dir = trial.config.data_dir.join("runs").join(run_id.to_string());
+        let _ = std::fs::create_dir_all(&live_run_dir);
+        let live_events_path = live_run_dir.join("events.jsonl");
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&live_events_path);
+        publish_external_latest_pointer(
+            &base_cfg.data_dir.join("runs"),
+            run_id,
+            &trial.scratch_workspace_dir,
+            &live_events_path,
+        );
+        if let Ok(cwd) = std::env::current_dir()
+            && cwd.join(".hadron").is_dir()
+        {
+            publish_external_latest_pointer(
+                &cwd.join(".hadron").join("runs"),
+                run_id,
+                &trial.scratch_workspace_dir,
+                &live_events_path,
+            );
+        }
+
         let started_wall = std::time::Instant::now();
         let (memory, sandbox, llm) = build_ports(&trial.config)?;
         let bus = Arc::new(BroadcastEventBus::default());
@@ -703,6 +756,23 @@ where
         let dossier = if let Some(ev_path) = &src_events {
             let archived_events = trial.archive_dir.join("events.jsonl");
             let _ = std::fs::copy(ev_path, &archived_events);
+            // Retarget observer `latest.{json,jsonl}` onto permanent `archived_events` before `/tmp` scratch teardown!
+            publish_external_latest_pointer(
+                &base_cfg.data_dir.join("runs"),
+                run_id,
+                &trial.archive_dir,
+                &archived_events,
+            );
+            if let Ok(cwd) = std::env::current_dir()
+                && cwd.join(".hadron").is_dir()
+            {
+                publish_external_latest_pointer(
+                    &cwd.join(".hadron").join("runs"),
+                    run_id,
+                    &trial.archive_dir,
+                    &archived_events,
+                );
+            }
             let envs = read_flight_events_since(&archived_events, 0).unwrap_or_default();
             let d = RunDossier::from_envelopes(&envs);
             if let Ok(dj) = d.to_json() {

@@ -48,7 +48,8 @@ pub use dossier::{
 pub use error::{HadronError, Result};
 pub use flight::{
     FlightRecordEnvelope, FlightRecorderSink, FlightTailReader, LatestFlightPointer,
-    read_flight_events_since, resolve_flight_jsonl_path,
+    external_runs_dir_from_latest, publish_external_latest_pointer, read_flight_events_since,
+    resolve_flight_jsonl_path,
 };
 pub use hud::{
     ActiveBeamStation, HudBunchAssignment, HudFeedEntry, HudFeedKind, HudParticleRow, HudRunPhase,

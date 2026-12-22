@@ -392,6 +392,12 @@ impl MultiProviderLlmClient {
                     )
                 })?;
                 let clean_model = model_id.strip_prefix("models/").unwrap_or(model_id);
+                // Gemma 4 models hosted on `/v1beta` advertise `outputTokenLimit = 32768` (vs 65536 on Gemini 4).
+                let gemini_max_out = if clean_model.to_ascii_lowercase().starts_with("gemma-") {
+                    max_out.min(32_768)
+                } else {
+                    max_out
+                };
                 let url =
                     format!("{base}/v1beta/models/{clean_model}:streamGenerateContent?alt=sse");
                 let send_fut = self
@@ -408,7 +414,7 @@ impl MultiProviderLlmClient {
                         }],
                         "generationConfig": {
                             "temperature": temperature,
-                            "maxOutputTokens": max_out,
+                            "maxOutputTokens": gemini_max_out,
                             "responseMimeType": "application/json",
                         }
                     }))
