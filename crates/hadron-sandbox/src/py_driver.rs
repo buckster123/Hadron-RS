@@ -1020,20 +1020,35 @@ impl PythonToolchainDriver {
         if let Some(local) = Self::find_venv_bin(worktree_dir, pkg_dir, "ruff") {
             return Some(local.to_string_lossy().into_owned());
         }
-        // Check if `ruff` exists on host PATH
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
-                if dir.join("ruff").is_file() {
-                    return Some("ruff".to_string());
+                let candidate = dir.join("ruff");
+                if candidate.is_file() {
+                    return Some(candidate.to_string_lossy().into_owned());
                 }
             }
         }
         for std_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
-            if Path::new(std_dir).join("ruff").is_file() {
-                return Some(format!("{std_dir}/ruff"));
+            let candidate = Path::new(std_dir).join("ruff");
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
             }
         }
         None
+    }
+
+    fn pkg_has_custom_ruff_config(worktree_dir: &Path, pkg_dir: &Path) -> bool {
+        for base in [pkg_dir, worktree_dir] {
+            if base.join("ruff.toml").is_file() || base.join(".ruff.toml").is_file() {
+                return true;
+            }
+            if let Ok(raw) = std::fs::read_to_string(base.join("pyproject.toml"))
+                && raw.contains("[tool.ruff")
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Collects read-only Landlock paths for `.git` metadata, canonicalized `.venv`, and any
@@ -1232,6 +1247,12 @@ impl ToolchainDriver for PythonToolchainDriver {
                 "--output-format=json".to_string(),
                 "--no-fix".to_string(),
             ];
+            if !Self::pkg_has_custom_ruff_config(worktree_dir, &pkg_dir) {
+                args.push("--isolated".to_string());
+                args.push("--select".to_string());
+                args.push("E4,E7,E9,F".to_string());
+            }
+            let min_arg_len = args.len();
             for rel in &effective_paths {
                 let abs = worktree_dir.join(rel);
                 if abs.is_file() {
@@ -1243,7 +1264,7 @@ impl ToolchainDriver for PythonToolchainDriver {
                     args.push(arg_rel);
                 }
             }
-            if args.len() > 3 {
+            if args.len() > min_arg_len {
                 let spec = runner::SandboxCommandSpec {
                     program: ruff_bin,
                     args,

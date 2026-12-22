@@ -4090,6 +4090,18 @@ requires-python = ">=3.11"
                     })
                 }
                 ModelRole::Healer => {
+                    if ctx.polarity == hadron_core::Polarity::Antimatter {
+                        return Ok(RfImpulseResponse {
+                            summary: "Antimatter unittest suite already contract compliant".into(),
+                            bunch_plan: None,
+                            files: vec![],
+                            delete_files: vec![],
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: true,
+                            tokens_used: 90,
+                        });
+                    }
                     self.healer_calls.fetch_add(1, Ordering::SeqCst);
                     Ok(RfImpulseResponse {
                         summary: "Clamp negative inputs to 0 and upper bound to spec.capacity".into(),
