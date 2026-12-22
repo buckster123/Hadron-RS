@@ -521,7 +521,7 @@ pub struct RfPromptContext {
     pub reasoning_effort: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RfImpulseResponse {
     pub summary: String,
     pub files: Vec<FileMutation>,
@@ -530,6 +530,9 @@ pub struct RfImpulseResponse {
     pub bunch_plan: Option<BunchPlan>,
     pub applied_skill_id: Option<String>,
     pub contract_amendment_requested: Option<String>,
+    /// Set `true` by an `SPS` `Healer` when its owned code already complies with `contract_files` (`D14.1`).
+    #[serde(default)]
+    pub contract_compliant: bool,
     pub tokens_used: u32,
 }
 

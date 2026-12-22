@@ -539,10 +539,19 @@ impl ResolvedReactionPlan {
             ModelRole::System4Architect => self.topology.system4,
             ModelRole::CoherenceCritic => self.topology.lhc_critic,
             ModelRole::Healer => {
-                if coulomb_ignited {
-                    self.topology.coulomb_healer
+                // Ground-Tier Healer Floor (`D14.1`): never down-route a higher-Z beam
+                // (e.g. Carbon-authored Antimatter in `magnesium`, or Helium Antimatter in `cno_cycle`)
+                // onto a lower-Z `base_healer`!
+                let particle_ground = if polarity_is_antimatter {
+                    self.topology.ps_antimatter
                 } else {
-                    self.topology.base_healer
+                    self.topology.ps_matter
+                };
+                let effective_base = self.topology.base_healer.max(particle_ground);
+                if coulomb_ignited {
+                    self.topology.coulomb_healer.max(effective_base)
+                } else {
+                    effective_base
                 }
             }
             ModelRole::MatterCoder | ModelRole::AntimatterFalsifier => {

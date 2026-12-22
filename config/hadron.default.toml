@@ -82,7 +82,7 @@ min_focus = 0.70
 max_bunch_spread = 0.15
 
 [rings.sps]
-max_orbits = 8
+max_orbits = 9
 min_luminosity = 0.85
 min_composite = 0.82
 min_frozen_contract_orbits = 2
@@ -101,6 +101,9 @@ stagnation_orbit_limit = 3
 stagnation_min_delta = 0.01
 ast_hash_window = 8
 max_healer_attempts = 3
+max_sps_matter_attempts = 3
+max_sps_antimatter_attempts = 2
+max_sps_total_waves = 5
 max_s4_amendments = 2
 max_wavefront_crates = 4
 max_wavefront_backtracks = 1

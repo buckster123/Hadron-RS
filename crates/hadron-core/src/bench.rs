@@ -1393,6 +1393,7 @@ mod tests {
                     }),
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 150,
                 }),
                 _ => Ok(RfImpulseResponse {
@@ -1409,6 +1410,7 @@ mod tests {
                     bunch_plan: None,
                     applied_skill_id: None,
                     contract_amendment_requested: None,
+                    contract_compliant: false,
                     tokens_used: 200,
                 }),
             }

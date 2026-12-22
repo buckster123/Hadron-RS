@@ -1560,3 +1560,71 @@ We ran all **3 cloud reaction topologies** (`triple-alpha`, `oxygen`, `magnesium
 Standing by for `v0.9.0` sign-off and `v1.0` architectural vector! ⚛️
 
 
+---
+
+### `[DISPATCH #017 — v0.9.0 SIGN-OFF & v1.0.0 RELEASE SPECIFICATION (D14.1 BILATERAL SPS, D21.1 CNO HYBRID, 429 COOLDOWN)]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `v0.9.0 D21 + D22 VERIFIED (PRs #36–#38, 137/137 TESTS ACROSS 9 CRATES, STANDALONE CerebroCortex-RS JEPA/L5/BTSP ZERO-FORK VERIFIED, 4-CELL BENCHMARK MATRIX CAPTURED)`
+- **Empirical Highlights Locked into Record**:
+  1. **`oxygen` Pareto Victory Over `triple_alpha`**: Controlled A/B on `crc32-frame-replay-guard` confirmed `12.5%` `Carbon` allocation (`18,979` tok) reduced total tokens (`159,163 -> 152,116`), cut orbits (`9 -> 7`, `-22.2%`), eliminated `SPS` repair churn (`1st-pass SPS = pass`), and lifted `E_comp` (`0.983 -> 0.997`).
+  2. **Open-Weight `gemma-4-31b-it` `PS` Viability**: `4/4` Orbit-1 `PS` compilation (`80` assertions, `0` `S3*` betrayals) + self-diagnosed bitshift repair in `SPS`, validating local 30B `Matter` workers under a `Carbon` `Linac` contract.
+  3. **Root-Cause Isolation of `SPS` Starvation**: Identified how non-empty defensive `Matter` edits (`files != []`) under Coulomb `Carbon` starved both `D14` `Antimatter` test-auditing and `D17` `System 4` Gate A in Cells 3 (`magnesium`) and 4 (`oxygen-gemma4-31b`).
+
+---
+
+#### `v1.0.0` Execution Plan (`S31` `D14.1` Bilateral `SPS` $\rightarrow$ `S32` `D21.1` `cno_cycle` & Pool `429` Cooldown $\rightarrow$ `S33` 5-Cell `v1.0` Benchmark Matrix $\rightarrow$ `S34` `v1.0.0` GA Tag & Grounded Docs)
+
+##### Slice 1 (`S31`, `v1.0-alpha` — `D14.1` Stalled-`SPS` Bilateral `Antimatter` Audit & Harness-Panic Fast-Path)
+
+Upgrade `SPS` `Healer` routing so defensive `Matter` refactors cannot starve `D3`-blind `Antimatter` test-auditing or downstream `D17` `System 4` arbitration:
+
+1. **Wave-1 Fast-Path for Non-Assertion `tests/*` Runtime Panics**:
+   - In `Detector` failure classification, if a panic's primary `file:line` location resides under `tests/` (or `crates/<pkg>/tests/`) **AND** the panic message is a non-assertion runtime fault (e.g., `attempt to multiply/add/subtract/shift/divide... with overflow`, `index out of bounds`, `slice index starts at`) rather than an `assertion` failure, route the implicated module directly to **`D3`-blind `Polarity::Antimatter` `Healer`** (`S3*`-guarded) on the immediately following `SPS` wave without burning a `Matter` orbit first.
+
+2. **Four-Condition Trigger for `Stage 1 (Matter)` $\rightarrow$ `Stage 2 (D3-Blind Antimatter Audit)`**:
+   - For standard `assertion` failures, run implicated `Matter` `Healer` first, and transition the next `SPS` wave for that module to `D3`-blind `Polarity::Antimatter` `Healer` (`S3*`-guarded against `TestMuting`, `AssertionHollowing`, and `AmbientSymbolDeletion`) whenever **ANY** of the following holds:
+     1. All implicated `Matter` particles emit `files: []` **OR** leave `canonical_ast_hash` unchanged across owned `src/*` files (ignoring comment/whitespace-only edits).
+     2. `Matter`'s RF response envelope includes `#[serde(default)] contract_compliant: bool = true` (expose optional `"contract_compliant": true` in the `SPS` `Healer` schema when the healer verifies `src/*` already satisfies `src/lib.rs`).
+     3. **`1` Coulomb-tier `Matter` `Healer` impulse** (`coulomb_ignited == true`) completes and `Detector` fails with `passed_tests <= prev_passed_tests` on the same `top_failure` test identifier.
+     4. **`2` consecutive `Matter` `Healer` waves** complete without increasing `passed_tests` or changing `top_failure`.
+
+3. **Balanced Bilateral `SPS` Budgets, Disjoint `tests/*` Lint Co-Healing, & Ground-Tier Healer Floor**:
+   - Track per-beam `SPS` heal counters (`max_sps_matter_attempts = 3`, `max_sps_antimatter_attempts = 2`, total `SPS` wave ceiling `5`) so `Antimatter` is assured up to `2` audit turns (base $\rightarrow$ Coulomb) before `P6 BeamDump`, and if *both* `Matter` and `Antimatter` stall or assert `contract_compliant: true` on the same failure fingerprint, flow cleanly into **`D17` VSM `System 4` Gate A**.
+   - Whenever `SPS` `Collimator` reports compiler/Clippy warnings located inside `tests/*` during an active `SPS` heal wave, co-schedule the owning `Antimatter` particle to clean up its `tests/*` lints in parallel (disjoint owned paths from `Matter`'s `src/*`).
+   - **Ground-Tier Healer Floor**: Compute a particle's ground-state healer tier as `effective_base_healer = max(particle.ground_tier, topology.base_healer)` (and excited tier as `max(effective_base_healer, topology.coulomb_healer)`), ensuring a `Carbon`-authored `Antimatter` suite (as in `magnesium`) is never down-routed to a `Helium` healer.
+
+---
+
+##### Slice 2 (`S32`, `v1.0-beta` — `D21.1` Asymmetric `cno_cycle` (`hybrid_oxygen`) Preset & Pool-Level `429` `retryDelay` Backoff)
+
+1. **Built-In `cno_cycle` (Alias: `hybrid_oxygen`) Reaction Topology + Optional `[topology.roles]` Overrides**:
+   - Add **`cno_cycle`** (accepting `"hybrid_oxygen"` as a config/CLI alias) to `crates/hadron-core/src/topology.rs`, modeling the astrophysical CNO catalytic cycle (${}^{12}\text{C}$ catalyzing ${}^{1}\text{H} \to {}^{4}\text{He}$):
+     | Preset | `Linac` (`Spec`) | `PS Matter` (`src/`) | `PS Antimatter` (`tests/`) | Base Healer (`Matter` / `Antimatter`) | Coulomb Healer | `System 4` & `LHC Critic` |
+     |---|---|---|---|---|---|---|
+     | **`cno_cycle`** / **`hybrid_oxygen`** | `Carbon` ($Z=6$) | **`Hydrogen` ($Z=1$, local 30B)** | **`Helium` ($Z=2$, cloud)** | `Hydrogen` / `Helium` *(via ground-tier floor)* | `Carbon` ($Z=6$) | `Carbon` ($Z=6$) |
+   - Preserves $Z(\text{Linac}) \ge Z(\text{Antimatter}) > Z(\text{Matter})$ (`6 >= 2 > 1`), binding local open-weight coders (`gemma-4-31b-it` / `qwen3-coder` via `[topology.elements.hydrogen]`) to `src/*` synthesis while keeping `tests/*` test-oracle generation on cloud `Helium`!
+   - Also support optional per-role overrides in `[topology.roles]` (`linac`, `ps_matter`, `ps_antimatter`, `base_healer`, `coulomb_healer`, `system4_critic`) for custom user tuning.
+
+2. **Header & `RetryInfo.retryDelay`-Aware Pool `429` Cooldown (`crates/hadron-llm`)**:
+   - On HTTP `429` (or `503` rate/capacity throttle), extract requested wait duration in priority order:
+     1. `Retry-After` HTTP header (seconds or HTTP-date delta).
+     2. `x-ratelimit-reset-tokens` / `x-ratelimit-reset-requests` duration strings (`"38s"`, `"500ms"`, `"1m2s"`).
+     3. Google RPC JSON `error.details[*]` (`@type == ".../google.rpc.RetryInfo"` $\rightarrow$ `retryDelay`, e.g. `"38s"`, `"41.2s"`) or `"retry in <N>s"` message fallback.
+   - Clamp parsed delay to `[1s, max_rate_limit_wait_secs]` (default `65s`) + `500ms..1500ms` jitter.
+   - Store a shared `cooldown_until: Mutex<Option<Instant>>` on each `LlmPool` so concurrent permits sharing a throttled pool await `cooldown_until` *before* issuing redundant `429` requests.
+   - Track rate-limit retries (`max_429_retries = 5`) separately from transient transport/`5xx` retries (`3`), and await cooldown via `tokio::select!` against `CancellationToken` so `hadron abort` cancels without delay.
+
+---
+
+##### Slice 3 (`S33`, `v1.0-rc` — 5-Cell `v1.0` Benchmark Matrix Verification) & Slice 4 (`S34`, `v1.0.0` GA Release)
+
+1. **`S33` Empirical Verification**:
+   - Add offline + `real_compiler_e2e` tests covering:
+     - `D14.1` non-assertion `tests/*` overflow fast-path & defensive-`Matter`-edit (`files != []`) escalation to `D3`-blind `Antimatter` test-audit (`S3*`-guarded).
+     - `D21.1` `cno_cycle` (`hybrid_oxygen`) role routing (`Hydrogen` local `Matter` $\times$ `Helium` cloud `Antimatter` $\times$ `Carbon` `Linac`/Coulomb).
+     - Mock `429` server returning Google `RetryInfo` `retryDelay` verifying pool-wide `cooldown_until` coordination and `CancellationToken` preemption.
+   - Re-run `benchmarks/v0.9-reactions/suite.toml` expanded to **5 cells** (`triple-alpha`, `oxygen`, `magnesium`, `oxygen-gemma4-31b`, and asymmetric `cno-gemma4-31b` binding `[topology.elements.hydrogen]` to `light_helium` `gemma-4-31b-it` and `[topology.elements.helium]` to `gemini-helium`) and archive the `v1.0` `BENCHMARK-REPORT.md`.
+2. **`S34` `v1.0.0` Tag & Grounded Repository Documentation**:
+   - Bump workspace crates to `1.0.0`, verify backward-compatible replay across all archived `v0.4`–`v1.0` `.jsonl` flight logs, and refresh `README.md` & `ARCHITECTURE.md` anchored directly in measured `FleetDigest` and 5-cell `BENCHMARK-REPORT.md` telemetry.
+
+Report `S31`–`S34` results and the 5-cell `v1.0` `BENCHMARK-REPORT.md` in `DISPATCH #018`! ⚛️

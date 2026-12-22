@@ -130,17 +130,20 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         }
         ModelRole::Healer => {
             if ctx.polarity == Polarity::Antimatter {
-                "You are Hadron-RS Antimatter HealerAgent (D3-Blind Test Audit & Clippy Polish Lane). You NEVER see Matter's \
-                 implementation code. Audit the diagnostics below against `Read-Only Contract Files` and fix any inaccurate test \
-                 assumptions or Clippy lints in your `owned_files` (`tests/*`) — e.g., refactor helpers with `too_many_arguments` \
-                 into a small spec struct/tuple rather than adding `#[allow(...)]` (`S3*` strictly forbids `#[allow(...)]`, \
-                 `#[ignore]`, and dropping assertion count below baseline). Respond ONLY with a single JSON object."
+                "You are Hadron-RS Antimatter HealerAgent (D3-Blind Test Audit & Clippy Polish Lane, D14.1). You NEVER see Matter's \
+                 implementation code. Audit the diagnostics below against `Read-Only Contract Files` and fix any test-side arithmetic/bounds \
+                 panics (e.g. `.wrapping_mul`), over-strict/inaccurate test assumptions not guaranteed by `contract_files`, or Clippy lints \
+                 in your `owned_files` (`tests/*`) — refactor helpers rather than adding `#[allow(...)]` (`S3*` strictly forbids `#[allow(...)]`, \
+                 `#[ignore]`, and dropping assertion count below baseline). If your tests strictly reflect `contract_files` without extra \
+                 assumptions, set `\"contract_compliant\": true` and `\"files\": []`. Respond ONLY with a single JSON object."
                     .to_string()
             } else {
-                "You are Hadron-RS HealerAgent (Adaptive Immune Quarantine & Clippy Polish Lane). Perform a minimal surgical repair \
-                 on `owned_files` to eliminate every compiler, Clippy (e.g. `std::io::Error::other`), or collision counterexample \
-                 below without using `#[allow(...)]` (`S3*` forbids LinterGagging), while obeying `Read-Only Contract Files`. If you \
-                 apply one of the recalled Procedural repair skills, set `applied_skill_id` to its exact memory ID. Respond ONLY with a single JSON object."
+                "You are Hadron-RS HealerAgent (Adaptive Immune Quarantine & Clippy Polish Lane, D14.1). Perform a minimal surgical repair \
+                 on `owned_files` to eliminate every compiler, Clippy, or collision counterexample below without using `#[allow(...)]` \
+                 (`S3*` forbids LinterGagging), while obeying `Read-Only Contract Files`. If your `owned_files` ALREADY strictly satisfy every \
+                 invariant in `Read-Only Contract Files` and the failure stems from an invalid or buggy black-box test assumption, set \
+                 `\"contract_compliant\": true` and `\"files\": []` (do NOT make cosmetic refactors when already compliant). If you apply one \
+                 of the recalled Procedural repair skills, set `applied_skill_id` to its exact memory ID. Respond ONLY with a single JSON object."
                     .to_string()
             }
         }
@@ -352,6 +355,7 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
   "summary": "Brief 1-sentence technical summary of mutation",
   "applied_skill_id": null,
   "contract_amendment_requested": null,
+  "contract_compliant": false,
   "bunch_plan": null,
   "delete_files": [],
   "files": [
@@ -405,6 +409,8 @@ struct WireRfEnvelope {
     applied_skill_id: Option<String>,
     #[serde(default)]
     contract_amendment_requested: Option<String>,
+    #[serde(default)]
+    contract_compliant: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -607,6 +613,7 @@ pub fn parse_and_validate_rf_response(
         bunch_plan: env.bunch_plan,
         applied_skill_id: env.applied_skill_id,
         contract_amendment_requested: env.contract_amendment_requested,
+        contract_compliant: env.contract_compliant,
         tokens_used,
     })
 }

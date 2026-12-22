@@ -235,6 +235,20 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.11 `v1.0` Bilateral `SPS` Audit (`D14.1`), `cno_cycle` Catalytic Preset & Pool `429` Cooldown (`D21.1`)
+
+- **Bilateral `SPS` Healer Envelope & Budgets (`crates/hadron-core`, `crates/hadron-llm`, `D14.1`)**:
+  - `RfImpulseResponse` / `Healer` JSON envelope adds `#[serde(default)] contract_compliant: bool` (`false` when omitted).
+  - `[vsm]` adds `max_sps_matter_attempts: Option<u32>` (defaults to `max_healer_attempts = 3`), `max_sps_antimatter_attempts: u32` (default `2`), and `max_sps_total_waves: u32` (default `5`); `[rings.sps]` `max_orbits` defaults to `9`.
+  - Wave-1 `tests/*` runtime arithmetic/indexing panics (`attempt to {add,subtract,multiply,divide,shift,negate,calculate the remainder}...`, `index out of bounds`, `range end index`, `slice index starts at`, `not a char boundary`) route directly to `D3`-blind `Polarity::Antimatter` `Healer`, while `.unwrap()` / `.expect()` panics route to `Stage 1 (Matter)`.
+  - `Stage 1 (Matter)` escalates to `Stage 2 (D3-Blind Antimatter Audit, S3*-guarded)` on `files: []` / unchanged canonical AST hash, `contract_compliant == true`, `1` stalled Coulomb `Matter` wave, or `2` consecutive stalled `Matter` waves (measured by `passed_tests` and sorted failing test identifiers), co-heals disjoint `tests/*` Clippy warnings in parallel, and enforces `effective_base_healer = max(particle_ground_tier, topology.base_healer)`.
+- **`cno_cycle` (`hybrid_oxygen`), `[topology.roles]` & `429` Pool Cooldown (`D21.1`)**:
+  - Built-in preset `cno_cycle` (alias `hybrid_oxygen`): `linac_spec = Carbon`, `ps_matter = Hydrogen`, `ps_antimatter = Helium`, `base_healer = Hydrogen` (`Antimatter` ground-floored to `Helium`), `coulomb_healer = Carbon`, `system4 = Carbon`, `lhc_critic = Carbon`.
+  - Optional `[topology.roles]` per-role `ElementTier` overrides (`linac_spec`/`linac`, `ps_matter`, `ps_antimatter`, `base_healer`, `coulomb_healer`, `system4`, `lhc_critic`, `system4_critic`).
+  - Pool-wide `cooldown_until` on `HTTP 429` / `503` rate-limit responses parses `Retry-After`, `x-ratelimit-reset-{tokens,requests}`, and Google RPC `RetryInfo.retryDelay`, clamped to `[1s, max_rate_limit_wait_secs]` (default `65s`) + `500..1500ms` jitter across up to `max_429_retries = 5`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
