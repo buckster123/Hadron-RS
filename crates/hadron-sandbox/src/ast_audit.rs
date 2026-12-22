@@ -778,6 +778,8 @@ pub fn extract_head_file_baseline(source: &str, rel_path: &Path) -> Result<HeadF
         stub_fn_count: single.file_report.stub_fn_count,
         assertion_count: single.file_report.assertion_count,
         ignore_count,
+        ts_any_count: 0,
+        lint_gag_count: 0,
         pub_symbols,
         mod_declarations,
         signature_stub,

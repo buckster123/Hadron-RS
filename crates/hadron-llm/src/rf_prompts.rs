@@ -96,7 +96,10 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         .or(ctx.target_package.as_deref())
         .unwrap_or("app");
 
-    let system = match ctx.role {
+    let system = if ctx.language == LanguageKind::TypeScript {
+        build_typescript_system_prompt(ctx, &src_prefix, &tests_prefix)
+    } else {
+        match ctx.role {
         ModelRole::SpecArchitect => {
             if is_bin_only {
                 format!(
@@ -217,6 +220,7 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             "You are Hadron-RS CoherenceCritic. Score alignment with user intent."
                 .to_string()
         }
+        }
     };
 
     let mut user = String::new();
@@ -248,15 +252,26 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         };
         let target_child_loc = ((ceiling * 3) / 5).max(15);
         if let Some(stem) = &ctx.cytokinesis_stem {
-            user.push_str(&format!(
-                "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
-                 Split `{src_prefix}/{stem}.rs` NOW into a lean facade `{src_prefix}/{stem}.rs` (declaring `mod <child>;` + `pub use` re-exports \
-                 so your public contract API remains 100% unchanged!) plus 2–3 cohesive single-depth child files `{src_prefix}/{stem}/<child>.rs` \
-                 (keep EVERY file — including `{src_prefix}/{stem}.rs` and each child file — strictly below {target_child_loc} LOC!). \
-                 NEVER create `{src_prefix}/{stem}/mod.rs` (causes rustc E0761!). \
-                 You may reap obsolete child files under `{src_prefix}/{stem}/*.rs` via `\"delete_files\": []`.\n",
-                ctx.diff_line_cap
-            ));
+            if ctx.language == LanguageKind::TypeScript {
+                user.push_str(&format!(
+                    "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
+                     Split `{src_prefix}/{stem}.ts` NOW into a lean facade `{src_prefix}/{stem}.ts` (`export * from \"./{stem}/<child>.ts\"`) \
+                     plus 2–3 cohesive single-depth child files `{src_prefix}/{stem}/<child>.ts` (keep EVERY file strictly below {target_child_loc} LOC!). \
+                     NEVER create `{src_prefix}/{stem}/index.ts` (banned against path shadowing!). \
+                     You may reap obsolete child files under `{src_prefix}/{stem}/*.ts` via `\"delete_files\": []`.\n",
+                    ctx.diff_line_cap
+                ));
+            } else {
+                user.push_str(&format!(
+                    "\n> [MORPHOGEN ALERT — STAGE-1 CYTOKINESIS UNLOCKED]: File mass >= 0.85 (`diff_cap` expanded to {} lines!). \
+                     Split `{src_prefix}/{stem}.rs` NOW into a lean facade `{src_prefix}/{stem}.rs` (declaring `mod <child>;` + `pub use` re-exports \
+                     so your public contract API remains 100% unchanged!) plus 2–3 cohesive single-depth child files `{src_prefix}/{stem}/<child>.rs` \
+                     (keep EVERY file — including `{src_prefix}/{stem}.rs` and each child file — strictly below {target_child_loc} LOC!). \
+                     NEVER create `{src_prefix}/{stem}/mod.rs` (causes rustc E0761!). \
+                     You may reap obsolete child files under `{src_prefix}/{stem}/*.rs` via `\"delete_files\": []`.\n",
+                    ctx.diff_line_cap
+                ));
+            }
         } else {
             user.push_str(&format!(
                 "\n> [MORPHOGEN ALERT — STAGE-2 CHILD MASS COMPACTION]: Module mass >= 0.85. Refactor and compact helper logic cleanly inside your owned file below {target_child_loc} LOC while preserving every frozen SubContract public/`pub(super)` signature.\n"
@@ -283,11 +298,14 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         user.push_str(skel_md);
         user.push('\n');
     }
+    let profile = PromptLanguageProfile::for_language(ctx.language);
+    let fence = profile.code_fence_tag;
+
     if !ctx.focus_files.is_empty() && ctx.polarity != Polarity::Antimatter {
         user.push_str("\n## Hydrated Brownfield Focus Files (Reference Context)\n");
         for (path, body) in &ctx.focus_files {
             user.push_str(&format!(
-                "### `{}`\n```rust\n{}\n```\n",
+                "### `{}`\n```{fence}\n{}\n```\n",
                 path.display(),
                 body
             ));
@@ -298,7 +316,7 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     user.push_str("\n## Read-Only Contract Files\n");
     for (path, body) in &ctx.contract_files {
         user.push_str(&format!(
-            "### `{}`\n```rust\n{}\n```\n",
+            "### `{}`\n```{fence}\n{}\n```\n",
             path.display(),
             body
         ));
@@ -311,7 +329,17 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             .iter()
             .map(|p| {
                 if p.extension().is_none() {
-                    format!("{}/<child>.rs (mod.rs BANNED)", p.display())
+                    match ctx.language {
+                        LanguageKind::TypeScript => {
+                            format!("{}/<child>.ts (index.ts BANNED)", p.display())
+                        }
+                        LanguageKind::Python => {
+                            format!("{}/<child>.py (__init__.py BANNED)", p.display())
+                        }
+                        LanguageKind::Rust | LanguageKind::Go => {
+                            format!("{}/<child>.rs (mod.rs BANNED)", p.display())
+                        }
+                    }
                 } else {
                     p.display().to_string()
                 }
@@ -330,7 +358,7 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             continue;
         }
         user.push_str(&format!(
-            "### `{}`\n```rust\n{}\n```\n",
+            "### `{}`\n```{fence}\n{}\n```\n",
             path.display(),
             body
         ));
@@ -378,8 +406,39 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         ctx.role,
         ModelRole::SpecArchitect | ModelRole::System4Architect
     ) {
-        user.push_str(&format!(
-            r#"
+        if ctx.language == LanguageKind::TypeScript {
+            let ts_entry = format!("{src_prefix}/index.ts");
+            user.push_str(&format!(
+                r#"
+## Required JSON Output Schema
+```json
+{{
+  "summary": "Brief 1-sentence technical summary of TypeScript contract architecture",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "bunch_plan": {{
+    "goal_summary": "Concise architectural summary",
+    "contract_paths": ["{ts_entry}"],
+    "modules": [
+      {{
+        "module_name": "module_a",
+        "matter_paths": ["{src_prefix}/module_a.ts"],
+        "antimatter_paths": ["{tests_prefix}/module_a.adversarial.test.ts"],
+        "depends_on": []
+      }}
+    ]
+  }},
+  "files": [
+    {{ "path": "{ts_entry}", "content": "export interface Example {{ readonly id: string; }}\nexport * from \"./module_a.ts\";\n" }},
+    {{ "path": "{src_prefix}/module_a.ts", "content": "import type {{ Example }} from \"./index.ts\";\nexport function runExample(_input: Example): string {{ throw new Error(\"TODO\"); }}\n" }}
+  ]
+}}
+```
+"#
+            ));
+        } else {
+            user.push_str(&format!(
+                r#"
 ## Required JSON Output Schema
 ```json
 {{
@@ -405,13 +464,20 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
 }}
 ```
 "#
-        ));
+            ));
+        }
     } else {
-        user.push_str(
+        let (example_ext, example_lang) = match ctx.language {
+            LanguageKind::TypeScript => ("ts", "TypeScript"),
+            LanguageKind::Python => ("py", "Python"),
+            LanguageKind::Go => ("go", "Go"),
+            LanguageKind::Rust => ("rs", "Rust"),
+        };
+        user.push_str(&format!(
             r#"
 ## Required JSON Output Schema
 ```json
-{
+{{
   "summary": "Brief 1-sentence technical summary of mutation",
   "applied_skill_id": null,
   "contract_amendment_requested": null,
@@ -419,15 +485,110 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
   "bunch_plan": null,
   "delete_files": [],
   "files": [
-    { "path": "relative/owned/path.rs", "content": "full valid Rust file source" }
+    {{ "path": "relative/owned/path.{example_ext}", "content": "full valid {example_lang} file source" }}
   ]
-}
+}}
 ```
-"#,
-        );
+"#
+        ));
     }
 
     BuiltPrompt { system, user }
+}
+
+fn build_typescript_system_prompt(
+    ctx: &RfPromptContext,
+    src_prefix: &str,
+    tests_prefix: &str,
+) -> String {
+    let index_path = format!("{src_prefix}/index.ts");
+    match ctx.role {
+        ModelRole::SpecArchitect => {
+            if ctx.repo_skeleton_summary.is_some() {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Brownfield TypeScript RFQ Injector Mode, D16/D23). \
+                     You are injecting a cohesive feature slice into an EXISTING TypeScript package (`{}`). \
+                     CRITICAL S3* INVARIANT (`AmbientSymbolDeletion`): NEVER delete, rename, or remove any pre-existing \
+                     `export` function, class, interface, type alias, const, or re-export in `{index_path}` or any existing file! \
+                     Keep 100% of existing exports in `{index_path}` intact and append `export * from \"./<slice>.ts\";` plus shared \
+                     contract `export interface` / `export type` declarations (`contract_paths: [\"{index_path}\"]`). \
+                     Emit typed `throw new Error(\"TODO\")` function/class stubs in a NEW `{src_prefix}/<slice>.ts` \
+                     (`matter_paths: [\"{src_prefix}/<slice>.ts\"]`) and assign `{tests_prefix}/<slice>.adversarial.test.ts` \
+                     (`antimatter_paths: [\"{tests_prefix}/<slice>.adversarial.test.ts\"]`). \
+                     NODE 22 ERASABLE TYPESCRIPT RULES: Use explicit `.ts` extensions on all relative imports (`from \"./index.ts\"`), \
+                     use `import type {{ ... }}` for every interface/type-only import, NEVER use `enum`, `namespace`, or constructor \
+                     parameter properties (`constructor(private x: number)`), and NEVER use `any`. Never touch `package.json` or \
+                     `tsconfig.json`. Respond ONLY with a single valid JSON object.",
+                    ctx.target_package.as_deref().unwrap_or("ts-package")
+                )
+            } else {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — TypeScript Mode, D23). Produce a clean, erasable-TypeScript \
+                     Neutral ContractParticle plus a `bunch_plan` decomposing 1 to 2 cohesive modules. Put shared `export interface` / \
+                     `export type` contracts, doc invariants, and `export * from \"./<name>.ts\";` re-exports in `{index_path}` \
+                     (`contract_paths: [\"{index_path}\"]`), and put each module's exported function/class skeleton stubs \
+                     (`throw new Error(\"TODO\")` inside method/function bodies, prefixing unused params with `_`) in `{src_prefix}/<name>.ts` \
+                     (`matter_paths: [\"{src_prefix}/<name>.ts\"]`, `antimatter_paths: [\"{tests_prefix}/<name>.adversarial.test.ts\"]`). \
+                     NODE 22 ERASABLE TYPESCRIPT RULES: Always write explicit `.ts` extensions on relative imports (`./index.ts`), \
+                     always write `import type {{ ... }}` when importing interfaces or type aliases (otherwise Node 22 ESM throws \
+                     `SyntaxError` at runtime!), NEVER use `enum`, `namespace`, or constructor parameter properties, and NEVER use `: any` \
+                     or `as any`. Never include `package.json` or `tsconfig.json` in `files`. Respond ONLY with a single valid JSON object."
+                )
+            }
+        }
+        ModelRole::MatterCoder => format!(
+            "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Language: TypeScript, Ring: {}). \
+             Implement production TypeScript code strictly inside your `owned_files` to satisfy the read-only `contract_files` \
+             with zero `throw new Error(\"TODO\")` stubs, zero `// @ts-ignore` / `// @ts-nocheck` / `eslint-disable` / `biome-ignore` \
+             suppressions, zero `eval` / `new Function`, and zero `: any` / `as any` / `as unknown as T`. \
+             NODE 22 ERASABLE TYPESCRIPT RULES: Use explicit `.ts` extensions on relative imports, use `import type {{ ... }}` for \
+             all interface/type imports, and avoid `enum`, `namespace`, and constructor parameter properties. \
+             Keep total diff within ~{} lines. Only if a frozen contract signature directly contradicts the Task Goal, set \
+             `contract_amendment_requested` to a concise 1-sentence petition (`Symbol: rationale`, no code). \
+             Respond ONLY with a single JSON object.",
+            ctx.ring.as_str(),
+            ctx.diff_line_cap
+        ),
+        ModelRole::AntimatterFalsifier => format!(
+            "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter, Language: TypeScript, D3-Blind). \
+             You NEVER see Matter's implementation code. Write focused, high-signal adversarial TypeScript tests (~100–220 lines) \
+             strictly inside your `owned_files` (`{tests_prefix}/*.test.ts`) targeting boundary conditions and invariants declared in \
+             `contract_files`. Use Node 22's built-in `import test from \"node:test\";` (or `import {{ describe, it }} from \"node:test\";`) \
+             and `import assert from \"node:assert/strict\";` (unless `vitest` is explicitly listed in `package.json`), importing the \
+             contract surface via explicit relative `.ts` paths (`../src/index.ts`, with `import type` for interfaces/types). \
+             NEVER use `.skip`, `.todo`, `.only`, `any`, `@ts-ignore`, or empty assertion-free tests (`S3*` enforces positive assertion \
+             count and zero muting). Respond ONLY with a single valid JSON object."
+        ),
+        ModelRole::Healer => {
+            if ctx.polarity == Polarity::Antimatter {
+                "You are Hadron-RS Antimatter HealerAgent (D3-Blind TypeScript Test Audit Lane, D14.1/D23). \
+                 You NEVER see Matter's implementation code. Audit the diagnostics below against `Read-Only Contract Files` and \
+                 fix any test-side runtime faults, invalid assumptions not guaranteed by `contract_files`, missing `import type` / `.ts` \
+                 import specifiers, or type errors in your `owned_files` (`tests/*`) — NEVER add `@ts-ignore`, `.skip`, `.only`, `any`, \
+                 or drop assertion count below baseline. If your tests strictly reflect `contract_files`, set `\"contract_compliant\": true` \
+                 and `\"files\": []`. Respond ONLY with a single JSON object."
+                    .to_string()
+            } else {
+                "You are Hadron-RS HealerAgent (TypeScript Adaptive Immune Quarantine Lane, D14.1/D23). \
+                 Perform a minimal surgical repair on `owned_files` to eliminate every TypeScript compiler, Node 22 ESM (`import type` / \
+                 erasable syntax), `S3*`, or collision test failure below without using `// @ts-ignore`, `eslint-disable`, `any`, or `eval`, \
+                 while obeying `Read-Only Contract Files`. If your `owned_files` ALREADY strictly satisfy every invariant in \
+                 `Read-Only Contract Files` and the failure stems from an invalid black-box test assumption, set \
+                 `\"contract_compliant\": true` and `\"files\": []`. Respond ONLY with a single JSON object."
+                    .to_string()
+            }
+        }
+        ModelRole::System4Architect => {
+            "You are Hadron-RS VSM System 4 Architect (TypeScript Stagnation Pivot). Re-architect the `contract_files` \
+             and `bunch_plan` using Node 22 erasable TypeScript (`import type`, explicit `.ts` imports, zero `any`) to break \
+             the coupling or contract deadlock documented in the failure memories. Respond ONLY with a single JSON object."
+                .to_string()
+        }
+        ModelRole::CoherenceCritic => {
+            "You are Hadron-RS CoherenceCritic. Score alignment with user intent."
+                .to_string()
+        }
+    }
 }
 
 pub fn build_coherence_prompt(req: &CoherenceRequest) -> BuiltPrompt {

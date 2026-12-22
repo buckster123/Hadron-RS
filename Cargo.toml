@@ -46,10 +46,15 @@ chrono = { version = "0.4", features = ["serde"] }
 ahash = "0.8"
 petgraph = "0.7"
 
-# Rust AST Inspection (System 3* Audit & Kinetic Stub Counting)
+# Rust & TypeScript Pure-Rust AST Inspection (System 3* Audit, D23 — Zero C Linking)
 syn = { version = "2.0", features = ["full", "visit", "extra-traits"] }
 quote = "1.0"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
+oxc_allocator = "0.155.0"
+oxc_ast = "0.155.0"
+oxc_ast_visit = "0.155.0"
+oxc_parser = "0.155.0"
+oxc_span = "0.155.0"
 
 # HTTP & Protocols
 axum = "0.8"

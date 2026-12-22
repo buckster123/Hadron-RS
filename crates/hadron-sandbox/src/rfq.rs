@@ -75,6 +75,17 @@ pub async fn index_workspace(
     // `Cargo.toml` sit one or two directories higher! Walk upward to locate the outermost Cargo
     // workspace root first so Landlock covers the true workspace root.
     let discovered_root = discover_outermost_cargo_root(workspace_path);
+    if !discovered_root.join("Cargo.toml").is_file()
+        && (workspace_path.join("package.json").is_file()
+            || workspace_path.join("tsconfig.json").is_file())
+    {
+        return build_typescript_single_package_skeleton(
+            workspace_path,
+            task,
+            target_package,
+            focus_paths,
+        );
+    }
 
     let spec = SandboxCommandSpec {
         program: "cargo".to_string(),
@@ -87,6 +98,7 @@ pub async fn index_workspace(
         cwd: discovered_root.clone(),
         shared_target_dir: shared_target_dir.to_path_buf(),
         extra_readonly_paths: Vec::new(),
+        extra_env: Vec::new(),
         proptest_cases: None,
         timeout: Duration::from_secs(20),
         enable_landlock,
@@ -180,6 +192,12 @@ pub async fn index_workspace_dag(
         )));
     }
     let discovered_root = discover_outermost_cargo_root(workspace_path);
+    if !discovered_root.join("Cargo.toml").is_file()
+        && (workspace_path.join("package.json").is_file()
+            || workspace_path.join("tsconfig.json").is_file())
+    {
+        return Ok(build_typescript_workspace_dag(workspace_path));
+    }
     let spec = SandboxCommandSpec {
         program: "cargo".to_string(),
         args: vec![
@@ -191,6 +209,7 @@ pub async fn index_workspace_dag(
         cwd: discovered_root.clone(),
         shared_target_dir: shared_target_dir.to_path_buf(),
         extra_readonly_paths: Vec::new(),
+        extra_env: Vec::new(),
         proptest_cases: None,
         timeout: Duration::from_secs(20),
         enable_landlock,
@@ -588,23 +607,127 @@ fn build_fallback_single_crate_skeleton(
     Ok(skel)
 }
 
+fn build_typescript_single_package_skeleton(
+    ws_root: &Path,
+    task: &str,
+    target_package: Option<&str>,
+    focus_paths: &[PathBuf],
+) -> Result<RepoSkeleton> {
+    let pkg_json = std::fs::read_to_string(ws_root.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let pkg_name = target_package
+        .map(str::to_string)
+        .or_else(|| {
+            pkg_json
+                .as_ref()
+                .and_then(|v| v["name"].as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "ts-app".to_string());
+    let entry_rel_path =
+        if ws_root.join("src/index.ts").is_file() || !ws_root.join("src/main.ts").is_file() {
+            PathBuf::from("src/index.ts")
+        } else {
+            PathBuf::from("src/main.ts")
+        };
+    let mut skel = RepoSkeleton {
+        workspace_root: ws_root.to_path_buf(),
+        target_package: pkg_name,
+        crate_rel_dir: PathBuf::new(),
+        language: LanguageKind::TypeScript,
+        target_kind: CrateTargetKind::default(),
+        is_brownfield: false,
+        is_multi_crate_workspace: false,
+        entry_rel_path,
+        manifest_rel_path: PathBuf::from("package.json"),
+        head_files: BTreeMap::new(),
+        focus_files: Vec::new(),
+        rendered_summary: String::new(),
+    };
+    populate_skeleton_from_disk(&mut skel, task, focus_paths);
+    Ok(skel)
+}
+
+fn build_typescript_workspace_dag(ws_root: &Path) -> WorkspaceDag {
+    let pkg_json = std::fs::read_to_string(ws_root.join("package.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let name = pkg_json
+        .as_ref()
+        .and_then(|v| v["name"].as_str())
+        .unwrap_or("ts-package")
+        .to_string();
+    let description = pkg_json
+        .as_ref()
+        .and_then(|v| v["description"].as_str())
+        .map(str::to_string);
+    let entry_rel_path = PathBuf::from("src/index.ts");
+    let entry_stub = std::fs::read_to_string(ws_root.join(&entry_rel_path))
+        .ok()
+        .map(|s| crate::ts_driver::extract_ts_head_baseline(&s, &entry_rel_path).signature_stub);
+    WorkspaceDag {
+        workspace_root: ws_root.to_path_buf(),
+        packages: vec![WorkspacePackageMeta {
+            name,
+            language: LanguageKind::TypeScript,
+            manifest_rel_path: PathBuf::from("package.json"),
+            crate_rel_dir: PathBuf::new(),
+            entry_rel_path,
+            target_kind: CrateTargetKind::default(),
+            description,
+            workspace_deps: Vec::new(),
+            exported_symbols: Vec::new(),
+            module_stems: Vec::new(),
+            crate_doc: None,
+            entry_signature_stub: entry_stub,
+        }],
+    }
+}
+
 fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths: &[PathBuf]) {
     let src_root = skel.src_root();
     let tests_root = skel.tests_root();
 
-    let mut rs_files = Vec::new();
-    collect_rs_files_recursive(&skel.workspace_root, &src_root, &mut rs_files);
-    collect_rs_files_recursive(&skel.workspace_root, &tests_root, &mut rs_files);
-    rs_files.sort();
-    rs_files.dedup();
-
-    for rel in rs_files {
-        let full = skel.workspace_root.join(&rel);
-        let Ok(src) = std::fs::read_to_string(&full) else {
-            continue;
-        };
-        if let Ok(base) = ast_audit::extract_head_file_baseline(&src, &rel) {
+    if skel.language == LanguageKind::TypeScript {
+        let mut ts_files = Vec::new();
+        collect_ext_files_recursive(
+            &skel.workspace_root,
+            &src_root,
+            &["ts", "tsx", "mts"],
+            &mut ts_files,
+        );
+        collect_ext_files_recursive(
+            &skel.workspace_root,
+            &tests_root,
+            &["ts", "tsx", "mts"],
+            &mut ts_files,
+        );
+        ts_files.sort();
+        ts_files.dedup();
+        for rel in ts_files {
+            let full = skel.workspace_root.join(&rel);
+            let Ok(src) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            let base = crate::ts_driver::extract_ts_head_baseline(&src, &rel);
             skel.head_files.insert(rel, base);
+        }
+    } else {
+        let mut rs_files = Vec::new();
+        collect_rs_files_recursive(&skel.workspace_root, &src_root, &mut rs_files);
+        collect_rs_files_recursive(&skel.workspace_root, &tests_root, &mut rs_files);
+        rs_files.sort();
+        rs_files.dedup();
+
+        for rel in rs_files {
+            let full = skel.workspace_root.join(&rel);
+            let Ok(src) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            if let Ok(base) = ast_audit::extract_head_file_baseline(&src, &rel) {
+                skel.head_files.insert(rel, base);
+            }
         }
     }
 
@@ -628,7 +751,7 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
         .head_files
         .values()
         .flat_map(|b| &b.pub_symbols)
-        .filter(|s| s.as_str() != "fn placeholder")
+        .filter(|s| s.as_str() != "fn placeholder" && s.as_str() != "export placeholder")
         .count();
 
     skel.is_brownfield = src_file_count >= 2
@@ -678,16 +801,52 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
 }
 
 fn collect_rs_files_recursive(ws_root: &Path, rel_dir: &Path, out: &mut Vec<PathBuf>) {
+    collect_ext_files_recursive(ws_root, rel_dir, &["rs"], out);
+}
+
+pub(crate) fn collect_ext_files_recursive(
+    ws_root: &Path,
+    rel_dir: &Path,
+    exts: &[&str],
+    out: &mut Vec<PathBuf>,
+) {
     let abs = ws_root.join(rel_dir);
     let Ok(entries) = std::fs::read_dir(abs) else {
         return;
     };
     for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let name = fname.to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            "node_modules"
+                | ".venv"
+                | "venv"
+                | "target"
+                | ".git"
+                | ".hadron"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".ruff_cache"
+                | "dist"
+                | "build"
+        ) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let p = entry.path();
-        let rel = rel_dir.join(entry.file_name());
-        if p.is_dir() {
-            collect_rs_files_recursive(ws_root, &rel, out);
-        } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("rs") {
+        let rel = rel_dir.join(&fname);
+        if ft.is_dir() {
+            collect_ext_files_recursive(ws_root, &rel, exts, out);
+        } else if ft.is_file()
+            && let Some(ext) = p.extension().and_then(|e| e.to_str())
+            && exts.contains(&ext)
+        {
             out.push(rel);
         }
     }
@@ -787,13 +946,19 @@ fn render_skeleton_markdown(skel: &RepoSkeleton, total_src_loc: usize) -> String
             base.assertion_count
         ));
     }
+    let fence = match skel.language {
+        LanguageKind::Rust => "rust",
+        LanguageKind::TypeScript => "ts",
+        LanguageKind::Python => "python",
+        LanguageKind::Go => "go",
+    };
     out.push_str("\nPublic / Crate Signatures (`HEAD` `RepoSkeleton`):\n");
     for (rel, base) in &skel.head_files {
         if !rel.starts_with(skel.src_root()) || base.signature_stub.trim().is_empty() {
             continue;
         }
         let block = format!(
-            "### `{}`\n```rust\n{}\n```\n",
+            "### `{}`\n```{fence}\n{}\n```\n",
             rel.display(),
             base.signature_stub.trim()
         );

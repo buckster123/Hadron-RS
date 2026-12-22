@@ -6,12 +6,14 @@ pub mod collimator;
 pub mod driver;
 pub mod rfq;
 pub mod runner;
+pub mod ts_driver;
 pub mod worktree;
 
 pub use driver::{
     LanguageAstAuditor, RustAstAuditor, RustToolchainDriver, ToolchainDriver,
     probe_polyglot_toolchains,
 };
+pub use ts_driver::{OxcTsAstAuditor, TypeScriptToolchainDriver};
 
 use async_trait::async_trait;
 use hadron_core::config::SandboxConfig;
@@ -19,7 +21,7 @@ use hadron_core::{
     AstAuditReport, BetrayalFinding, BunchWorktrees, CollimatorReport, DetectorReport,
     DiagnosticLevel, FileMutation, HadronError, HeadFileBaseline, LandlockStatus, LanguageKind,
     Polarity, RepoSkeleton, Result, RingKind, SandboxPackageScope, SandboxPort,
-    StructuredDiagnostic, WorkspaceDag,
+    StructuredDiagnostic, TsAnyPolicy, WorkspaceDag,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,7 @@ pub struct LocalSandboxAdapter {
     data_dir: PathBuf,
     config: SandboxConfig,
     forbid_unsafe: bool,
+    ts_any_policy: TsAnyPolicy,
     /// Serializes `cargo check` / `clippy` / `test` invocations sharing `CARGO_TARGET_DIR` while
     /// allowing slow RF Cavity LLM HTTP requests across concurrent `PS` permits to run in parallel.
     collimator_lock: Arc<Mutex<()>>,
@@ -39,6 +42,7 @@ pub struct LocalSandboxAdapter {
     /// overlays hydrated before lock acquisition never appear older than a sibling's build output.
     last_source_stamp: Arc<std::sync::Mutex<std::time::SystemTime>>,
     rust_driver: Arc<RustToolchainDriver>,
+    ts_driver: Arc<TypeScriptToolchainDriver>,
 }
 
 impl LocalSandboxAdapter {
@@ -51,19 +55,38 @@ impl LocalSandboxAdapter {
             collimator_lock.clone(),
             last_source_stamp.clone(),
         ));
+        let ts_any_policy = TsAnyPolicy::Betrayal;
+        let ts_driver = Arc::new(TypeScriptToolchainDriver::new(
+            config.clone(),
+            ts_any_policy,
+            collimator_lock.clone(),
+        ));
         Self {
             data_dir,
             config,
             forbid_unsafe,
+            ts_any_policy,
             collimator_lock,
             last_source_stamp,
             rust_driver,
+            ts_driver,
         }
+    }
+
+    pub fn with_ts_any_policy(mut self, policy: TsAnyPolicy) -> Self {
+        self.ts_any_policy = policy;
+        self.ts_driver = Arc::new(TypeScriptToolchainDriver::new(
+            self.config.clone(),
+            policy,
+            self.collimator_lock.clone(),
+        ));
+        self
     }
 
     pub fn driver_for(&self, lang: LanguageKind) -> Result<&dyn ToolchainDriver> {
         match lang {
             LanguageKind::Rust => Ok(self.rust_driver.as_ref()),
+            LanguageKind::TypeScript => Ok(self.ts_driver.as_ref()),
             other => Err(HadronError::Sandbox(format!(
                 "toolchain driver for '{}' ({}) is not yet active in this slice",
                 other.display_name(),
@@ -320,6 +343,7 @@ impl SandboxPort for LocalSandboxAdapter {
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
+            extra_env: Vec::new(),
             proptest_cases: None,
             timeout: Duration::from_secs(self.config.collimator_timeout_secs),
             enable_landlock: self.config.enable_landlock,
@@ -405,6 +429,7 @@ impl SandboxPort for LocalSandboxAdapter {
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
+            extra_env: Vec::new(),
             proptest_cases: None,
             timeout: Duration::from_secs(self.config.collimator_timeout_secs),
             enable_landlock: self.config.enable_landlock,
@@ -516,6 +541,7 @@ impl SandboxPort for LocalSandboxAdapter {
             cwd: worktree_dir.to_path_buf(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
+            extra_env: Vec::new(),
             proptest_cases: Some(self.proptest_cases_for_ring(ring)),
             timeout: Duration::from_secs(self.config.detector_timeout_secs),
             enable_landlock: self.config.enable_landlock,

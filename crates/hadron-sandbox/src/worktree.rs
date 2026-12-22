@@ -7,7 +7,7 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 /// Validates that `candidate` is a normalized relative mutation path inside `owned_paths`
-/// (including single-depth Stage-1 Cytokinesis subtrees while banning `mod.rs`).
+/// (including single-depth shadow-free Stage-1 Cytokinesis subtrees).
 pub fn validate_owned_path(candidate: &Path, owned_paths: &[PathBuf]) -> Result<PathBuf> {
     validate_particle_mutation_path(candidate, owned_paths)
 }
@@ -120,13 +120,28 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == "target" || name == ".git" || name == ".hadron" {
+        if name == "target"
+            || name == ".git"
+            || name == ".hadron"
+            || name == "node_modules"
+            || name == ".venv"
+            || name == "__pycache__"
+            || name == ".pytest_cache"
+            || name == ".ruff_cache"
+        {
             continue;
         }
         let ty = entry.file_type()?;
         let src_path = entry.path();
         let dst_path = dst.join(&name);
-        if ty.is_dir() {
+        if ty.is_symlink() {
+            #[cfg(unix)]
+            {
+                if let Ok(target) = std::fs::read_link(&src_path) {
+                    let _ = std::os::unix::fs::symlink(target, &dst_path);
+                }
+            }
+        } else if ty.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else if ty.is_file() {
             std::fs::copy(&src_path, &dst_path)?;
@@ -174,20 +189,23 @@ pub async fn create_bunch_worktrees(
         } else {
             copy_dir_recursive(source_repo, dir)?;
         }
+        link_shared_polyglot_deps(source_repo, dir);
     }
 
-    // Physical beam blindness: hide integration `tests/` inside the `matter` worktree (both at
-    // root and inside `crates/*/tests` for multi-crate workspaces) so `Matter` only sees its own
-    // unit scope and `ContractParticle`.
+    // Physical beam blindness (`D3`): hide integration `tests/` inside the `matter` worktree (at
+    // root and inside `crates/*/tests` or `packages/*/tests` for multi-package workspaces) so
+    // `Matter` only sees its own unit scope and `ContractParticle`.
     let matter_tests = matter_dir.join("tests");
     if matter_tests.exists() {
         let _ = std::fs::remove_dir_all(&matter_tests);
     }
-    if let Ok(crates_entries) = std::fs::read_dir(matter_dir.join("crates")) {
-        for entry in crates_entries.flatten() {
-            let member_tests = entry.path().join("tests");
-            if member_tests.is_dir() {
-                let _ = std::fs::remove_dir_all(member_tests);
+    for container in ["crates", "packages"] {
+        if let Ok(entries) = std::fs::read_dir(matter_dir.join(container)) {
+            for entry in entries.flatten() {
+                let member_tests = entry.path().join("tests");
+                if member_tests.is_dir() {
+                    let _ = std::fs::remove_dir_all(member_tests);
+                }
             }
         }
     }
@@ -199,6 +217,93 @@ pub async fn create_bunch_worktrees(
         collider_dir,
         shared_target_dir,
     })
+}
+
+/// Creates zero-copy symlinks (`node_modules` and `.venv`) from `source_repo` into `worktree_dir`
+/// (both at the workspace root and 1-level sub-packages such as `ui/` or `packages/*/`), avoiding
+/// multi-hundred-MB dependency copies while keeping `<source_repo>/src` unmounted (`D3` / `D23`).
+fn link_shared_polyglot_deps(source_repo: &Path, worktree_dir: &Path) {
+    #[cfg(unix)]
+    {
+        let symlink_if_present = |src_base: &Path, dst_base: &Path| {
+            for dep_dir in ["node_modules", ".venv"] {
+                let src_dep = src_base.join(dep_dir);
+                let dst_dep = dst_base.join(dep_dir);
+                if src_dep.exists() && !dst_dep.exists() && dst_base.is_dir() {
+                    let target = std::fs::canonicalize(&src_dep).unwrap_or(src_dep);
+                    let _ = std::os::unix::fs::symlink(target, &dst_dep);
+                }
+            }
+        };
+
+        symlink_if_present(source_repo, worktree_dir);
+        if let Ok(entries) = std::fs::read_dir(source_repo) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if matches!(
+                    name.to_str(),
+                    Some(".git" | ".hadron" | "target" | "node_modules" | ".venv")
+                ) {
+                    continue;
+                }
+                let p = entry.path();
+                if p.is_dir() {
+                    let dst_sub = worktree_dir.join(&name);
+                    symlink_if_present(&p, &dst_sub);
+                    if name == "packages"
+                        && let Ok(pkgs) = std::fs::read_dir(&p)
+                    {
+                        for pkg in pkgs.flatten() {
+                            if pkg.path().is_dir() {
+                                symlink_if_present(&pkg.path(), &dst_sub.join(pkg.file_name()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (source_repo, worktree_dir);
+    }
+}
+
+fn unlink_polyglot_dep_symlinks(worktree_dir: &Path) {
+    let unlink_in = |base: &Path| {
+        for dep in ["node_modules", ".venv"] {
+            let p = base.join(dep);
+            if p.is_symlink() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    };
+    unlink_in(worktree_dir);
+    if let Ok(entries) = std::fs::read_dir(worktree_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if matches!(
+                name.to_str(),
+                Some(".git" | ".hadron" | "target" | "node_modules" | ".venv")
+            ) {
+                continue;
+            }
+            let p = entry.path();
+            if p.is_dir() && !p.is_symlink() {
+                unlink_in(&p);
+                if name == "packages"
+                    && let Ok(pkgs) = std::fs::read_dir(&p)
+                {
+                    for pkg in pkgs.flatten() {
+                        let pp = pkg.path();
+                        if pp.is_dir() && !pp.is_symlink() {
+                            unlink_in(&pp);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn has_valid_git_head(repo: &Path) -> bool {
@@ -220,6 +325,7 @@ pub async fn extract_diff_or_branch(
     run_id: Uuid,
     apply_to_source: bool,
 ) -> Result<String> {
+    unlink_polyglot_dep_symlinks(collider_dir);
     let diff = if collider_dir.join(".git").exists() {
         let _ = Command::new("git")
             .args(["add", "-N", "."])
@@ -292,12 +398,17 @@ async fn apply_git_delta_only(collider_dir: &Path, source_repo: &Path) -> Result
         let status = &entry[..2];
         let rel_str = String::from_utf8_lossy(&entry[3..]);
         let rel = Path::new(rel_str.as_ref());
-        if rel.starts_with(".hadron") || rel.starts_with("target") || rel.starts_with(".git") {
+        if rel.starts_with(".hadron")
+            || rel.starts_with("target")
+            || rel.starts_with(".git")
+            || rel.starts_with("node_modules")
+            || rel.starts_with(".venv")
+        {
             continue;
         }
         let src = collider_dir.join(rel);
         let dst = source_repo.join(rel);
-        if src.is_file() {
+        if src.is_file() && !src.is_symlink() {
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }

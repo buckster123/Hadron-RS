@@ -498,7 +498,8 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
         cfg.data_dir.clone(),
         cfg.sandbox.clone(),
         cfg.vsm.forbid_unsafe,
-    );
+    )
+    .with_ts_any_policy(cfg.vsm.forbid_ts_any);
     match sandbox.landlock_status() {
         LandlockStatus::Enforced { abi_version } => println!(
             "  {} {:<14} Enforced (Linux Landlock ABI v{})",
@@ -768,11 +769,14 @@ async fn cmd_run(
         .with_context(|| format!("failed resolving repo path '{}'", repo.display()))?;
 
     let memory = build_memory_adapter(&cfg)?;
-    let sandbox = Arc::new(LocalSandboxAdapter::new(
-        cfg.data_dir.clone(),
-        cfg.sandbox.clone(),
-        cfg.vsm.forbid_unsafe,
-    ));
+    let sandbox = Arc::new(
+        LocalSandboxAdapter::new(
+            cfg.data_dir.clone(),
+            cfg.sandbox.clone(),
+            cfg.vsm.forbid_unsafe,
+        )
+        .with_ts_any_policy(cfg.vsm.forbid_ts_any),
+    );
     let llm = Arc::new(MultiProviderLlmClient::new(cfg.llm.clone())?);
     let bus = Arc::new(BroadcastEventBus::default());
 

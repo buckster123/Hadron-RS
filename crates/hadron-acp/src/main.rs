@@ -105,11 +105,14 @@ async fn main() -> Result<()> {
                         return responder.respond(PromptResponse::new(StopReason::EndTurn));
                     }
                 };
-                let sandbox = Arc::new(LocalSandboxAdapter::new(
-                    st_prompt.config.data_dir.clone(),
-                    st_prompt.config.sandbox.clone(),
-                    st_prompt.config.vsm.forbid_unsafe,
-                ));
+                let sandbox = Arc::new(
+                    LocalSandboxAdapter::new(
+                        st_prompt.config.data_dir.clone(),
+                        st_prompt.config.sandbox.clone(),
+                        st_prompt.config.vsm.forbid_unsafe,
+                    )
+                    .with_ts_any_policy(st_prompt.config.vsm.forbid_ts_any),
+                );
                 let llm = match MultiProviderLlmClient::new(st_prompt.config.llm.clone()) {
                     Ok(l) => Arc::new(l),
                     Err(e) => {

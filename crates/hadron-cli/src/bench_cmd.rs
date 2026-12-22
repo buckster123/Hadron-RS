@@ -60,11 +60,14 @@ pub async fn cmd_bench(
         |trial_cfg| {
             let memory = build_memory_adapter(trial_cfg)
                 .map_err(|e| hadron_core::HadronError::Memory(e.to_string()))?;
-            let sandbox = Arc::new(LocalSandboxAdapter::new(
-                trial_cfg.data_dir.clone(),
-                trial_cfg.sandbox.clone(),
-                trial_cfg.vsm.forbid_unsafe,
-            ));
+            let sandbox = Arc::new(
+                LocalSandboxAdapter::new(
+                    trial_cfg.data_dir.clone(),
+                    trial_cfg.sandbox.clone(),
+                    trial_cfg.vsm.forbid_unsafe,
+                )
+                .with_ts_any_policy(trial_cfg.vsm.forbid_ts_any),
+            );
             let llm = Arc::new(MultiProviderLlmClient::new(trial_cfg.llm.clone())?);
             Ok((memory, sandbox, llm))
         },
