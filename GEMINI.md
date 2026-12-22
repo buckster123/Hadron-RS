@@ -32,10 +32,11 @@ crates/
   hadron-mcp/       # `hadron-mcp` JSON-RPC 2.0 MCP-over-stdio server (ApexOS-RS drop-in)
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
 config/hadron.default.toml
+ARCHITECTURE.md     # v1.0.0 cybernetic physics, VSM S1-S5, cno_cycle & benchmark reference
 docs/CHARTER.md     # Binding decisions D1-D22, scope fence, phase gates
 docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle, Observatory, Bench)
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching a subsystem
-BACKLOG.md          # Slice ledger S0-S30 + post-v0.9 parking
+BACKLOG.md          # Slice ledger S0-S34 + post-v1.0 parking
 ```
 
 ---
@@ -107,10 +108,11 @@ All builder Cerebro calls in this repo use **`agent_id="HADRON"`**:
 
 | File | Load when working on |
 |---|---|
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | **`v1.0.0` cybernetic physics, VSM `S1–S5`, `cno_cycle`, wavefronts & empirical benchmarks** |
 | [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D22`, scope fence, phase gates** |
 | [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow, Observatory, Bench |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
-| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S30` and post-v0.9 parking |
+| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S34` and post-`v1.0` parking |
 | [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, domain models |
 | [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | VSM `S1–S5`, `S3*` AST audit rules, Morphogens, Landlock worktrees |
 | [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | `MemoryPort`, CLI commands, MCP tools (`ApexOS-RS`), ACP integration |

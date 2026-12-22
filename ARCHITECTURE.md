@@ -1,0 +1,137 @@
+# Hadron-RS `v1.0.0` Architecture & Cybernetic Physics Reference
+
+Hadron-RS models autonomous software engineering as a **deterministic four-ring cybernetic particle accelerator** (`Linac → PS → SPS → LHC`) governed by **Stafford Beer's Viable System Model (`VSM S1–S5`)**. Every control decision outside bounded RF Cavity synthesis and `D3`-firewalled `System 4` contract arbitration executes in sub-millisecond/sub-second pure Rust (`D1`, `D2`).
+
+For binding historical rationale and wire schemas, see [`docs/CHARTER.md`](docs/CHARTER.md) (`D1`–`D22`), [`docs/design.md`](docs/design.md), and [`docs/gotchas.md`](docs/gotchas.md).
+
+---
+
+## 1. System Topology & 9-Crate Boundary
+
+```mermaid
+flowchart TD
+    subgraph Surfaces["Execution & Observability Surfaces"]
+        CLI["hadron-cli (`hadron`)"]
+        MCP["hadron-mcp (9-tool JSON-RPC stdio)"]
+        ACP["hadron-acp (ACP 5.9 stdio)"]
+        TUI["hadron-tui (4-pane `ratatui` HUD)"]
+        VIZ["hadron-viz (3D WebGPU/WebGL2 :7520 + `resvg` PNG)"]
+    end
+
+    subgraph Core["Deterministic Physics & VSM Kernel"]
+        HC["hadron-core\nRings · Octants · EnergyVector · VSM S1–S5\nTopologies (D18/D21.1) · Wavefront DAG (D19/D19.1)\nHudState · RunDossier · FleetDigest · Bench · 3D Kinematics"]
+    end
+
+    subgraph Ports["Out-of-Process & Kernel Adapters"]
+        SB["hadron-sandbox\nLKG Git Worktrees · Cargo JSON Collimator\nsyn S3* AST Betrayal Auditor · Linux Landlock"]
+        LLM["hadron-llm\nMulti-Pool RF Client · Gemini & OpenAiCompat SSE\nParallel t=0 /models · 429 RetryInfo Cooldown"]
+        CER["hadron-cerebro\nZero-Fork MemoryPort (`CerebroMode::Auto`)\nHTTP :8765 · `cerebro-mcp` stdio · Beam Scopes"]
+    end
+
+    CLI --> HC
+    MCP --> HC
+    ACP --> HC
+    TUI --> HC
+    VIZ --> HC
+    HC --> SB
+    HC --> LLM
+    HC --> CER
+```
+
+- **Sacred Stdio (`D6`)**: Library crates (`hadron-core`, `hadron-sandbox`, `hadron-cerebro`, `hadron-llm`, `hadron-tui`, `hadron-viz`) contain zero `println!` calls; `tracing` writes strictly to `stderr` so `hadron-mcp` and `hadron-acp` JSON-RPC `stdout` framing can never be corrupted.
+- **Sanitized Rootless Containment (`D7`)**: Every subprocess `cargo check`, `cargo clippy`, and `cargo test` invokes `Command::env_clear()` with an explicit non-secret environment allowlist (`PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `CARGO_TARGET_DIR`, `TMPDIR`, `TERM`) inside a Linux **`Landlock`** filesystem ruleset.
+
+---
+
+## 2. The Four Accelerator Rings & Multiplicative Energy Gates
+
+Each `Particle` carries an `EnergyVector { kinetic, focus, luminosity, coherence }` in $[0.0, 1.0]^4$ whose composite energy is **multiplicatively gated** (`D2`) so high LLM prose scores can never compensate for failing compilation or failing tests:
+
+$$E_{\text{comp}}(\text{PS}) = K \cdot \left(0.45 K + 0.35 F + 0.20 C\right), \qquad E_{\text{comp}}(\text{SPS/LHC}) = K \cdot L \cdot \left(0.30 K + 0.20 F + 0.30 L + 0.20 C\right)$$
+
+| Ring | Beam Polarity | Physical Operation & Promotion Gate |
+|---|---|---|
+| **`0. RFQ` (`D16`, `D19.1`)** | Deterministic (`0` LLM) | Parses `cargo metadata --no-deps` + `syn` `RepoSkeleton`, partitions brownfield workspaces into `AmbientReadOnly` / `DeltaContract` / `SliceOwned`, and scores multi-crate `--wavefront auto` level-sets via 4-field BM25F in `< 50 ms`. |
+| **`1. Linac`** | `Neutral` (`SpecArchitect`) | Synthesizes acyclic public contracts (`src/lib.rs` + stub module files) and freezes `pub_api_hash` once `cargo check` passes (`K == 1.0`). |
+| **`2. PS` (Proton Synchrotron)** | Counter-rotating `Matter` (`src/*`) & `Antimatter` (`tests/*`) | Evolves `Matter` and `D3`-blind `Antimatter` concurrently over `last_green_snapshot` (`LKG`) scratch overlays (`D14`). Requires `K == 1.0`, zero `todo!()`/`unimplemented!()` stubs, `F >= min_focus`, and zero `S3*` betrayals. |
+| **`3. SPS` (Super Proton Synchrotron)** | Coupled Bunch Collision (`Matter × Antimatter`) | Merges `Matter` `src/*` and `Antimatter` `tests/*` in `collider`, enforces zero Clippy warnings (`warning_count == 0`) across `--tests`, and runs **`D14.1` Bilateral `SPS` Healing** until `L == 1.0`. |
+| **`4. LHC` / `Super-LHC`** | Full Workspace Gate + `CoherenceCritic` | Executes `--workspace --all-targets -- -D warnings`, full multi-package `Detector` test collision, `S3*` ambient-symbol preservation, and `CoherenceCritic` threshold check before atomic git extraction. |
+
+---
+
+## 3. Three-Layer `Matter × Antimatter` Blindness (`D3`) & `D14.1` Bilateral `SPS`
+
+To prevent tautological tests, `Antimatter` is physically blinded to `Matter` implementation bodies across three independent boundaries:
+
+1. **Prompt Assembly**: `AntimatterFalsifier` and `Antimatter` `Healer` prompts receive only `Neutral` contract files (`src/lib.rs`), read-only `RepoSkeleton` signatures, and `Antimatter`'s own `tests/*` files — never `src/<module>.rs` bodies or Stage-2 `Bunch.sub_contracts`.
+2. **Filesystem & Kernel `Landlock`**: `Antimatter` compiles against stubbed `ContractParticle` signatures in an isolated worktree whose `Landlock` ruleset denies read access to sibling `matter/` worktrees.
+3. **Cognitive Memory (`CerebroCortex-RS`)**: Recall queries enforce `agent_id = "hadron:matter:<bunch>"` vs. `"hadron:antimatter:<bunch>"` with `visibility = "private"`, sharing only `Neutral` contracts and sanitized `Procedural` repair skills.
+
+### `D14.1` Bilateral `SPS` State Machine
+
+When a `Matter × Antimatter` collision fails in `SPS`, Hadron avoids both one-sided `src/*` churn and premature `Antimatter` test weakening:
+
+1. **Wave-1 `tests/*` Runtime-Fault Fast-Path**: Non-assertion runtime arithmetic/indexing panics originating at `tests/*.rs:<line>` (`attempt to multiply/add/subtract/shift/divide... with overflow`, `index out of bounds`, `slice index starts at`) route directly to `D3`-blind `Polarity::Antimatter` `Healer` on Wave 1 (whereas `.unwrap()` / `.expect()` on `Matter` return values stay in `Stage 1 Matter`).
+2. **4-Condition `Stage 1 (Matter) → Stage 2 (S3*-Guarded Antimatter Audit)` Escalation**: Standard assertion failures begin on `Matter` and escalate to `D3`-blind `Antimatter` (`S3*`-guarded against `TestMuting`, `AssertionHollowing`, and `AmbientSymbolDeletion`) whenever:
+   - `Matter` emits `files: []` or leaves `canonical_ast_hash` unchanged;
+   - `Matter` sets `"contract_compliant": true`;
+   - `1` Coulomb-excited `Matter` wave stalls on the same `Matter` failure signature; or
+   - `2` consecutive `Matter` waves stall without improving `Matter` test progress.
+3. **Ground-Tier Healer Floor & `D17` `System 4` Gate A**: Each particle heals at `effective_base = max(particle.ground_tier, topology.base_healer)` (preventing `Carbon` or `Helium` `Antimatter` suites from being down-routed to a lighter `Matter` base healer), with balanced `3 Matter / 2 Antimatter / 5 total` `SPS` budgets flowing into `D3`-firewalled `System 4` contract arbitration if both beams deadlock.
+
+---
+
+## 4. Stafford Beer VSM `S1–S5`, Morphogens, & Stage-1/Stage-2 Mitosis
+
+| VSM System | Pure-Rust Subsystem | Function |
+|---|---|---|
+| **`S1` Operations** | `P4` RF Cavity + `LKG` Worktree Overlays | Bounded patch synthesis (`files`, `delete_files`, `contract_compliant`) strictly scoped to `Particle.owned_paths`. |
+| **`S2` Coordination** | Canonical AST-Hash Damper + Priority Heap | Strips comments/whitespace via `syn` -> `ahash` `u64`; detects 2-cycle/3-cycle edit flip-flops and triggers Coulomb escalation (`⚡`). |
+| **`S3` Homeostasis** | `S3Homeostat` Asymmetric Wave-EMA + AIMD | Modulates concurrent Tokio semaphore permits and `diff_line_cap` (`0.35x` Orbit-1 cold-start weight, Clippy-only exemption, AIMD `4 → 2 → 3 → 4` rebound). |
+| **`S3*` Sporadic Audit** | `syn::Visit` AST Betrayal Auditor | Zero-tolerance rollback on `TestMuting` (`#[ignore]`), `AssertionHollowing`, `LinterGagging` (`#[allow]`), `UnsafeInjection`, or `AmbientSymbolDeletion`. |
+| **`S4` Intelligence** | `System4Arbitrator` (`D17` / `D19`) | `D3`-firewalled (`<= 500`-char code-stripped petition) contract clarification/amendment (`max_s4_amendments = 2`) + additive cross-crate backtracking (`max_wavefront_backtracks = 1`). |
+| **`S5` Policy / Identity** | Algedonic `CancellationToken` Tree | Preempts active subprocesses, `429` pool cooldown sleeps, and SSE streams immediately on `hadron abort`, budget ceiling, or unrecoverable betrayal. |
+
+- **Stage-1 Cytokinesis (`D11`)**: Compiling `Matter` modules crossing `mass >= 0.85` (`max_single_file_loc / mass_ceiling_loc`) unlock single-depth `src/<stem>/<child>.rs` submodules (`mod.rs` banned against `E0761`) with a 2-orbit `diff_cap` exemption.
+- **Stage-2 Inter-Particle Fission (`D14`)**: Subtrees reaching `>= 3` children & `>= 1.25 * mass_ceiling_loc` (or re-crossing `mass >= 0.85`) freeze `src/<stem>.rs` + `syn`-extracted `pub`/`pub(super)` child signatures into `Bunch.sub_contracts`, transition the parent to `ParticleStatus::Fissioned`, and schedule independent child `Particle`s in parallel.
+
+---
+
+## 5. Nucleosynthesis Topologies, `cno_cycle` Hybrid Routing, & `429` Pool Cooldown (`D18`, `D21`, `D21.1`)
+
+Hadron maps model capabilities onto five atomic numbers ($Z \in \{1, 2, 6, 10, 18\}$) enforcing **nuclear stability** (`Z(Linac) >= Z(Antimatter)` and `Z(System4) >= Z(Linac)`) and parallel `5s` `t = 0` `/models` pre-flight verification across every reachable `[llm.pools.<name>]` endpoint:
+
+| Preset | Formula | `Linac` | `PS Matter` (`src/*`) | `PS Antimatter` (`tests/*`) | Base Healer (`M` / `A`) | Coulomb (`⚡`) | `System 4` / `Critic` |
+|---|---|---|---|---|---|---|---|
+| `triple_alpha` *(default)* | `3 4He → 12C` | `He` (2) | `He` (2) | `He` (2) | `He` / `He` | `He` *(or `C`)* | `He` (2) |
+| **`oxygen`** *(recommended cloud)* | `12C + 4He → 16O` | **`C` (6)** | `He` (2) | `He` (2) | `He` / `He` | **`C` (6)** | **`C` (6)** |
+| **`cno_cycle`** / **`hybrid_oxygen`** | `12C + 1H → 4He` | **`C` (6)** | **`H` (1, local 30B)** | **`He` (2, cloud)** | **`H` / `He`** | **`C` (6)** | **`C` (6)** |
+| **`magnesium`** | `20Ne + 4He → 24Mg` | **`Ne` (10)** | `He` (2) | **`C` (6)** | `He` / **`C`** | **`C` (6)** | **`Ne` (10)** |
+| `heavy_ion` | `12C + 20Ne → 32S` | `Ne` (10) | `C` (6) | `Ne` (10) | `C` / `Ne` | `Ne` (10) | `Ne` (10) |
+| `argon_forge` | `36Ar + 4He → 40Ca` | `Ar` (18) | `C` (6) | `Ne` (10) | `C` / `Ne` | `Ar` (18) | `Ar` (18) |
+
+- **Pool-Wide `429` `cooldown_until` (`D21.1`)**: Each `[llm.pools.<name>]` maintains a `max_concurrent` semaphore and shared `cooldown_until: Mutex<Option<Instant>>` parsing `Retry-After` (seconds/RFC-2822) > `x-ratelimit-reset-{tokens,requests}` > Google RPC `error.details[*]` (`google.rpc.RetryInfo.retryDelay`) > `"retry in <N>s"`, clamped to `[1s, max_rate_limit_wait_secs]` + jitter and preemptible via `CancellationToken`.
+
+---
+
+## 6. Flight Recorder, `HudState`, & 3D Observatory Projection (`D12`, `D20`, `D22`)
+
+Every run emits monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `latest.json` pointers, backward-compatible across `v0.4`–`v1.0`) folded deterministically by pure `hadron-core` reducers:
+
+- **`HudState`** → drives the 4-pane `ratatui` terminal HUD (`hadron top` with multi-cell benchmark auto-follow & `--replay`) and `hadron_poll(since_seq)`.
+- **`SceneSnapshot` & `render_scene_svg`** → projects stepped coaxial 3D wavefront decks, counter-rotating `Matter`/`Antimatter` beams, Stage-2 fission epicycles, `TT10` Bezier transfer conduits, and `P1`/`P5` collision shockwaves into the airgapped WebGPU/WebGL2 SPA (`hadron viz` on `127.0.0.1:7520`) and byte-reproducible `resvg` `.png` frames.
+- **`RunDossier`, `RunComparison`, `RunLeaderboard`, & `FleetDigest`** → folds per-ring orbits, `Cloud`/`Local` token offload (`Local Offload %`), extracted-only `E_comp` / token means, and legacy unclassified token conservation into Markdown, JSON, and `.csv` reports (`hadron dossier`, `hadron leaderboard`, `hadron digest`, `hadron bench`).
+
+---
+
+## 7. Empirical Summary (`v0.9.0` → `v1.0.0` Progression)
+
+Comparing the identical `crc32-frame-replay-guard` benchmark task across `v0.9.0` (`S30`) and `v1.0.0` (`S33`) demonstrates the direct impact of `D14.1` Bilateral `SPS` and `D21.1` `cno_cycle` catalysis:
+
+| Cell | `v0.9.0` Outcome | `v1.0.0` Outcome | Architectural Driver |
+| :--- | :--- | :--- | :--- |
+| `triple-alpha` | `EXTRACTED` (`9` orb, `159,163` tok, `E=0.983`) | **`EXTRACTED` (`6` orb, `104,569` tok, `E=0.992`)** | Baseline pure-`Helium` reference |
+| `oxygen` | `EXTRACTED` (`7` orb, `152,116` tok, 1st-pass `SPS`, `E=0.997`) | **`EXTRACTED` (`7` orb, `138,356` tok, 1st-pass `SPS`, `E=1.000`)** | `12.6%` `Carbon` `Linac` eliminates `SPS` `src/*` repair churn |
+| `magnesium` | `0/1` (`5/7 SPS`, `239,797` tok, `1208.1s`) | **`EXTRACTED` (`6` orb, `101,994` tok `-57.5%`, 1st-pass `SPS`, `E=0.995`)** | `D14.1` `Carbon` ground-tier healer floor + `tests/*` fast-path |
+| `oxygen-gemma4-31b` | `0/1` (`5/7 SPS`, `239,701` tok, `37.9%` local) | `0/1` (`PS` `16k` ITPM `429` contention across `4` `gemma-4-31b` prompts) | Exposes symmetric 4-particle local-pool saturation |
+| **`cno-gemma4-31b`** | *(new in `v1.0`)* | **`EXTRACTED` (`12` orb, `270,520` tok, `25.1%` local `68,003` tok, `12/12` suites / `193` asserts, `E=1.000`)** | `D21.1` asymmetric `cno_cycle` (`1H` local `Matter` × `4He` cloud `Antimatter` + `429` `cooldown_until` + `1` `C⚡` rescue) |

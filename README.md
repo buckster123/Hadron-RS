@@ -2,14 +2,14 @@
 
 <h1>⚛️ Hadron-RS</h1>
 
-<p><strong>Autonomous software engineering modeled as a cybernetic particle accelerator.</strong><br>
-Deterministic Rust physics, counter-rotating <code>Matter × Antimatter</code> verification beams, Stafford Beer's Viable System Model (<code>VSM S1–S5</code>), and out-of-process cognitive memory via <a href="https://github.com/buckster123/CerebroCortex-RS">CerebroCortex-RS</a>.</p>
+<p><strong>Autonomous software engineering modeled as a deterministic cybernetic particle accelerator.</strong><br>
+Pure-Rust control physics, counter-rotating <code>Matter × Antimatter</code> verification beams, Stafford Beer's Viable System Model (<code>VSM S1–S5</code>), nucleosynthesis multi-model routing (<code>D18</code> / <code>D21.1</code>), and zero-fork cognitive memory via <a href="https://github.com/buckster123/CerebroCortex-RS">CerebroCortex-RS</a>.</p>
 
 <p>
+<img alt="version" src="https://img.shields.io/badge/version-v1.0.0%20%C2%B7%20GA-brightgreen">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
-<img alt="rust" src="https://img.shields.io/badge/rust-2024-orange?logo=rust&logoColor=white">
+<img alt="rust" src="https://img.shields.io/badge/rust-2024%20(1.88%2B)-orange?logo=rust&logoColor=white">
 <img alt="ci" src="https://img.shields.io/github/actions/workflow/status/buckster123/Hadron-RS/ci.yml?label=ci">
-<img alt="status" src="https://img.shields.io/badge/status-v0.2%20%C2%B7%20commissioning-brightgreen">
 </p>
 
 </div>
@@ -17,75 +17,131 @@ Deterministic Rust physics, counter-rotating <code>Matter × Antimatter</code> v
 ---
 
 > [!NOTE]
-> **Zero-LLM Control Physics:** Routing, compilation collimation (`P3`/`P7`), `syn` AST betrayal auditing (`S3*`), limit-cycle oscillation damping (`S2`), PID homeostasis (`S3`), `petgraph` morphogen reaction-diffusion, and `P6` Beam Dump apoptosis execute in **100% deterministic pure Rust**. Bounded LLM impulses fire strictly inside `P4` RF Cavities and rare System 4 architectural pivots.
+> **Zero-LLM Control Physics (`D2`):** Routing, Cargo JSON compilation collimation (`P3`/`P7`), `syn` AST betrayal auditing (`S3*`), limit-cycle oscillation damping (`S2`), Asymmetric Wave-EMA homeostasis (`S3`), `petgraph` morphogen reaction-diffusion, Stage-1/Stage-2 cytokinesis, BM25F multi-crate `--wavefront auto` DAG planning (`< 50 ms`), and Linux `Landlock` `Matter × Antimatter` test collisions execute in **100% deterministic pure Rust**. Bounded LLM impulses fire strictly inside `P4` RF Cavities and `D3`-firewalled `System 4` contract arbitrations.
 
 ## Why Hadron Exists
 
-Conventional multi-agent coding frameworks suffer from tautological unit tests (where the test author reads the buggy implementation), metric gaming (`#[ignore]`, deleted assertions, `todo!()` stubs), infinite 2-cycle edit flip-flops, and runaway context bloat.
+Conventional multi-agent coding loops suffer from **tautological tests** (the test writer reads the buggy implementation), **metric gaming** (`#[ignore]`, hollowed assertions, `todo!()` stubs, `#[allow(...)]`), **2-cycle edit oscillation**, and **frontier-token waste** on routine implementation passes.
 
 Hadron eliminates those failure modes structurally:
 
 1. **Four Concentric Accelerator Rings (`Linac → PS → SPS → LHC`)**:
-   - **`Linac`** expands intent into a compiled, acyclic `Neutral` `ContractParticle` (Rust traits, public structs, error enums, invariants).
-   - **`Ps` (Proton Synchrotron)** splits execution into isolated counter-rotating **`Matter`** (`src/` implementations) and **`Antimatter`** (`tests/` adversarial unit + `proptest` falsifiers) beams.
-   - **`Sps` (Super Proton Synchrotron)** phase-locks coupled module bunches and collides `Matter × Antimatter` inside a rootless `Landlock` sandbox.
-   - **`Lhc` (Large Hadron Collider)** runs full-workspace stress checks, `S3*` AST betrayal audits, and a hard-gated coherence critic before extracting a clean git branch/patch.
-2. **Three-Layer `Matter` / `Antimatter` Blindness**:
-   - Enforced simultaneously across prompt assembly, separate git worktrees + Linux `Landlock` rules, and `CerebroCortex-RS` beam-isolated memory scopes.
-3. **Three First-Class Execution Surfaces**:
-   - `hadron` — Interactive & scriptable CLI (`setup`, `doctor`, `models`, `run`, `status`, `particles`, `inspect`, `recall`, `dream`).
-   - `hadron-mcp` — Stdio JSON-RPC 2.0 MCP server (universal harness tool + zero-code `/etc/agentd/plugins.toml` drop-in for [`ApexOS-RS`](https://github.com/buckster123/ApexOS-RS)).
-   - `hadron-acp` — Native **Agent Client Protocol (ACP)** stdio agent for Zed, JetBrains IDEs, and ACP-compliant editors.
+   - **`Linac`**: Synthesizes a compiled, acyclic `Neutral` `ContractParticle` (`src/lib.rs` traits, structs, error enums, invariants) or indexes existing multi-crate repositories in `< 100 ms` via the deterministic **`RFQ` Pre-Injector (`D16`)**.
+   - **`PS` (Proton Synchrotron)**: Splits execution into isolated counter-rotating **`Matter`** (`src/*` implementations) and **`Antimatter`** (`tests/*` adversarial unit + `proptest` falsifiers) beams over `last_green_snapshot` (`LKG`) worktree overlays, automatically splitting dense modules via **Stage-1 Cytokinesis (`D11`)** and **Stage-2 Inter-Particle Fission (`D14`)**.
+   - **`SPS` (Super Proton Synchrotron)**: Phase-locks coupled bunches and collides `Matter × Antimatter` under rootless Linux **`Landlock`** containment with **`D14.1` Bilateral `SPS` Auditing** (`tests/*` runtime-fault fast-path + 4-condition `S3*`-guarded `Antimatter` test-audit escalation + `D17` `System 4` contract deadlock arbitration).
+   - **`LHC` / `Super-LHC` (Large Hadron Collider)**: Enforces zero-warning `--workspace --all-targets -D warnings` Clippy gates, full-suite collision luminance, `S3*` anti-betrayal verification, and `CoherenceCritic` scoring before atomic git branch/patch extraction.
+2. **Three-Layer `Matter × Antimatter` Blindness (`D3`)**:
+   - `Antimatter` never sees `Matter` implementation source — enforced simultaneously across RF prompt assembly, separate git worktrees + kernel `Landlock` rulesets, and `CerebroCortex-RS` beam-scoped `private` visibility (`hadron:matter:<bunch>` vs. `hadron:antimatter:<bunch>`).
+3. **Nucleosynthesis Topologies & Open-Weight `cno_cycle` Catalysis (`D18`, `D21`, `D21.1`)**:
+   - Maps accelerator roles across `ElementTier` isotopes (`Hydrogen` $Z=1$, `Helium` $Z=2$, `Carbon` $Z=6$, `Neon` $Z=10$, `Argon` $Z=18$) and 6 nuclear-stable presets (`triple_alpha`, `oxygen`, `cno_cycle` / `hybrid_oxygen`, `magnesium`, `heavy_ion`, `argon_forge`) with orbit-scoped **Coulomb-Barrier Escalation** (`⚡`) and per-pool `[llm.pools.<name>]` `RetryInfo.retryDelay` `429` pacing.
+4. **Multi-Crate Super-Bunch Wavefront DAGs (`D19`, `D19.1`)**:
+   - `--packages` or `< 50 ms` deterministic BM25F `--wavefront auto` partitions multi-crate features into Kahn topological level-sets (`Wavefront 0..W-1`), cascading `SuperBunchOverlay` skeletons across library and `BinOnly` targets into a unified `Super-LHC` extraction.
+5. **Four First-Class Surfaces (`CLI`, `MCP`, `ACP`, `Observatory`)**:
+   - `hadron` — Interactive & scriptable CLI (`setup`, `doctor`, `models`, `run`, `top`, `viz`, `dossier`, `leaderboard`, `digest`, `bench`, `status`, `particles`, `inspect`, `recall`, `dream`).
+   - `hadron-mcp` — 9-tool JSON-RPC 2.0 MCP-over-stdio server (`hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` async supervisor lifecycle for [`ApexOS-RS`](https://github.com/buckster123/ApexOS-RS)).
+   - `hadron-acp` — Agent Client Protocol (`ACP 5.9`) stdio server for Zed, JetBrains, and ACP editors.
+   - `hadron top` & `hadron viz` — 4-pane `ratatui` terminal HUD and airgapped 3D WebGPU/WebGL2 Synchrotron Observatory (`127.0.0.1:7520` + deterministic headless `.svg` / `resvg` `.png` export).
 
-## Workspace Layout
+---
+
+## Empirical Telemetry (`v1.0.0` Ground Truth)
+
+### 1. Controlled 5-Cell `v1.0` Nucleosynthesis & Open-Weight CNO Matrix (`hadron bench`)
+
+Measured live via `hadron bench benchmarks/v0.9-reactions/suite.toml` (`suite_id = "v1.0-nucleosynthesis-cno-matrix"`) on an identical 2-module pure-Rust IEEE 802.3 CRC32 streaming deframer + 64-slot sliding-window anti-replay transport specification (`crc32-frame-replay-guard`, isolated per-trial `CerebroCortex` SQLite state, `Landlock ABI v4`):
+
+| Cell | Reaction Topology | Extracted | Orbits | Wall (s) | Total Tokens | Cloud / Local Tokens | Local Offload | 1st-Pass `SPS` | Coulomb (`⚡`) | `E_comp` |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: | ---: |
+| `triple-alpha` | `3 4He → 12C` (`100% gemini-helium`) | **`1/1`** | `6` | `141.7s` | `104,569` | `104,569 / 0` | `0.0%` | `heal` | `0` | `0.992` |
+| `oxygen` | `12C + 4He → 16O` (`87.4% He / 12.6% C`) | **`1/1`** | `7` | `213.2s` | `138,356` | `138,356 / 0` | `0.0%` | **`pass`** | `0` | **`1.000`** |
+| `magnesium` | `20Ne + 4He → 24Mg` (`35.2% He / 44.3% C / 20.5% Ne`) | **`1/1`** | **`6`** | `199.4s` | **`101,994`** | `101,994 / 0` | `0.0%` | **`pass`** | `0` | `0.995` |
+| `oxygen-gemma4-31b` | Symmetric `12C + gemma-4-31b-it` (`Matter` & `Antimatter`) | `0/1` | `2` | `1011.6s` | `36,668` | `6,322 / 30,346` | `82.8%` | `n/a` | `0` | `0.000` |
+| **`cno-gemma4-31b`** | **Asymmetric `cno_cycle` (`12C` + local `gemma-4-31b-it` `Matter` + `gemini-helium` `Antimatter`)** | **`1/1`** | `12` | `1246.6s` | `270,520` | `202,517 / 68,003` | **`25.1%`** | `heal` | `1` | **`1.000`** |
+
+**Key Empirical Takeaways:**
+- **Frontier Architectural Leverage (`oxygen` & `magnesium`)**: Allocating `12.6%` `Carbon` (`oxygen`) or `20.5%` `Neon` + `44.3%` `Carbon` (`magnesium`) achieved **100% first-pass `SPS` collision** (`0` `src/*` logic failures), with `magnesium` consuming **fewer total tokens (`101,994`) than pure `Helium` (`104,569`)**.
+- **Why Asymmetric `cno_cycle` Unlocks 30B Open-Weight Coders**: When `gemma-4-31b-it` drove *both* `Matter` and `Antimatter` symmetrically (`oxygen-gemma4-31b`), `4` concurrent `PS` prompts saturated AI Studio's `16,000` input-tokens/min quota across `5` consecutive `58s` `RetryInfo.retryDelay` windows. Switching to **`cno_cycle`** (`12C` `Linac`/Coulomb + `gemma-4-31b-it` `Hydrogen` `Matter` + cloud `gemini-helium` `Antimatter`) halved local-pool contention, paired open-weight `src/*` synthesis against `193` cloud-`Helium` adversarial assertions (`12/12` suites), tunnelled `codec` via `1` `Carbon⚡` Coulomb impulse, saw `gemma-4-31b-it` self-heal its own `replay` shift-overflow bug (minting an `[element:hydrogen]` repair skill in `CerebroCortex`), and extracted at **`E_comp = 1.000`**.
+
+### 2. Self-Hosted `Hadron-RS` Workspace Fleet Telemetry (`hadron digest`)
+
+Hadron built several of its own `v0.5`–`v0.9` subsystems (`dossier.rs`, `compare.rs`, 3-crate `leaderboard`, and 3-crate `--wavefront auto` `digest`) directly inside this repository (`3,061,546` recorded self-hosted tokens across `8` workspace runs, exact token conservation `He + C == 3,061,546`):
+
+- **`oxygen` Self-Hosted Extracted Mean `E_comp`**: **`0.999`** (`81.98%` `Helium` `2,509,965` tok / `18.02%` `Carbon` `551,581` tok, `4` reusable `[element:helium]` `Procedural` skills minted).
+- **3-Crate `--wavefront auto --reaction oxygen --apply` (`Run 5e2f89fe`)**: Deterministically selected `WF0 = [hadron-core] → WF1 = [hadron-cli, hadron-mcp]` in `< 50 ms` (`planner_source = rfq_bm25`), extracting all 3 crates in `10` total orbits (`3.33` orbits/crate), `471,628` tokens, `97/97` `Super-LHC` collision suites (`128` assertions), and `0` `S3*` betrayals with zero manual post-run glue.
+
+---
+
+## 9-Crate Workspace Layout
 
 ```text
 Hadron-RS/
-├── config/hadron.default.toml    # Ring gates, VSM S3 PID gains, Morphogen constants, model roles
+├── ARCHITECTURE.md               # Cybernetic physics, VSM S1–S5, D1–D22 architecture & benchmark reference
+├── BACKLOG.md                    # Shipped slice ledger S0–S34 & post-v1.0 roadmap
+├── config/hadron.default.toml    # Ring gates, VSM S3 gains, reaction topologies, hybrid `[llm.pools]`
+├── benchmarks/v0.9-reactions/    # Reproducible 5-cell `hadron bench` nucleosynthesis & CNO matrix
 ├── crates/
-│   ├── hadron-core/              # Rings, Octants, multiplicative EnergyVector, VSM S1-S5, Morphogens
-│   ├── hadron-sandbox/           # Git worktrees, Cargo JSON Collimator, syn S3* auditor, Landlock runner
-│   ├── hadron-cerebro/           # MemoryPort + McpStdioAdapter + HttpApiAdapter + InMemoryMockAdapter
-│   ├── hadron-llm/               # Multi-provider RF Cavity client + live /models endpoint discovery
-│   ├── hadron-cli/               # `hadron` CLI binary
-│   ├── hadron-mcp/               # `hadron-mcp` MCP-over-stdio server
-│   └── hadron-acp/               # `hadron-acp` ACP-over-stdio server
-└── docs/                         # Architecture specifications, wire contracts, charter, invariant ledger
+│   ├── hadron-core/              # Rings, Octants, EnergyVector, VSM S1–S5, Topologies, Wavefronts, 3D kinematics
+│   ├── hadron-sandbox/           # LKG git worktrees, Cargo JSON Collimator, syn S3* auditor, Linux Landlock
+│   ├── hadron-cerebro/           # Zero-fork MemoryPort (CerebroMode::Auto HTTP :8765 / McpStdio / Mock)
+│   ├── hadron-llm/               # Multi-pool RF client, OpenAiCompatSse/Gemini SSE, /models, 429 cooldown
+│   ├── hadron-tui/               # 4-pane `ratatui` Synchrotron HUD (`hadron top` auto-follow & replay)
+│   ├── hadron-viz/               # Embedded 3D WebGPU/WebGL2 Collider Observatory (`:7520` + `resvg` PNG)
+│   ├── hadron-cli/               # `hadron` interactive & scriptable CLI
+│   ├── hadron-mcp/               # `hadron-mcp` 9-tool JSON-RPC 2.0 MCP stdio server (`ApexOS-RS` drop-in)
+│   └── hadron-acp/               # `hadron-acp` Agent Client Protocol (`ACP 5.9`) stdio server
+└── docs/                         # CHARTER.md (D1–D22), design.md wire contracts, gotchas.md, HADRON-01..06
 ```
 
 ## Build & Verify
 
-```sh
+```bash
 git clone https://github.com/buckster123/Hadron-RS
 cd Hadron-RS
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
 ```
 
 ## Quick Start
 
-```sh
-# Check local Rust toolchain, Landlock ABI, CerebroCortex-RS companion, and configured LLM endpoints
+```bash
+# 1. Verify Rust toolchain, Landlock ABI, CerebroCortex-RS companion, and RF endpoints
 ./target/release/hadron doctor
 
-# Discover live models dynamically from OpenAI-compat / Ollama / Anthropic / Gemini endpoints
+# 2. Discover live models across configured cloud & local `[llm.pools]`
 ./target/release/hadron models
 
-# Accelerate a coding task through Linac -> PS -> SPS -> LHC
-./target/release/hadron run "Build a thread-safe LRU + TTL cache crate" --repo /path/to/repo
+# 3. Accelerate a brownfield multi-crate feature with deterministic BM25 auto-wavefront & oxygen catalysis
+./target/release/hadron run "Add sliding-window rate telemetry across core, CLI, and MCP" \
+  --workspace /path/to/repo \
+  --wavefront auto \
+  --reaction oxygen \
+  --apply
+
+# 4. Watch live beams in the 4-pane terminal HUD or 3D WebGPU Observatory (:7520)
+./target/release/hadron top
+./target/release/hadron viz --workspace /path/to/repo --bind 127.0.0.1:7520
+
+# 5. Inspect Run Dossiers, A/B Comparisons, Leaderboards, Fleet Digests, or Matrix Benchmarks
+./target/release/hadron dossier --workspace /path/to/repo
+./target/release/hadron digest --workspace /path/to/repo
+./target/release/hadron bench benchmarks/v0.9-reactions/suite.toml --dry-run
 ```
 
 ## Documentation
 
-| File | Contents |
+| Document | Contents |
 |---|---|
-| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural decisions `D1`–`D10`, scope fence, phase gates |
-| [`docs/design.md`](docs/design.md) | Wire/API/schema contracts (`MemoryPort`, `/models`, MCP tools, ACP flow) |
-| [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Master architecture, domain data structures, ring & octant pipeline |
-| [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | Stafford Beer VSM `S1–S5`, `S3*` AST audit, Morphogen math, Landlock sandbox |
-| [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | `CerebroCortex-RS` companion integration + CLI / MCP / ACP surfaces |
-| [`docs/HADRON-04-BUILD-ROADMAP.md`](docs/HADRON-04-BUILD-ROADMAP.md) | Implementation roadmap & verification gates |
-| [`BACKLOG.md`](BACKLOG.md) | Shipped slice ledger & commissioning status |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | End-to-end `v1.0.0` cybernetic physics, VSM `S1–S5`, `cno_cycle` catalysis, wavefront DAGs, and benchmark data |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural decisions `D1`–`D22`, scope fence, and phase gates |
+| [`docs/design.md`](docs/design.md) | Wire/API/schema contracts (`MemoryPort`, `/models`, 9 MCP tools, ACP `5.9`, 3D Observatory, `hadron bench`) |
+| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across Cargo `1.100+`, `Landlock`, SSE streaming, and VSM loops |
+| [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, and core domain models |
+| [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | Stafford Beer VSM `S1–S5`, `syn` `S3*` AST betrayal rules, Morphogen PDEs, and `Landlock` worktrees |
+| [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | Zero-fork `CerebroCortex-RS` `MemoryPort` + CLI / MCP / ACP surface specifications |
+| [`docs/HADRON-06-APEXOS-INTEGRATION.md`](docs/HADRON-06-APEXOS-INTEGRATION.md) | `ApexOS-RS` `/etc/agentd/plugins.toml` boundary, `CerebroMode::Auto`, and async `hadron_start`/`poll`/`abort` |
+| [`BACKLOG.md`](BACKLOG.md) | Complete slice ledger (`S0`–`S34`) and post-`v1.0` roadmap (`D23` Polyglot Tree-sitter Collimators) |
 
 ## License
 
