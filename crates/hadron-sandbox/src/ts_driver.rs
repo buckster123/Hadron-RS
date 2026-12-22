@@ -1976,17 +1976,34 @@ pub fn parse_node_test_output(
 
     for line in combined.lines() {
         let t = line.trim();
-        if let Some(rest) = t.strip_prefix("ℹ pass ") {
+        if let Some(rest) = t
+            .strip_prefix("ℹ pass ")
+            .or_else(|| t.strip_prefix("# pass "))
+        {
             if let Ok(n) = rest.trim().parse::<u32>() {
                 passed_tests = n;
             }
-        } else if let Some(rest) = t.strip_prefix("ℹ fail ") {
+        } else if let Some(rest) = t
+            .strip_prefix("ℹ fail ")
+            .or_else(|| t.strip_prefix("# fail "))
+        {
             if let Ok(n) = rest.trim().parse::<u32>() {
                 failed_tests = n;
             }
-        } else if let Some(rest) = t.strip_prefix("ℹ tests ") {
+        } else if let Some(rest) = t
+            .strip_prefix("ℹ tests ")
+            .or_else(|| t.strip_prefix("# tests "))
+        {
             if let Ok(n) = rest.trim().parse::<u32>() {
                 total_tests = n;
+            }
+        } else if let Some(rest) = t.strip_prefix("not ok ") {
+            let name = rest
+                .split_once(" - ")
+                .map(|(_, n)| n.trim())
+                .unwrap_or(rest.trim());
+            if !name.is_empty() && !failed_names.contains(&name.to_string()) {
+                failed_names.push(name.to_string());
             }
         } else if let Some(rest) = t.strip_prefix("✖ ")
             && !rest.starts_with("failing tests:")
