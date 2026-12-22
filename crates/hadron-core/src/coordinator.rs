@@ -161,13 +161,17 @@ impl OrganismCoordinator {
             *guard = Some(Arc::new(rec));
         }
 
-        let active_reaction_label = req
-            .reaction
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(self.config.topology.default_reaction.as_str())
-            .to_string();
+        let active_reaction_label =
+            crate::topology::resolve_base_topology(&self.config.topology, req.reaction.as_deref())
+                .map(|t| t.name)
+                .unwrap_or_else(|_| {
+                    req.reaction
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(self.config.topology.default_reaction.as_str())
+                        .to_string()
+                });
 
         // Persist an initial `"circulating"` snapshot immediately so `hadron_poll` / `hadron_status`
         // observe the run before the first Linac RF impulse finishes.
