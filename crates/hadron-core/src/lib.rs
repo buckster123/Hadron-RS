@@ -70,8 +70,8 @@ pub use model::{
     DetectorReport, DiagnosticLevel, DumpReason, EnergyVector, FileMutation, HadronEvent,
     HeadFileBaseline, HudParticleFinal, LanguageKind, MorphogenState, Octant, OrbitSnapshot,
     Particle, ParticleStatus, PlannedModule, Polarity, RepoSkeleton, RingKind, RunStateSnapshot,
-    StructuredDiagnostic, SubContract, sanitize_clean_relative_path,
-    validate_particle_deletion_path, validate_particle_mutation_path,
+    StructuredDiagnostic, SubContract, go_module_short_name, path_matches_managed_token,
+    sanitize_clean_relative_path, validate_particle_deletion_path, validate_particle_mutation_path,
 };
 pub use morphogen::{MorphogenTickReport, OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 pub use observatory::{

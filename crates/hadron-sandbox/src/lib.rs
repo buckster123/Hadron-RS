@@ -5,6 +5,7 @@ pub mod ast_audit;
 pub mod collimator;
 pub mod driver;
 pub mod go_ast;
+pub mod go_driver;
 pub mod py_driver;
 pub mod rfq;
 pub mod runner;
@@ -16,6 +17,7 @@ pub use driver::{
     probe_polyglot_toolchains,
 };
 pub use go_ast::GoAstAuditor;
+pub use go_driver::GoToolchainDriver;
 pub use py_driver::{PythonAstAuditor, PythonToolchainDriver};
 pub use ts_driver::{OxcTsAstAuditor, TypeScriptToolchainDriver};
 
@@ -23,9 +25,9 @@ use async_trait::async_trait;
 use hadron_core::config::SandboxConfig;
 use hadron_core::{
     AstAuditReport, BetrayalFinding, BunchWorktrees, CollimatorReport, DetectorReport,
-    DiagnosticLevel, FileMutation, HadronError, HeadFileBaseline, LandlockStatus, LanguageKind,
-    Polarity, RepoSkeleton, Result, RingKind, SandboxPackageScope, SandboxPort,
-    StructuredDiagnostic, TsAnyPolicy, WorkspaceDag,
+    DiagnosticLevel, FileMutation, HeadFileBaseline, LandlockStatus, LanguageKind, Polarity,
+    RepoSkeleton, Result, RingKind, SandboxPackageScope, SandboxPort, StructuredDiagnostic,
+    TsAnyPolicy, WorkspaceDag,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,7 @@ pub struct LocalSandboxAdapter {
     rust_driver: Arc<RustToolchainDriver>,
     ts_driver: Arc<TypeScriptToolchainDriver>,
     py_driver: Arc<PythonToolchainDriver>,
+    go_driver: Arc<GoToolchainDriver>,
 }
 
 impl LocalSandboxAdapter {
@@ -71,6 +74,11 @@ impl LocalSandboxAdapter {
             forbid_unsafe,
             collimator_lock.clone(),
         ));
+        let go_driver = Arc::new(GoToolchainDriver::new(
+            config.clone(),
+            forbid_unsafe,
+            collimator_lock.clone(),
+        ));
         Self {
             data_dir,
             config,
@@ -81,6 +89,7 @@ impl LocalSandboxAdapter {
             rust_driver,
             ts_driver,
             py_driver,
+            go_driver,
         }
     }
 
@@ -99,26 +108,11 @@ impl LocalSandboxAdapter {
             LanguageKind::Rust => Ok(self.rust_driver.as_ref()),
             LanguageKind::TypeScript => Ok(self.ts_driver.as_ref()),
             LanguageKind::Python => Ok(self.py_driver.as_ref()),
-            other => Err(HadronError::Sandbox(format!(
-                "toolchain driver for '{}' ({}) is not yet active in this slice",
-                other.display_name(),
-                other.short_badge()
-            ))),
+            LanguageKind::Go => Ok(self.go_driver.as_ref()),
         }
     }
 
     pub fn ast_auditor_for(&self, lang: LanguageKind) -> Result<&dyn LanguageAstAuditor> {
-        static GO_AST_AUDITOR_STRICT: std::sync::LazyLock<GoAstAuditor> =
-            std::sync::LazyLock::new(|| GoAstAuditor::new(true));
-        static GO_AST_AUDITOR_PERMISSIVE: std::sync::LazyLock<GoAstAuditor> =
-            std::sync::LazyLock::new(|| GoAstAuditor::new(false));
-        if lang == LanguageKind::Go {
-            return Ok(if self.forbid_unsafe {
-                &*GO_AST_AUDITOR_STRICT
-            } else {
-                &*GO_AST_AUDITOR_PERMISSIVE
-            });
-        }
         Ok(self.driver_for(lang)?.ast_auditor())
     }
 

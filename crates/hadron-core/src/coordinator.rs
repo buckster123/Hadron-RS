@@ -689,8 +689,8 @@ impl OrganismCoordinator {
 
         let src_root = skeleton.src_root();
         let tests_root = skeleton.tests_root();
-        let src_root_str = src_root.to_string_lossy().into_owned();
-        let tests_root_str = tests_root.to_string_lossy().into_owned();
+        let src_root_str = skeleton.managed_src_token();
+        let tests_root_str = skeleton.managed_tests_token();
         let entry_rel = if skeleton.entry_rel_path.as_os_str().is_empty() {
             default_entry_path_for_lang(skeleton.language, &src_root)
         } else {
@@ -878,15 +878,15 @@ impl OrganismCoordinator {
             if !rs_only.is_empty() {
                 // Reset `<src_root>` to clean `HEAD` baseline before seeding this Linac orbit's
                 // `DeltaContract` so files from a rejected prior Linac orbit never linger!
-                if contract_particle.orbit_count > 1 && !linac_base_src.is_empty() {
+                if contract_particle.orbit_count > 1 {
                     restore_managed_root_from_snapshot(
                         &worktrees.matter_dir,
-                        &src_root,
+                        Path::new(&src_root_str),
                         &linac_base_src,
                     );
                     restore_managed_root_from_snapshot(
                         &worktrees.antimatter_dir,
-                        &src_root,
+                        Path::new(&src_root_str),
                         &linac_base_src,
                     );
                 }
@@ -4913,11 +4913,13 @@ impl OrganismCoordinator {
         let verify_dir = wt_parent.join(format!("s4-verify-{bunch_id}-ep{candidate_epoch}"));
         let mut src_stub_lkg: BTreeMap<PathBuf, Vec<u8>> = last_green_antimatter
             .iter()
-            .filter(|(p, _)| p.starts_with(src_root_str))
+            .filter(|(p, _)| crate::model::path_matches_managed_token(p, src_root_str))
             .map(|(p, b)| (p.clone(), b.clone()))
             .collect();
         for (p, content) in current_contracts {
-            if p.starts_with(src_root_str) && !src_stub_lkg.contains_key(p) {
+            if crate::model::path_matches_managed_token(p, src_root_str)
+                && !src_stub_lkg.contains_key(p)
+            {
                 src_stub_lkg.insert(p.clone(), content.as_bytes().to_vec());
             }
         }
@@ -6126,7 +6128,6 @@ impl OrganismCoordinator {
                     .get(&petition.upstream_package)
                     .expect("checked above");
                 let up_src_root = up_stage.skeleton.src_root();
-                let up_tests_root = up_stage.skeleton.tests_root();
                 let up_entry_rel = if up_stage.skeleton.entry_rel_path.as_os_str().is_empty() {
                     default_entry_path_for_lang(up_stage.skeleton.language, &up_src_root)
                 } else {
@@ -6451,8 +6452,8 @@ impl OrganismCoordinator {
                     ));
                 }
 
-                let up_src_str = up_src_root.to_string_lossy().into_owned();
-                let up_tests_str = up_tests_root.to_string_lossy().into_owned();
+                let up_src_str = up_stage.skeleton.managed_src_token();
+                let up_tests_str = up_stage.skeleton.managed_tests_token();
                 let new_up_delta = snapshot_managed_tree_bytes(
                     &up_wt.collider_dir,
                     &[up_src_str.as_str(), up_tests_str.as_str()],
@@ -7534,13 +7535,21 @@ fn snapshot_managed_tree_bytes(
     worktree_dir: &Path,
     managed_roots: &[&str],
 ) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(base: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    fn walk(
+        base: &Path,
+        cur: &Path,
+        go_filter_tests: Option<bool>,
+        out: &mut BTreeMap<PathBuf, Vec<u8>>,
+    ) {
         let Ok(entries) = std::fs::read_dir(cur) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if name == "target" || name == ".git" || name == ".hadron" {
+            if matches!(
+                name.to_str(),
+                Some("target" | ".git" | ".hadron" | "vendor" | "node_modules" | ".venv")
+            ) {
                 continue;
             }
             let path = entry.path();
@@ -7548,21 +7557,48 @@ fn snapshot_managed_tree_bytes(
                 continue;
             };
             if ty.is_dir() {
-                walk(base, &path, out);
+                walk(base, &path, go_filter_tests, out);
             } else if ty.is_file()
                 && let Ok(rel) = path.strip_prefix(base)
-                && let Ok(bytes) = std::fs::read(&path)
             {
-                out.insert(rel.to_path_buf(), bytes);
+                if let Some(want_tests) = go_filter_tests
+                    && (rel.extension().and_then(|e| e.to_str()) != Some("go")
+                        || crate::model::LanguageKind::is_go_test_path(rel) != want_tests)
+                {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&path) {
+                    out.insert(rel.to_path_buf(), bytes);
+                }
             }
         }
     }
 
     let mut out = BTreeMap::new();
     for root in managed_roots {
-        let dir = worktree_dir.join(root);
-        if dir.is_dir() {
-            walk(worktree_dir, &dir, &mut out);
+        if let Some(dir_rel) = root.strip_prefix("go_src:") {
+            let dir = if dir_rel.is_empty() {
+                worktree_dir.to_path_buf()
+            } else {
+                worktree_dir.join(dir_rel)
+            };
+            if dir.is_dir() {
+                walk(worktree_dir, &dir, Some(false), &mut out);
+            }
+        } else if let Some(dir_rel) = root.strip_prefix("go_tests:") {
+            let dir = if dir_rel.is_empty() {
+                worktree_dir.to_path_buf()
+            } else {
+                worktree_dir.join(dir_rel)
+            };
+            if dir.is_dir() {
+                walk(worktree_dir, &dir, Some(true), &mut out);
+            }
+        } else {
+            let dir = worktree_dir.join(root);
+            if dir.is_dir() {
+                walk(worktree_dir, &dir, None, &mut out);
+            }
         }
     }
     out
@@ -7655,6 +7691,42 @@ fn read_existing_files(root: &Path, rel_paths: &[PathBuf]) -> BTreeMap<PathBuf, 
     for rel in rel_paths {
         let full = root.join(rel);
         if rel.extension().is_none() {
+            if let Some(prefix) = rel.file_name().and_then(|n| n.to_str())
+                && prefix.ends_with('_')
+                && prefix.len() > 1
+            {
+                let parent_rel = rel.parent().unwrap_or_else(|| Path::new(""));
+                let dir = if parent_rel.as_os_str().is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(parent_rel)
+                };
+                if dir.is_dir()
+                    && let Ok(entries) = std::fs::read_dir(&dir)
+                {
+                    let mut go_children: Vec<PathBuf> = entries
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                        .filter_map(|e| {
+                            let cand_rel = if parent_rel.as_os_str().is_empty() {
+                                PathBuf::from(e.file_name())
+                            } else {
+                                parent_rel.join(e.file_name())
+                            };
+                            crate::model::LanguageKind::Go
+                                .is_valid_cytokinesis_child_path(&cand_rel, rel)
+                                .then_some(cand_rel)
+                        })
+                        .collect();
+                    go_children.sort();
+                    for child_rel in go_children {
+                        let content =
+                            std::fs::read_to_string(root.join(&child_rel)).unwrap_or_default();
+                        out.insert(child_rel, content);
+                    }
+                    continue;
+                }
+            }
             if full.is_dir()
                 && let Ok(entries) = std::fs::read_dir(&full)
             {
@@ -7719,7 +7791,15 @@ fn is_readonly_project_manifest(path: &Path, manifest_rel: &Path) -> bool {
     }
     matches!(
         path.file_name().and_then(|n| n.to_str()),
-        Some("Cargo.toml" | "package.json" | "tsconfig.json" | "pyproject.toml" | "go.mod")
+        Some(
+            "Cargo.toml"
+                | "package.json"
+                | "tsconfig.json"
+                | "pyproject.toml"
+                | "go.mod"
+                | "go.sum"
+                | "go.work"
+        )
     )
 }
 
@@ -7752,9 +7832,55 @@ fn restore_managed_root_from_snapshot(
     managed_root: &Path,
     snapshot: &BTreeMap<PathBuf, Vec<u8>>,
 ) {
-    let target = worktree_dir.join(managed_root);
-    if target.exists() {
-        let _ = std::fs::remove_dir_all(&target);
+    let root_str = managed_root.to_string_lossy();
+    let delete_go_polarity = |dir: &Path, remove_tests: bool| {
+        fn walk_del(cur: &Path, remove_tests: bool) {
+            let Ok(entries) = std::fs::read_dir(cur) else {
+                return;
+            };
+            for e in entries.flatten() {
+                if matches!(
+                    e.file_name().to_str(),
+                    Some(".git" | ".hadron" | "target" | "vendor" | "node_modules" | ".venv")
+                ) {
+                    continue;
+                }
+                let p = e.path();
+                let Ok(ft) = e.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    walk_del(&p, remove_tests);
+                } else if ft.is_file()
+                    && p.extension().and_then(|x| x.to_str()) == Some("go")
+                    && crate::model::LanguageKind::is_go_test_path(&p) == remove_tests
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        walk_del(dir, remove_tests);
+    };
+
+    if let Some(dir_rel) = root_str.strip_prefix("go_src:") {
+        let target = if dir_rel.is_empty() {
+            worktree_dir.to_path_buf()
+        } else {
+            worktree_dir.join(dir_rel)
+        };
+        delete_go_polarity(&target, false);
+    } else if let Some(dir_rel) = root_str.strip_prefix("go_tests:") {
+        let target = if dir_rel.is_empty() {
+            worktree_dir.to_path_buf()
+        } else {
+            worktree_dir.join(dir_rel)
+        };
+        delete_go_polarity(&target, true);
+    } else if !managed_root.as_os_str().is_empty() {
+        let target = worktree_dir.join(managed_root);
+        if target.exists() {
+            let _ = std::fs::remove_dir_all(&target);
+        }
     }
     for (rel, bytes) in snapshot {
         let dst = worktree_dir.join(rel);
@@ -7786,7 +7912,19 @@ fn normalize_and_validate_linac_delta(
         if is_readonly_project_manifest(&norm, manifest_rel) {
             continue;
         }
-        if !norm.starts_with(&src_root) {
+        if skeleton.language == crate::model::LanguageKind::Go {
+            let in_pkg = skeleton.crate_rel_dir.as_os_str().is_empty()
+                || norm.starts_with(&skeleton.crate_rel_dir);
+            if !in_pkg
+                || norm.extension().and_then(|e| e.to_str()) != Some("go")
+                || crate::model::LanguageKind::is_go_test_path(&norm)
+            {
+                return Err(HadronError::OwnershipViolation {
+                    attempted: norm,
+                    owned: vec![entry_rel.to_path_buf()],
+                });
+            }
+        } else if !norm.starts_with(&src_root) {
             return Err(HadronError::OwnershipViolation {
                 attempted: norm,
                 owned: vec![src_root],
@@ -7818,7 +7956,19 @@ fn normalize_and_validate_linac_delta(
             let mut norm_matter = Vec::with_capacity(pm.matter_paths.len());
             for mp in &pm.matter_paths {
                 let clean = sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(mp))?;
-                if !clean.starts_with(&src_root) {
+                if skeleton.language == crate::model::LanguageKind::Go {
+                    let in_pkg = skeleton.crate_rel_dir.as_os_str().is_empty()
+                        || clean.starts_with(&skeleton.crate_rel_dir);
+                    if !in_pkg
+                        || clean.extension().and_then(|e| e.to_str()) != Some("go")
+                        || crate::model::LanguageKind::is_go_test_path(&clean)
+                    {
+                        return Err(HadronError::OwnershipViolation {
+                            attempted: clean,
+                            owned: vec![entry_rel.to_path_buf()],
+                        });
+                    }
+                } else if !clean.starts_with(&src_root) {
                     return Err(HadronError::OwnershipViolation {
                         attempted: clean,
                         owned: vec![src_root.clone()],
@@ -7841,7 +7991,18 @@ fn normalize_and_validate_linac_delta(
             let mut norm_anti = Vec::with_capacity(pm.antimatter_paths.len());
             for ap in &pm.antimatter_paths {
                 let clean = sanitize_clean_relative_path(&skeleton.normalize_crate_rel_path(ap))?;
-                if !clean.starts_with(&tests_root) {
+                if skeleton.language == crate::model::LanguageKind::Go {
+                    let in_pkg = skeleton.crate_rel_dir.as_os_str().is_empty()
+                        || clean.starts_with(&skeleton.crate_rel_dir);
+                    if !in_pkg || !crate::model::LanguageKind::is_go_test_path(&clean) {
+                        return Err(HadronError::OwnershipViolation {
+                            attempted: clean,
+                            owned: vec![
+                                tests_root.join(format!("{}_adversarial_test.go", pm.module_name)),
+                            ],
+                        });
+                    }
+                } else if !clean.starts_with(&tests_root) {
                     return Err(HadronError::OwnershipViolation {
                         attempted: clean,
                         owned: vec![tests_root.clone()],
@@ -7913,7 +8074,10 @@ pub fn list_run_snapshots(data_dir: &Path) -> Result<Vec<RunStateSnapshot>> {
 }
 
 pub(crate) fn is_tests_diagnostic_path(path: &Path, tests_root: &Path) -> bool {
-    path.starts_with(tests_root)
+    if path.extension().and_then(|e| e.to_str()) == Some("go") {
+        return crate::model::LanguageKind::is_go_test_path(path);
+    }
+    (!tests_root.as_os_str().is_empty() && path.starts_with(tests_root))
         || path.starts_with("tests")
         || path.components().any(|c| c.as_os_str() == "tests")
 }
@@ -7992,7 +8156,36 @@ pub(crate) fn is_non_assertion_test_harness_panic(
                 || lower.contains("zerodivisionerror:")
                 || lower.contains("indexerror:")
         }
-        crate::model::LanguageKind::Go => false,
+        crate::model::LanguageKind::Go => {
+            if lower.contains("todo")
+                || lower.contains("not implemented")
+                || lower.contains("unimplemented")
+            {
+                return false;
+            }
+            let is_runtime_panic = lower.contains("panic:")
+                && (lower.contains("runtime error:")
+                    || lower.contains("index out of range")
+                    || lower.contains("slice bounds out of range")
+                    || lower.contains("integer divide by zero")
+                    || lower.contains("nil pointer dereference"));
+            if !is_runtime_panic {
+                return false;
+            }
+            // Only fast-path to Antimatter when the innermost user `.go:` stack frame originates
+            // inside `*_test.go` (so panics inside Matter `<stem>.go` stay in Stage 1 Matter!).
+            for line in diag.rendered_span.lines() {
+                let trimmed = line.trim();
+                if let Some((path_part, _)) = trimmed.split_once(".go:") {
+                    let fname = path_part.rsplit('/').next().unwrap_or(path_part);
+                    if fname == "panic" || path_part.contains("/runtime/") {
+                        continue;
+                    }
+                    return fname.ends_with("_test");
+                }
+            }
+            true
+        }
     }
 }
 
@@ -8020,11 +8213,17 @@ pub(crate) fn extract_matter_failed_test_signature(
 
 fn diagnostic_matches_module_root(file: &Path, module_name: &str, tests_root: &Path) -> bool {
     let root = module_name.split("::").next().unwrap_or(module_name);
+    if crate::model::LanguageKind::is_go_test_path(file)
+        && let Some(fname) = file.file_name().and_then(|n| n.to_str())
+    {
+        return fname.starts_with(&format!("{root}_")) || fname == "adversarial_test.go";
+    }
     let file_str = file.to_string_lossy();
     let tests_disp = tests_root.display();
-    file_str.starts_with(&format!("{tests_disp}/{root}_"))
-        || file_str.starts_with(&format!("{tests_disp}/{root}."))
-        || file_str.starts_with(&format!("{tests_disp}/test_{root}"))
+    (!tests_root.as_os_str().is_empty()
+        && (file_str.starts_with(&format!("{tests_disp}/{root}_"))
+            || file_str.starts_with(&format!("{tests_disp}/{root}."))
+            || file_str.starts_with(&format!("{tests_disp}/test_{root}"))))
         || file_str.starts_with(&format!("tests/{root}_"))
         || file_str.starts_with(&format!("tests/{root}."))
         || file_str.starts_with(&format!("tests/test_{root}"))

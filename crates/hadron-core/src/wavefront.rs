@@ -7,7 +7,7 @@
 
 use crate::config::{PolyglotOrder, PolyglotWorkspaceConfig};
 use crate::error::{HadronError, Result};
-use crate::model::LanguageKind;
+use crate::model::{LanguageKind, go_module_short_name};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -104,6 +104,18 @@ impl WorkspaceDag {
             .find(|p| p.name == wanted || p.name.replace('_', "-") == wanted_norm)
         {
             return Ok(pkg.name.clone());
+        }
+        // Fallback for Go modules (`module example.com/acme/beacon-wire` matched by `--package beacon-wire`)
+        let leaf_matches: Vec<&WorkspacePackageMeta> = self
+            .packages
+            .iter()
+            .filter(|p| {
+                let leaf = go_module_short_name(&p.name);
+                leaf == wanted || leaf.replace('_', "-") == wanted_norm
+            })
+            .collect();
+        if leaf_matches.len() == 1 {
+            return Ok(leaf_matches[0].name.clone());
         }
         let available: Vec<&str> = self.packages.iter().map(|p| p.name.as_str()).collect();
         Err(HadronError::Config(format!(
@@ -345,7 +357,10 @@ pub fn apply_polyglot_auto_backend_first(
         .iter()
         .filter(|p| {
             selected_canon.contains(&p.name)
-                && matches!(p.language, LanguageKind::Rust | LanguageKind::Python)
+                && matches!(
+                    p.language,
+                    LanguageKind::Rust | LanguageKind::Python | LanguageKind::Go
+                )
         })
         .map(|p| p.name.clone())
         .collect();
