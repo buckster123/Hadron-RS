@@ -1238,7 +1238,11 @@ async fn cmd_recall(cfg: &HadronConfig, query: &str, limit: usize) -> Result<()>
 
 async fn cmd_dream(cfg: &HadronConfig, agent_id: Option<&str>) -> Result<()> {
     let adapter = build_memory_adapter(cfg)?;
-    let rep = adapter.trigger_dream(agent_id).await?;
+    let safe_agent = agent_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(Some(hadron_core::HADRON_DREAM_AGENT_ID));
+    let rep = adapter.trigger_dream(safe_agent).await?;
     println!("{} {}", "✓".green(), rep.summary);
     Ok(())
 }

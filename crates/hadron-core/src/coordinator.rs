@@ -2,20 +2,23 @@ use crate::config::{HadronConfig, ModelRole};
 use crate::error::{HadronError, Result};
 use crate::flight::FlightRecorderSink;
 use crate::immune::{
-    compute_failure_fingerprint, recall_immune_remedies, record_healing_remodeling,
+    compute_failure_fingerprint, compute_polyglot_failure_niche,
+    recall_immune_remedies_for_language, record_polyglot_healing_remodeling,
 };
 use crate::model::{
     Bunch, BunchPlan, CollimatorReport, DetectorReport, DumpReason, EnergyVector, FileMutation,
-    HadronEvent, HeadFileBaseline, MorphogenState, Octant, OrbitSnapshot, Particle, ParticleStatus,
-    PlannedModule, Polarity, RepoSkeleton, RingKind, RunStateSnapshot, StructuredDiagnostic,
-    SubContract, sanitize_clean_relative_path, validate_particle_mutation_path,
+    HadronEvent, HeadFileBaseline, LanguageKind, MorphogenState, Octant, OrbitSnapshot, Particle,
+    ParticleStatus, PlannedModule, Polarity, RepoSkeleton, RingKind, RunStateSnapshot,
+    StructuredDiagnostic, SubContract, sanitize_clean_relative_path,
+    validate_particle_mutation_path,
 };
 use crate::morphogen::{OrbitMorphogenImpulse, compute_mass, tick_morphogens};
 use crate::ports::{
-    BunchWorktrees, CerebroMemoryType, CoherenceRequest, CrossCrateAmendmentPetition,
-    CrossCrateSystem4Request, CrossCrateSystem4Verdict, EventSink, LlmPort, MemoryPort,
-    MemoryScope, RecallQuery, RememberRequest, RfImpulseResponse, RfPromptContext,
-    SandboxPackageScope, SandboxPort, SuperBunchPlannerRequest, System4Request,
+    BunchWorktrees, CerebroMemoryType, CoherenceRequest, CreateSchemaRequest,
+    CrossCrateAmendmentPetition, CrossCrateSystem4Request, CrossCrateSystem4Verdict, EventSink,
+    HADRON_CORTEX_AGENT_ID, HADRON_DREAM_AGENT_ID, LlmPort, MemoryPort, MemoryScope, RecallQuery,
+    RememberOutcome, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPackageScope,
+    SandboxPort, SchemaQuery, SuperBunchPlannerRequest, System4Request,
 };
 use crate::topology::{
     ElementTier, ResolvedReactionPlan, ResolvedTierBinding, reachable_reaction_pools,
@@ -30,7 +33,7 @@ use crate::vsm::{
 use crate::wavefront::{SuperBunchPlan, WorkspaceDag, plan_kahn_wavefronts};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -246,22 +249,6 @@ impl OrganismCoordinator {
                     req.reaction.as_deref(),
                     &discovered_by_pool,
                 )?;
-                if self
-                    .memory
-                    .bootstrap_session(&req.task, "hadron:coordinator")
-                    .await
-                    .is_ok()
-                {
-                    self.emit(HadronEvent::CerebroActivity {
-                        run_id,
-                        op: "bootstrap".to_string(),
-                        scope_label: "hadron:coordinator".to_string(),
-                        count: 1,
-                        has_champion: false,
-                        detail: "Cognitive bootstrap primed".to_string(),
-                    });
-                }
-
                 // Multi-bunch Cross-Crate Wavefront Planning (`D19`, `D19.1`, & `D23` Polyglot):
                 if requested_packages.len() >= 2 || req.wavefront_auto {
                     let mut dag = self.sandbox.index_workspace_dag(&req.workspace_path).await?;
@@ -629,17 +616,15 @@ impl OrganismCoordinator {
         if is_abort {
             let trace_ok = self
                 .memory
-                .remember(RememberRequest {
+                .remember_with_outcome(RememberRequest {
                     content: format!(
-                        "Run {run_id} halted via VSM System 5 P6 manual beam dump: {err_msg} (task: '{}')",
+                        "CRITICAL ANOMALY: Run {run_id} halted via VSM System 5 P6 manual beam dump: {err_msg} (task: '{}')!",
                         req.task
                     ),
                     memory_type: CerebroMemoryType::Episodic,
-                    salience: Some(0.85),
+                    salience: None,
                     tags: vec!["hadron:abort".to_string(), "hadron:p6_dump".to_string()],
-                    scope: MemoryScope::Shared {
-                        role_agent_id: "hadron:s5".to_string(),
-                    },
+                    scope: MemoryScope::shared_cortex(),
                     link_to_ids: Vec::new(),
                 })
                 .await
@@ -648,7 +633,7 @@ impl OrganismCoordinator {
                 self.emit(HadronEvent::CerebroActivity {
                     run_id,
                     op: "remember_abort".to_string(),
-                    scope_label: "shared (hadron:s5)".to_string(),
+                    scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
                     count: 1,
                     has_champion: false,
                     detail: "Recorded Episodic P6 manual beam dump trace".to_string(),
@@ -692,6 +677,15 @@ impl OrganismCoordinator {
             .as_ref()
             .and_then(|w| w.upstream_delta_skeletons.clone());
         let initial_s4_ruling = wf_ctx.as_ref().and_then(|w| w.initial_s4_ruling.clone());
+        let mut cortex = self
+            .open_bunch_cortex_session(
+                run_id,
+                bunch_id,
+                &req.task,
+                &skeleton,
+                &reaction_plan.topology.name,
+            )
+            .await;
 
         let src_root = skeleton.src_root();
         let tests_root = skeleton.tests_root();
@@ -834,6 +828,8 @@ impl OrganismCoordinator {
                 pool_name: linac_binding.pool_name.clone(),
                 max_output_tokens_override: linac_binding.max_output_tokens,
                 reasoning_effort: linac_binding.reasoning_effort.clone(),
+                l5_it_context: cortex.l5_it_context.clone(),
+                l5_pt_directives: None,
             };
 
             let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -1026,6 +1022,7 @@ impl OrganismCoordinator {
                     max_orbits: self.config.rings.linac.max_orbits,
                 },
             };
+            self.close_bunch_cortex_session(&cortex, false).await;
             if wf_ctx.is_some() {
                 return Ok(BunchExecutionOutcome::FailedStagedSps {
                     bunch,
@@ -1052,29 +1049,56 @@ impl OrganismCoordinator {
                 .map(BunchExecutionOutcome::FinishedRun);
         }
 
-        // Freeze Neutral Contract into Shared CerebroCortex memory visible to both beams!
+        // Record Linac decomposition plan + Freeze Neutral Contract into Shared `"hadron:cortex"` spine (`D24`)!
+        let planned_mod_names: Vec<&str> = bunch_plan
+            .modules
+            .iter()
+            .map(|m| m.module_name.as_str())
+            .collect();
+        let _ = self
+            .record_cortex_episode_step(
+                "Linac bunch plan decomposed",
+                format!(
+                    "[{}] Linac Bunch Plan (`{}`): decomposed {} module(s) [{}] ({})",
+                    cortex.lang_tag,
+                    cortex.pkg_label,
+                    bunch_plan.modules.len(),
+                    planned_mod_names.join(", "),
+                    bunch_plan.goal_summary
+                ),
+                CerebroMemoryType::Episodic,
+                vec!["ring:linac".to_string(), "hadron:plan".to_string()],
+                Some(("temporal", 0.70)),
+                &mut cortex,
+            )
+            .await;
+
         let contract_summary = contract_files
             .iter()
             .map(|(p, c)| format!("// {}\n{}", p.display(), c))
             .collect::<Vec<_>>()
             .join("\n\n");
-        let frozen_contract_mem_id = self
-            .memory
-            .remember(RememberRequest {
-                content: format!("Frozen Linac Contract:\n{contract_summary}"),
-                memory_type: CerebroMemoryType::Semantic,
-                salience: Some(0.85),
-                tags: vec!["hadron:contract".to_string(), format!("bunch:{bunch_id}")],
-                scope: MemoryScope::Shared {
-                    role_agent_id: "hadron:spec".to_string(),
-                },
-                link_to_ids: Vec::new(),
-            })
-            .await?;
+        let contract_outcome = self
+            .record_cortex_episode_step(
+                "Linac Neutral contract frozen",
+                format!(
+                    "[{}] Frozen Linac Contract (`{}`):\n{contract_summary}",
+                    cortex.lang_tag, cortex.pkg_label
+                ),
+                CerebroMemoryType::Semantic,
+                vec!["hadron:contract".to_string(), "ring:linac".to_string()],
+                Some(("causal", 0.80)),
+                &mut cortex,
+            )
+            .await;
+        let frozen_contract_mem_id = contract_outcome
+            .map(|o| o.id)
+            .unwrap_or_else(|| format!("contract_{bunch_id}"));
+        cortex.contract_mem_id = Some(frozen_contract_mem_id.clone());
         self.emit(HadronEvent::CerebroActivity {
             run_id,
             op: "remember".to_string(),
-            scope_label: "shared (hadron:spec)".to_string(),
+            scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
             count: contract_files.len(),
             has_champion: false,
             detail: format!(
@@ -1085,6 +1109,7 @@ impl OrganismCoordinator {
         });
 
         if req.target_ring == RingKind::Linac {
+            self.close_bunch_cortex_session(&cortex, true).await;
             contract_particle.status = ParticleStatus::Extracted;
             if let Some(wf) = &wf_ctx {
                 let delta_files =
@@ -1213,6 +1238,7 @@ impl OrganismCoordinator {
         let mut mitosis_flags: HashMap<Uuid, bool> = HashMap::new();
         let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
         let mut s4_gates = System4GateTracker::new();
+        let mut ps_ready_recorded: HashSet<Uuid> = HashSet::new();
 
         for ps_wave in 1..=self.config.rings.ps.max_orbits {
             self.check_cancelled()?;
@@ -1335,6 +1361,7 @@ impl OrganismCoordinator {
                         .is_brownfield
                         .then(|| skeleton.rendered_summary.clone()),
                     upstream_delta_skeletons: upstream_delta_skeletons.clone(),
+                    l5_pt_directives: cortex.l5_pt_directives.clone(),
                 });
             }
 
@@ -1419,6 +1446,69 @@ impl OrganismCoordinator {
                         ps_gate_b_petitions.push((pid_done, petition));
                     }
                 }
+                let has_ps_betrayal = beam_particles[p_idx]
+                    .active_diagnostics
+                    .iter()
+                    .any(|d| d.level == crate::model::DiagnosticLevel::BetrayalViolation);
+                if imp.had_trauma
+                    && (has_ps_betrayal
+                        || beam_particles[p_idx].s2_oscillating
+                        || beam_particles[p_idx].coulomb_attempts_on_fingerprint > 0)
+                {
+                    let niche = compute_polyglot_failure_niche(
+                        skeleton.language,
+                        &beam_particles[p_idx].active_diagnostics,
+                        "ps:compile_err",
+                    );
+                    let _ = self
+                        .record_cortex_episode_step(
+                            "PS particle anomaly",
+                            format!(
+                                "CRITICAL ANOMALY [{}] [{}]: PS {} module `{}` trauma at orbit {} (betrayal={has_ps_betrayal}, s2_osc={}, coulomb_attempts={})!",
+                                cortex.lang_tag,
+                                niche.diag_tag,
+                                beam_particles[p_idx].polarity.as_str(),
+                                beam_particles[p_idx].module_name,
+                                beam_particles[p_idx].orbit_count,
+                                beam_particles[p_idx].s2_oscillating,
+                                beam_particles[p_idx].coulomb_attempts_on_fingerprint
+                            ),
+                            CerebroMemoryType::Affective,
+                            vec![
+                                "ring:ps".to_string(),
+                                "hadron:anomaly".to_string(),
+                                niche.diag_tag,
+                            ],
+                            Some(("causal", 0.75)),
+                            &mut cortex,
+                        )
+                        .await;
+                } else if is_particle_ps_ready(
+                    &beam_particles[p_idx],
+                    self.config.rings.ps.min_focus,
+                    mitosis_threshold,
+                ) && ps_ready_recorded.insert(pid_done)
+                {
+                    let _ = self
+                        .record_cortex_episode_step(
+                            "PS module collimated",
+                            format!(
+                                "[{}] PS {} collimation ready (`{}`): module `{}` green at orbit {} (E_comp={:.2}, assertions={})",
+                                cortex.lang_tag,
+                                beam_particles[p_idx].polarity.as_str(),
+                                cortex.pkg_label,
+                                beam_particles[p_idx].module_name,
+                                beam_particles[p_idx].orbit_count,
+                                beam_particles[p_idx].energy.composite(RingKind::Ps),
+                                beam_particles[p_idx].baseline_assertions
+                            ),
+                            CerebroMemoryType::Episodic,
+                            vec!["ring:ps".to_string(), "hadron:milestone".to_string()],
+                            Some(("temporal", 0.70)),
+                            &mut cortex,
+                        )
+                        .await;
+                }
                 impulses.insert(pid_done, imp);
             }
 
@@ -1500,6 +1590,7 @@ impl OrganismCoordinator {
                         &det_diag,
                         Some(matter_petition),
                         None,
+                        &mut cortex,
                         &mut total_tokens,
                         &mut algedonic_alerts,
                     )
@@ -1589,6 +1680,7 @@ impl OrganismCoordinator {
         }
 
         if !ps_cleared {
+            self.close_bunch_cortex_session(&cortex, false).await;
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
             if wf_ctx.is_some() {
@@ -1618,6 +1710,7 @@ impl OrganismCoordinator {
         }
 
         if req.target_ring == RingKind::Ps {
+            self.close_bunch_cortex_session(&cortex, true).await;
             for p in &mut beam_particles {
                 if !p.is_fissioned() {
                     p.status = ParticleStatus::Extracted;
@@ -1696,8 +1789,7 @@ impl OrganismCoordinator {
         }
 
         let mut sps_cleared = false;
-        let mut pending_heal_audit: Option<(String, Option<String>, String, ElementTier, bool)> =
-            None;
+        let mut pending_heal_audit: Option<PendingHealAudit> = None;
         let mut escalate_antimatter_roots: Vec<String> = Vec::new();
         let mut last_matter_petition: Option<AmendmentPetition> = None;
         let mut sps_heal_waves_used: u32 = 0;
@@ -1786,20 +1878,88 @@ impl OrganismCoordinator {
                 && det.passed
                 && luminosity >= self.config.rings.sps.min_luminosity;
 
-            // Stage 4 Immune Remodeling if a Healer repair ran on the immediately preceding orbit!
-            if let Some((fp, applied_skill, summary, heal_tier, heal_coulomb)) =
-                pending_heal_audit.take()
-            {
-                let _ = record_healing_remodeling(
+            // Stage 4 Immune Remodeling & Bidirectional `cerebellum_v1` RPE supervision (`D24`)!
+            if let Some(audit) = pending_heal_audit.take() {
+                let derived_sources: Vec<String> = audit
+                    .anomaly_step_id
+                    .iter()
+                    .cloned()
+                    .chain(cortex.contract_mem_id.iter().cloned())
+                    .collect();
+                let remodel = record_polyglot_healing_remodeling(
                     self.memory.as_ref(),
-                    applied_skill.as_deref(),
-                    &fp,
-                    &summary,
+                    pkg_scope.language,
+                    &audit.recalled_procedure_ids,
+                    audit.applied_skill_id.as_deref(),
+                    &audit.fingerprint,
+                    &audit.diagnostics,
+                    &audit.summary,
                     collision_passed,
-                    Some(heal_tier),
-                    heal_coulomb,
+                    Some(audit.heal_tier),
+                    audit.heal_coulomb,
+                    derived_sources,
                 )
-                .await;
+                .await
+                .unwrap_or_default();
+
+                if let Some(skill_id) = &remodel.minted_skill_id {
+                    if let Some(prev_id) = audit
+                        .anomaly_step_id
+                        .as_deref()
+                        .or(cortex.last_step_mem_id.as_deref())
+                    {
+                        let _ = self
+                            .memory
+                            .associate_memories(
+                                prev_id,
+                                skill_id,
+                                "causal",
+                                0.85,
+                                HADRON_CORTEX_AGENT_ID,
+                            )
+                            .await;
+                    }
+                    if !cortex.episode_id.is_empty() {
+                        let _ = self
+                            .memory
+                            .episode_add_step(
+                                &cortex.episode_id,
+                                "Minted winning SPS Procedural repair skill",
+                                Some(skill_id),
+                                HADRON_CORTEX_AGENT_ID,
+                            )
+                            .await;
+                    }
+                    cortex.last_step_mem_id = Some(skill_id.clone());
+                    cortex.step_mem_ids.push(skill_id.clone());
+                } else if let Some(anom) = &remodel.anomaly_outcome {
+                    if let Some(prev_id) = cortex.last_step_mem_id.as_deref() {
+                        let _ = self
+                            .memory
+                            .associate_memories(
+                                prev_id,
+                                &anom.id,
+                                "causal",
+                                0.80,
+                                HADRON_CORTEX_AGENT_ID,
+                            )
+                            .await;
+                    }
+                    if !cortex.episode_id.is_empty() {
+                        let _ = self
+                            .memory
+                            .episode_add_step(
+                                &cortex.episode_id,
+                                "SPS repair failed -> negative RPE & BTSP hazard",
+                                Some(&anom.id),
+                                HADRON_CORTEX_AGENT_ID,
+                            )
+                            .await;
+                    }
+                    cortex.last_step_mem_id = Some(anom.id.clone());
+                    cortex.step_mem_ids.push(anom.id.clone());
+                }
+
                 self.emit(HadronEvent::CerebroActivity {
                     run_id,
                     op: if collision_passed {
@@ -1807,18 +1967,25 @@ impl OrganismCoordinator {
                     } else {
                         "immune_loss".to_string()
                     },
-                    scope_label: format!("shared (hadron:healer · {})", heal_tier.symbol()),
+                    scope_label: format!(
+                        "shared ({HADRON_CORTEX_AGENT_ID} · {})",
+                        audit.heal_tier.symbol()
+                    ),
                     count: 1,
                     has_champion: collision_passed,
                     detail: format!(
-                        "{} [element:{}{}] for `{fp}`: {summary}",
+                        "{} [{}] [{}] [element:{}{}] for `{}`: {}",
                         if collision_passed {
-                            "Minted Procedural repair skill"
+                            "Minted/reinforced Procedural repair skill"
                         } else {
-                            "Recorded Affective dead-end"
+                            "Recorded negative RPE & Affective hazard"
                         },
-                        heal_tier.as_str(),
-                        if heal_coulomb { " ⚡" } else { "" }
+                        remodel.lang_tag,
+                        remodel.diag_tag,
+                        audit.heal_tier.as_str(),
+                        if audit.heal_coulomb { " ⚡" } else { "" },
+                        audit.fingerprint,
+                        audit.summary
                     ),
                 });
             }
@@ -1844,6 +2011,23 @@ impl OrganismCoordinator {
                     && bunch.contract_frozen_orbits
                         >= self.config.rings.sps.min_frozen_contract_orbits
                 {
+                    let _ = self
+                        .record_cortex_episode_step(
+                            "SPS collision chamber cleared",
+                            format!(
+                                "[{}] SPS Collision Chamber cleared (`{}`): {}/{} tests green, 0 warnings, 0 S3* betrayals (frozen_orbits={})",
+                                cortex.lang_tag,
+                                cortex.pkg_label,
+                                det.passed_tests,
+                                det.total_tests,
+                                bunch.contract_frozen_orbits
+                            ),
+                            CerebroMemoryType::Episodic,
+                            vec!["ring:sps".to_string(), "hadron:collision_green".to_string()],
+                            Some(("causal", 0.80)),
+                            &mut cortex,
+                        )
+                        .await;
                     sps_cleared = true;
                     break;
                 }
@@ -1861,6 +2045,32 @@ impl OrganismCoordinator {
             combined_diags.extend(det.diagnostics.clone());
             let fingerprint = compute_failure_fingerprint(&combined_diags)
                 .unwrap_or_else(|| "sps:collision_mismatch".to_string());
+            let sps_niche =
+                compute_polyglot_failure_niche(pkg_scope.language, &combined_diags, &fingerprint);
+            let wave_anomaly_id = self
+                .record_cortex_episode_step(
+                    "SPS collision anomaly",
+                    format!(
+                        "CRITICAL ANOMALY [{}] [{}]: SPS Matter x Antimatter collision trap on `{}` (`{}`: compiled={}, errors={}, failed_tests={})!",
+                        cortex.lang_tag,
+                        sps_niche.diag_tag,
+                        cortex.pkg_label,
+                        fingerprint,
+                        col.compiled,
+                        col.error_count,
+                        det.failed_tests
+                    ),
+                    CerebroMemoryType::Affective,
+                    vec![
+                        "ring:sps".to_string(),
+                        "hadron:anomaly".to_string(),
+                        sps_niche.diag_tag.clone(),
+                    ],
+                    Some(("causal", 0.80)),
+                    &mut cortex,
+                )
+                .await
+                .map(|o| o.id);
 
             let cur_matter_failed_sig = extract_matter_failed_test_signature(&det, &tests_root);
             if last_wave_was_matter
@@ -2183,10 +2393,20 @@ impl OrganismCoordinator {
                     fingerprint: fingerprint.clone(),
                 });
 
-                let remedies =
-                    recall_immune_remedies(self.memory.as_ref(), &p.module_name, &fingerprint)
-                        .await
-                        .unwrap_or_default();
+                let remedies = recall_immune_remedies_for_language(
+                    self.memory.as_ref(),
+                    pkg_scope.language,
+                    &p.module_name,
+                    &fingerprint,
+                    &p.active_diagnostics,
+                )
+                .await
+                .unwrap_or_default();
+                let recalled_procedure_ids: Vec<String> = remedies
+                    .iter()
+                    .filter(|r| r.memory_type == CerebroMemoryType::Procedural)
+                    .map(|r| r.id.clone())
+                    .collect();
                 if !remedies.is_empty() {
                     let has_champ = remedies.iter().any(|r| r.is_skill_champion);
                     self.emit(HadronEvent::CerebroActivity {
@@ -2196,7 +2416,7 @@ impl OrganismCoordinator {
                         count: remedies.len(),
                         has_champion: has_champ,
                         detail: format!(
-                            "Recalled {} immune remedy traces for `{fingerprint}`",
+                            "Recalled {} immune PT/BTSP traces for `{fingerprint}`",
                             remedies.len()
                         ),
                     });
@@ -2331,6 +2551,8 @@ impl OrganismCoordinator {
                     pool_name: healer_binding.pool_name.clone(),
                     max_output_tokens_override: healer_binding.max_output_tokens,
                     reasoning_effort: healer_binding.reasoning_effort.clone(),
+                    l5_it_context: None,
+                    l5_pt_directives: cortex.l5_pt_directives.clone(),
                 };
 
                 let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -2384,6 +2606,32 @@ impl OrganismCoordinator {
                     let _ = self
                         .sandbox
                         .apply_owned_mutations(target_wt, &p.owned_paths, &rollback, &[])
+                        .await;
+                    if let Some(proc_id) = rf
+                        .applied_skill_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| recalled_procedure_ids.first().map(String::as_str))
+                    {
+                        let _ = self.memory.record_skill_outcome(proc_id, false).await;
+                    }
+                    let _ = self
+                        .record_cortex_episode_step(
+                            "S3* blocked Antimatter SPS test hollowing",
+                            format!(
+                                "CRITICAL ANOMALY [{}] [diag:betrayal:s3-star-betrayal]: S3* blocked Antimatter SPS test-hollowing edit on `{}`!",
+                                cortex.lang_tag, p.module_name
+                            ),
+                            CerebroMemoryType::Affective,
+                            vec![
+                                "ring:sps".to_string(),
+                                "hadron:anomaly".to_string(),
+                                "diag:betrayal:s3-star-betrayal".to_string(),
+                            ],
+                            Some(("causal", 0.85)),
+                            &mut cortex,
+                        )
                         .await;
                     p.healer_attempts += 1;
                     if !is_cohealed_antimatter && p.healer_attempts < max_beam_attempts {
@@ -2499,13 +2747,16 @@ impl OrganismCoordinator {
                             &mut last_green_antimatter,
                         );
                     }
-                    pending_heal_audit = Some((
-                        fingerprint.clone(),
-                        rf.applied_skill_id.clone(),
-                        rf.summary.clone(),
-                        healer_tier,
-                        sps_coulomb_ignited,
-                    ));
+                    pending_heal_audit = Some(PendingHealAudit {
+                        fingerprint: fingerprint.clone(),
+                        recalled_procedure_ids,
+                        applied_skill_id: rf.applied_skill_id.clone(),
+                        diagnostics: p.active_diagnostics.clone(),
+                        summary: rf.summary.clone(),
+                        heal_tier: healer_tier,
+                        heal_coulomb: sps_coulomb_ignited,
+                        anomaly_step_id: wave_anomaly_id.clone(),
+                    });
                 } else if p.polarity == Polarity::Matter {
                     if last_matter_petition.is_none() && !rf.summary.trim().is_empty() {
                         last_matter_petition = Some(sanitize_amendment_petition(
@@ -2657,6 +2908,7 @@ impl OrganismCoordinator {
                                     &det_diag,
                                     last_matter_petition.take(),
                                     current_antimatter_petition.take(),
+                                    &mut cortex,
                                     &mut total_tokens,
                                     &mut algedonic_alerts,
                                 )
@@ -2714,6 +2966,7 @@ impl OrganismCoordinator {
                                             &mut total_tokens,
                                             &mut algedonic_alerts,
                                             upstream_delta_skeletons.as_ref(),
+                                            cortex.l5_pt_directives.as_ref(),
                                             wf_ctx.as_ref().map(|w| w.shared_permits.clone()),
                                         )
                                         .await?;
@@ -2736,6 +2989,7 @@ impl OrganismCoordinator {
         }
 
         if !sps_cleared {
+            self.close_bunch_cortex_session(&cortex, false).await;
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
             if wf_ctx.is_some() {
@@ -2765,6 +3019,7 @@ impl OrganismCoordinator {
         }
 
         if let Some(wf) = &wf_ctx {
+            self.close_bunch_cortex_session(&cortex, true).await;
             let all_matter_paths =
                 collect_matter_collider_paths(&beam_particles, &bunch.sub_contracts);
             let all_anti_paths = collect_polarity_paths(&beam_particles, Polarity::Antimatter);
@@ -2810,6 +3065,7 @@ impl OrganismCoordinator {
         }
 
         if req.target_ring == RingKind::Sps {
+            self.close_bunch_cortex_session(&cortex, true).await;
             for p in &mut beam_particles {
                 if !p.is_fissioned() {
                     p.status = ParticleStatus::Extracted;
@@ -2942,6 +3198,7 @@ impl OrganismCoordinator {
                         "Compiled cleanly, {} collision tests passed, 0 S3* betrayals",
                         det.passed_tests
                     ),
+                    l5_it_context: cortex.l5_it_context.clone(),
                 })
                 .await?;
             total_tokens += u64::from(verdict.tokens_used);
@@ -2973,6 +3230,45 @@ impl OrganismCoordinator {
         let lhc_comp = final_e.composite(RingKind::Lhc);
         let lhc_extracted = coherence >= self.config.rings.lhc.min_coherence
             && lhc_comp >= self.config.rings.lhc.min_composite;
+
+        let _ = self
+            .record_cortex_episode_step(
+                "LHC verification gate evaluated",
+                format!(
+                    "[{}] LHC Verification Gate (`{}`): K={:.2}, F={:.2}, L={:.2} ({}/{} tests green, 0 S3* betrayals)",
+                    cortex.lang_tag,
+                    cortex.pkg_label,
+                    kinetic,
+                    focus,
+                    luminosity,
+                    det.passed_tests,
+                    det.total_tests
+                ),
+                CerebroMemoryType::Episodic,
+                vec!["ring:lhc".to_string(), "hadron:gate".to_string()],
+                Some(("temporal", 0.75)),
+                &mut cortex,
+            )
+            .await;
+        let _ = self
+            .record_cortex_episode_step(
+                "LHC coherence verdict recorded",
+                format!(
+                    "[{}] LHC Coherence Verdict (`{}`): C={:.2}, E_comp={:.2} (extracted={lhc_extracted})",
+                    cortex.lang_tag, cortex.pkg_label, coherence, lhc_comp
+                ),
+                CerebroMemoryType::Episodic,
+                vec!["ring:lhc".to_string(), "hadron:coherence".to_string()],
+                Some(("causal", 0.80)),
+                &mut cortex,
+            )
+            .await;
+        if lhc_extracted {
+            self.distill_bunch_schema(&mut cortex, &bunch, &req.task)
+                .await;
+        }
+        self.close_bunch_cortex_session(&cortex, lhc_extracted)
+            .await;
 
         for p in &mut beam_particles {
             if p.is_fissioned() {
@@ -3032,8 +3328,9 @@ impl OrganismCoordinator {
             polarity: particle.polarity,
         };
 
-        // 1. Pre-orbit beam-scoped Cerebro recall (SQLite isolated!)
-        let recalled = self
+        // 1. Pre-orbit beam-scoped Cerebro recall (SQLite isolated!) + shared language-firewalled
+        //    `PT` repair / `[BTSP ★]` flashbulb lookup when active diagnostics exist (`D24`)
+        let mut recalled = self
             .memory
             .recall(RecallQuery {
                 query: format!("{} {}", particle.module_name, task_goal),
@@ -3045,6 +3342,25 @@ impl OrganismCoordinator {
             })
             .await
             .unwrap_or_default();
+        if !particle.active_diagnostics.is_empty() {
+            let fp = compute_failure_fingerprint(&particle.active_diagnostics)
+                .unwrap_or_else(|| "ps:compile_err".to_string());
+            if let Ok(remedies) = recall_immune_remedies_for_language(
+                self.memory.as_ref(),
+                pkg_scope.language,
+                &particle.module_name,
+                &fp,
+                &particle.active_diagnostics,
+            )
+            .await
+            {
+                for r in remedies {
+                    if !recalled.iter().any(|existing| existing.id == r.id) {
+                        recalled.insert(0, r);
+                    }
+                }
+            }
+        }
         if !recalled.is_empty() {
             let has_champ = recalled.iter().any(|r| r.is_skill_champion);
             self.emit(HadronEvent::CerebroActivity {
@@ -3120,6 +3436,8 @@ impl OrganismCoordinator {
             pool_name: binding.pool_name.clone(),
             max_output_tokens_override: binding.max_output_tokens,
             reasoning_effort: binding.reasoning_effort.clone(),
+            l5_it_context: None,
+            l5_pt_directives: inp.l5_pt_directives,
         };
 
         let rf = match self.llm.execute_rf_impulse(&ctx).await {
@@ -3379,6 +3697,18 @@ impl OrganismCoordinator {
             particle.pending_deletions = deleted;
             false
         };
+
+        if let Some(applied_id) = rf
+            .applied_skill_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = self
+                .memory
+                .record_skill_outcome(applied_id, committed_lkg)
+                .await;
+        }
 
         let mut focus = if col.compiled {
             (1.0 - 0.10 * (col.warning_count as f32)).clamp(0.2, 1.0)
@@ -3824,19 +4154,17 @@ impl OrganismCoordinator {
         });
         let _ = self
             .memory
-            .remember(RememberRequest {
+            .remember_with_outcome(RememberRequest {
                 content: format!(
-                    "P6 Beam Dump on module `{}` ({}): {}",
+                    "CRITICAL ANOMALY: P6 Beam Dump on module `{}` ({}): {}!",
                     particle.module_name,
                     particle.polarity.as_str(),
                     note
                 ),
                 memory_type: CerebroMemoryType::Affective,
-                salience: Some(0.95),
+                salience: None,
                 tags: vec!["hadron:p6_dump".to_string(), "hadron:immune".to_string()],
-                scope: MemoryScope::Shared {
-                    role_agent_id: "hadron:immune".to_string(),
-                },
+                scope: MemoryScope::shared_cortex(),
                 link_to_ids: Vec::new(),
             })
             .await;
@@ -3980,6 +4308,10 @@ impl OrganismCoordinator {
             .cleanup_bunch_worktrees(&req.workspace_path, worktrees)
             .await;
 
+        if extracted && self.config.cerebro.auto_micro_dream {
+            self.run_post_extraction_micro_dream(run_id).await;
+        }
+
         self.emit(HadronEvent::RunCompleted {
             run_id,
             extracted,
@@ -4101,6 +4433,7 @@ impl OrganismCoordinator {
         deterministic_diagnostic: &str,
         matter_petition: Option<AmendmentPetition>,
         antimatter_petition: Option<AmendmentPetition>,
+        cortex: &mut BunchCortexSession,
         total_tokens: &mut u64,
         algedonic_alerts: &mut Vec<String>,
     ) -> Result<S4ExecutionOutcome> {
@@ -4110,19 +4443,18 @@ impl OrganismCoordinator {
             .memory
             .recall(RecallQuery {
                 query: format!(
-                    "system4 contract {} {}",
-                    task_goal, deterministic_diagnostic
+                    "[{}] system4 contract {} {}",
+                    cortex.lang_tag, task_goal, deterministic_diagnostic
                 ),
-                scope: MemoryScope::Shared {
-                    role_agent_id: "hadron:s4".to_string(),
-                },
+                scope: MemoryScope::shared_cortex(),
                 shared_only: true,
                 memory_types: Some(vec![
                     CerebroMemoryType::Semantic,
                     CerebroMemoryType::Affective,
+                    CerebroMemoryType::Schematic,
                 ]),
                 tags_filter: Vec::new(),
-                limit: 3,
+                limit: 4,
             })
             .await
             .unwrap_or_default();
@@ -4165,6 +4497,7 @@ impl OrganismCoordinator {
             recalled_memories: recalled,
             target_package: pkg_scope.target_package.clone(),
             crate_rel_dir: skeleton.crate_rel_dir.clone(),
+            l5_it_context: cortex.l5_it_context.clone(),
         };
 
         let s4_resp = self.llm.arbitrate_system4(&s4_req).await?;
@@ -4190,31 +4523,28 @@ impl OrganismCoordinator {
                 binding_ruling,
             } => {
                 let _ = self
-                    .memory
-                    .remember(RememberRequest {
-                        content: format!(
-                            "System 4 Ruling (epoch {}, target={}): {}",
+                    .record_cortex_episode_step(
+                        "System 4 binding ruling",
+                        format!(
+                            "[{}] System 4 Ruling (epoch {}, target={}): {}",
+                            cortex.lang_tag,
                             bunch.contract_epoch,
                             target_beam.as_str(),
                             binding_ruling
                         ),
-                        memory_type: CerebroMemoryType::Semantic,
-                        salience: Some(0.90),
-                        tags: vec![
+                        CerebroMemoryType::Semantic,
+                        vec![
                             "hadron:contract".to_string(),
                             "hadron:s4_ruling".to_string(),
-                            format!("bunch:{}", bunch.id),
                         ],
-                        scope: MemoryScope::Shared {
-                            role_agent_id: "hadron:s4".to_string(),
-                        },
-                        link_to_ids: Vec::new(),
-                    })
+                        Some(("causal", 0.85)),
+                        cortex,
+                    )
                     .await;
                 self.emit(HadronEvent::CerebroActivity {
                     run_id,
                     op: "s4_ruling".to_string(),
-                    scope_label: "shared (hadron:s4)".to_string(),
+                    scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
                     count: 1,
                     has_champion: false,
                     detail: format!(
@@ -4289,24 +4619,20 @@ impl OrganismCoordinator {
                 bunch.lkg_generation += 1;
 
                 let _ = self
-                    .memory
-                    .remember(RememberRequest {
-                        content: format!(
-                            "System 4 Semantic Clarification (epoch {}): {}",
-                            bunch.contract_epoch, rationale
+                    .record_cortex_episode_step(
+                        "System 4 semantic clarification",
+                        format!(
+                            "[{}] System 4 Semantic Clarification (epoch {}): {}",
+                            cortex.lang_tag, bunch.contract_epoch, rationale
                         ),
-                        memory_type: CerebroMemoryType::Semantic,
-                        salience: Some(0.90),
-                        tags: vec![
+                        CerebroMemoryType::Semantic,
+                        vec![
                             "hadron:contract".to_string(),
                             "hadron:s4_clarify".to_string(),
-                            format!("bunch:{}", bunch.id),
                         ],
-                        scope: MemoryScope::Shared {
-                            role_agent_id: "hadron:s4".to_string(),
-                        },
-                        link_to_ids: Vec::new(),
-                    })
+                        Some(("causal", 0.85)),
+                        cortex,
+                    )
                     .await;
                 self.emit(HadronEvent::ContractAmended {
                     run_id,
@@ -4456,29 +4782,25 @@ impl OrganismCoordinator {
                 bunch.lkg_generation += 1;
 
                 let _ = self
-                    .memory
-                    .remember(RememberRequest {
-                        content: format!(
-                            "System 4 Contract Amendment (epoch {}, symbols={:?}): {}",
-                            bunch.contract_epoch, mutated_symbols, rationale
+                    .record_cortex_episode_step(
+                        "System 4 contract signature amendment",
+                        format!(
+                            "CRITICAL ANOMALY [{}]: System 4 Contract Amendment (epoch {}, symbols={:?}): {}!",
+                            cortex.lang_tag, bunch.contract_epoch, mutated_symbols, rationale
                         ),
-                        memory_type: CerebroMemoryType::Semantic,
-                        salience: Some(0.95),
-                        tags: vec![
+                        CerebroMemoryType::Semantic,
+                        vec![
                             "hadron:contract".to_string(),
                             "hadron:s4_amend".to_string(),
-                            format!("bunch:{}", bunch.id),
                         ],
-                        scope: MemoryScope::Shared {
-                            role_agent_id: "hadron:s4".to_string(),
-                        },
-                        link_to_ids: Vec::new(),
-                    })
+                        Some(("causal", 0.85)),
+                        cortex,
+                    )
                     .await;
                 self.emit(HadronEvent::CerebroActivity {
                     run_id,
                     op: "s4_amend".to_string(),
-                    scope_label: "shared (hadron:s4)".to_string(),
+                    scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
                     count: validated_rs.len(),
                     has_champion: false,
                     detail: format!(
@@ -4645,6 +4967,7 @@ impl OrganismCoordinator {
         total_tokens: &mut u64,
         algedonic_alerts: &mut Vec<String>,
         upstream_delta_skeletons: Option<&String>,
+        l5_pt_directives: Option<&String>,
         global_shared_permits: Option<Arc<tokio::sync::Semaphore>>,
     ) -> Result<()> {
         self.emit(HadronEvent::RingTransition {
@@ -4742,6 +5065,7 @@ impl OrganismCoordinator {
                         .is_brownfield
                         .then(|| skeleton.rendered_summary.clone()),
                     upstream_delta_skeletons: upstream_delta_skeletons.cloned(),
+                    l5_pt_directives: l5_pt_directives.cloned(),
                 });
             }
 
@@ -4878,6 +5202,7 @@ impl OrganismCoordinator {
         let mut agg_orbits: u32 = 0;
         let mut agg_tokens: u64 = initial_tokens;
         let mut agg_alerts: Vec<String> = Vec::new();
+        let super_it_context = self.build_super_bunch_it_context(&req.task).await;
 
         for wf in &super_plan.wavefronts {
             self.check_cancelled()?;
@@ -5166,6 +5491,7 @@ impl OrganismCoordinator {
                         &petition,
                         &det_diag,
                         &downstream_contracts,
+                        super_it_context.as_deref(),
                         &mut completed_stages,
                         &mut super_overlay,
                         &mut wavefront_backtracks_used,
@@ -5470,6 +5796,7 @@ impl OrganismCoordinator {
                             "Super-LHC workspace compiled cleanly across packages {:?}, {} collision tests passed, 0 S3* betrayals",
                             stage_order, det.passed_tests
                         ),
+                        l5_it_context: super_it_context.clone(),
                     })
                     .await?;
                 agg_tokens += u64::from(verdict.tokens_used);
@@ -5542,6 +5869,52 @@ impl OrganismCoordinator {
             .sandbox
             .cleanup_bunch_worktrees(&effective_root, &master_wt)
             .await;
+
+        if extracted {
+            let distinct_langs: HashSet<LanguageKind> = completed_stages
+                .values()
+                .map(|s| s.skeleton.language)
+                .collect();
+            let super_lang_tag = if distinct_langs.len() >= 2 {
+                "lang:polyglot".to_string()
+            } else {
+                distinct_langs
+                    .iter()
+                    .next()
+                    .map(|l| format!("lang:{}", l.as_str()))
+                    .unwrap_or_else(|| "lang:rust".to_string())
+            };
+            if let Ok(schema_id) = self
+                .memory
+                .create_schema(CreateSchemaRequest {
+                    content: format!(
+                        "[{super_lang_tag}] Super-LHC Architectural Schema: Verified multi-bunch wavefront contract across packages {:?} satisfying `{}` with 0 S3* betrayals.",
+                        stage_order,
+                        truncate_for_cortex(&req.task, 180)
+                    ),
+                    tags: vec![
+                        "hadron:schema".to_string(),
+                        "skill".to_string(),
+                        super_lang_tag,
+                    ],
+                    source_ids: Vec::new(),
+                    salience: None,
+                })
+                .await
+            {
+                self.emit(HadronEvent::CerebroActivity {
+                    run_id,
+                    op: "create_schema".to_string(),
+                    scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
+                    count: stage_order.len(),
+                    has_champion: true,
+                    detail: format!("Distilled Super-LHC schema -> {schema_id}"),
+                });
+            }
+            if self.config.cerebro.auto_micro_dream {
+                self.run_post_extraction_micro_dream(run_id).await;
+            }
+        }
 
         let branch_label = extracted.then(|| format!("hadron/{run_id}"));
         let final_composite = final_e.composite(final_ring);
@@ -5620,6 +5993,7 @@ impl OrganismCoordinator {
         petition: &CrossCrateAmendmentPetition,
         deterministic_diagnostic: &str,
         downstream_contract_files: &BTreeMap<PathBuf, String>,
+        l5_it_context: Option<&str>,
         completed_stages: &mut BTreeMap<String, StagedBunchArtifact>,
         super_overlay: &mut BTreeMap<PathBuf, Vec<u8>>,
         wavefront_backtracks_used: &mut u32,
@@ -5656,6 +6030,7 @@ impl OrganismCoordinator {
                 downstream_contract_files: downstream_contract_files.clone(),
                 deterministic_diagnostic: deterministic_diagnostic.to_string(),
                 petition: petition.clone(),
+                l5_it_context: l5_it_context.map(str::to_string),
             })
             .await?;
         *agg_tokens += u64::from(s4_resp.tokens_used);
@@ -5879,6 +6254,8 @@ impl OrganismCoordinator {
                                 pool_name: matter_binding.pool_name.clone(),
                                 max_output_tokens_override: matter_binding.max_output_tokens,
                                 reasoning_effort: matter_binding.reasoning_effort.clone(),
+                                l5_it_context: None,
+                                l5_pt_directives: None,
                             };
                             let rf = self.llm.execute_rf_impulse(&ctx).await?;
                             *agg_tokens += u64::from(rf.tokens_used);
@@ -6125,6 +6502,320 @@ impl OrganismCoordinator {
             extracted_diff: None,
             snapshot,
         })
+    }
+
+    async fn open_bunch_cortex_session(
+        &self,
+        run_id: Uuid,
+        bunch_id: Uuid,
+        task: &str,
+        skeleton: &RepoSkeleton,
+        reaction_name: &str,
+    ) -> BunchCortexSession {
+        let pkg_label = if skeleton.target_package.is_empty() {
+            "root".to_string()
+        } else {
+            skeleton.target_package.clone()
+        };
+        let lang_tag = format!("lang:{}", skeleton.language.as_str());
+        let boot_query = format!("[{lang_tag}] {pkg_label} {task}");
+        let boot = self
+            .memory
+            .bootstrap_l5(&boot_query, HADRON_CORTEX_AGENT_ID)
+            .await
+            .unwrap_or_default();
+        let schemas = self
+            .memory
+            .find_matching_schemas(SchemaQuery {
+                tags: vec![lang_tag.clone(), "lang:polyglot".to_string()],
+                concepts: vec![pkg_label.clone()],
+                target_language: Some(skeleton.language),
+                limit: 3,
+            })
+            .await
+            .unwrap_or_default();
+
+        let mut it_parts: Vec<String> = Vec::new();
+        if !boot.it_context_block.trim().is_empty() {
+            it_parts.push(boot.it_context_block.trim().to_string());
+        }
+        if !schemas.is_empty() {
+            let mut schema_md = String::from("### Matching Architectural Schemas\n");
+            for s in &schemas {
+                schema_md.push_str(&format!("- [id=`{}`] {}\n", s.id, s.content));
+            }
+            it_parts.push(schema_md.trim_end().to_string());
+        }
+        let l5_it_context = (!it_parts.is_empty()).then(|| it_parts.join("\n\n"));
+        let pt_filtered = boot.pt_directives_for_language(skeleton.language);
+        let l5_pt_directives = (!pt_filtered.trim().is_empty()).then_some(pt_filtered);
+
+        self.emit(HadronEvent::CerebroActivity {
+            run_id,
+            op: "bootstrap_l5".to_string(),
+            scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
+            count: boot.it_ids.len() + boot.pt_ids.len() + schemas.len(),
+            has_champion: !schemas.is_empty() || boot.apical_active,
+            detail: format!(
+                "L5 primed [{}] (IT={}t, PT={}t, schemas={}, apical={})",
+                lang_tag,
+                boot.it_tokens,
+                boot.pt_tokens,
+                schemas.len(),
+                boot.apical_active
+            ),
+        });
+
+        let episode_id = self
+            .memory
+            .episode_start(
+                &format!("Hadron bunch {bunch_id} [{lang_tag}] ({pkg_label})"),
+                HADRON_CORTEX_AGENT_ID,
+            )
+            .await
+            .unwrap_or_default();
+
+        let mut session = BunchCortexSession {
+            bunch_id,
+            run_id,
+            lang_tag: lang_tag.clone(),
+            pkg_label: pkg_label.clone(),
+            episode_id,
+            l5_it_context,
+            l5_pt_directives,
+            last_step_mem_id: None,
+            step_mem_ids: Vec::new(),
+            contract_mem_id: None,
+        };
+
+        let _ = self
+            .record_cortex_episode_step(
+                "RFQ bunch anchor initialized",
+                format!(
+                    "[{lang_tag}] RFQ Bunch Anchor (`{pkg_label}`, reaction=`{reaction_name}`, brownfield={}): {}",
+                    skeleton.is_brownfield,
+                    truncate_for_cortex(task, 220)
+                ),
+                CerebroMemoryType::Episodic,
+                vec!["ring:linac".to_string(), "hadron:rfq".to_string()],
+                None,
+                &mut session,
+            )
+            .await;
+
+        session
+    }
+
+    async fn build_super_bunch_it_context(&self, task: &str) -> Option<String> {
+        let boot = self
+            .memory
+            .bootstrap_l5(&format!("[lang:polyglot] {task}"), HADRON_CORTEX_AGENT_ID)
+            .await
+            .unwrap_or_default();
+        let schemas = self
+            .memory
+            .find_matching_schemas(SchemaQuery {
+                tags: vec!["lang:polyglot".to_string(), "hadron:schema".to_string()],
+                concepts: Vec::new(),
+                target_language: None,
+                limit: 3,
+            })
+            .await
+            .unwrap_or_default();
+        let mut parts = Vec::new();
+        if !boot.it_context_block.trim().is_empty() {
+            parts.push(boot.it_context_block.trim().to_string());
+        }
+        if !schemas.is_empty() {
+            let mut s_md = String::from("### Matching Architectural Schemas\n");
+            for s in &schemas {
+                s_md.push_str(&format!("- [id=`{}`] {}\n", s.id, s.content));
+            }
+            parts.push(s_md.trim_end().to_string());
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    async fn record_cortex_episode_step(
+        &self,
+        step_desc: &str,
+        content: String,
+        memory_type: CerebroMemoryType,
+        mut extra_tags: Vec<String>,
+        link_type: Option<(&str, f32)>,
+        cortex: &mut BunchCortexSession,
+    ) -> Option<RememberOutcome> {
+        if !extra_tags.contains(&cortex.lang_tag) {
+            extra_tags.push(cortex.lang_tag.clone());
+        }
+        let bunch_tag = format!("bunch:{}", cortex.bunch_id);
+        if !extra_tags.contains(&bunch_tag) {
+            extra_tags.push(bunch_tag);
+        }
+        if !extra_tags.iter().any(|t| t == "hadron:episode") {
+            extra_tags.push("hadron:episode".to_string());
+        }
+
+        let link_to_ids: Vec<String> = cortex.last_step_mem_id.iter().cloned().collect();
+        let outcome = self
+            .memory
+            .remember_with_outcome(RememberRequest {
+                content,
+                memory_type,
+                salience: None,
+                tags: extra_tags,
+                scope: MemoryScope::shared_cortex(),
+                link_to_ids,
+            })
+            .await
+            .ok()?;
+
+        if let (Some(prev_id), Some((ltype, weight))) = (&cortex.last_step_mem_id, link_type) {
+            let _ = self
+                .memory
+                .associate_memories(prev_id, &outcome.id, ltype, weight, HADRON_CORTEX_AGENT_ID)
+                .await;
+        }
+        if !cortex.episode_id.is_empty() {
+            let _ = self
+                .memory
+                .episode_add_step(
+                    &cortex.episode_id,
+                    step_desc,
+                    Some(&outcome.id),
+                    HADRON_CORTEX_AGENT_ID,
+                )
+                .await;
+        }
+        if outcome.btsp_plateau {
+            self.emit(HadronEvent::CerebroActivity {
+                run_id: cortex.run_id,
+                op: "btsp_plateau".to_string(),
+                scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
+                count: 1,
+                has_champion: false,
+                detail: format!(
+                    "[BTSP ★] One-shot LongTerm plateau (z={:.2}): {step_desc}",
+                    outcome.jepa_surprise_z.unwrap_or(0.0)
+                ),
+            });
+        }
+        cortex.last_step_mem_id = Some(outcome.id.clone());
+        cortex.step_mem_ids.push(outcome.id.clone());
+        Some(outcome)
+    }
+
+    async fn distill_bunch_schema(
+        &self,
+        cortex: &mut BunchCortexSession,
+        bunch: &Bunch,
+        task: &str,
+    ) {
+        let mut sources: Vec<String> = Vec::new();
+        if let Some(cid) = &cortex.contract_mem_id {
+            sources.push(cid.clone());
+        }
+        for sid in cortex.step_mem_ids.iter().rev().take(3) {
+            if !sources.contains(sid) {
+                sources.push(sid.clone());
+            }
+        }
+        if let Ok(schema_id) = self
+            .memory
+            .create_schema(CreateSchemaRequest {
+                content: format!(
+                    "[{}] Architectural Schema (`{}`): Verified contract `{}` across {:?} satisfying `{}` with 0 S3* betrayals and 100% collision luminosity.",
+                    cortex.lang_tag,
+                    cortex.pkg_label,
+                    bunch.goal_summary,
+                    bunch.contract_paths,
+                    truncate_for_cortex(task, 160)
+                ),
+                tags: vec![
+                    "hadron:schema".to_string(),
+                    "skill".to_string(),
+                    cortex.lang_tag.clone(),
+                ],
+                source_ids: sources,
+                salience: None,
+            })
+            .await
+        {
+            if let Some(prev_id) = &cortex.last_step_mem_id {
+                let _ = self
+                    .memory
+                    .associate_memories(
+                        prev_id,
+                        &schema_id,
+                        "derived_from",
+                        0.85,
+                        HADRON_CORTEX_AGENT_ID,
+                    )
+                    .await;
+            }
+            if !cortex.episode_id.is_empty() {
+                let _ = self
+                    .memory
+                    .episode_add_step(
+                        &cortex.episode_id,
+                        "Distilled LHC Schematic architectural invariant",
+                        Some(&schema_id),
+                        HADRON_CORTEX_AGENT_ID,
+                    )
+                    .await;
+            }
+            cortex.last_step_mem_id = Some(schema_id.clone());
+            cortex.step_mem_ids.push(schema_id.clone());
+            self.emit(HadronEvent::CerebroActivity {
+                run_id: cortex.run_id,
+                op: "create_schema".to_string(),
+                scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
+                count: 1,
+                has_champion: true,
+                detail: format!(
+                    "Distilled [{}] Schematic invariant -> {schema_id}",
+                    cortex.lang_tag
+                ),
+            });
+        }
+    }
+
+    async fn close_bunch_cortex_session(&self, cortex: &BunchCortexSession, extracted: bool) {
+        if !cortex.episode_id.is_empty() {
+            let summary = format!(
+                "[{}] Bunch `{}` completed (extracted={extracted}, steps={})",
+                cortex.lang_tag,
+                cortex.pkg_label,
+                cortex.step_mem_ids.len()
+            );
+            let _ = self
+                .memory
+                .episode_end(&cortex.episode_id, Some(&summary), HADRON_CORTEX_AGENT_ID)
+                .await;
+        }
+    }
+
+    async fn run_post_extraction_micro_dream(&self, run_id: Uuid) {
+        if let Ok(dream) = self
+            .memory
+            .trigger_dream_with_budget(Some(HADRON_DREAM_AGENT_ID), 0)
+            .await
+        {
+            self.emit(HadronEvent::CerebroActivity {
+                run_id,
+                op: "micro_dream".to_string(),
+                scope_label: format!("shared ({HADRON_DREAM_AGENT_ID})"),
+                count: dream.consolidated_count,
+                has_champion: dream.jepa_steps > 0,
+                detail: format!(
+                    "$0 micro-dream consolidated={} jepa_steps={} pairs={} cereb_steps={}",
+                    dream.consolidated_count,
+                    dream.jepa_steps,
+                    dream.jepa_pairs_trained,
+                    dream.cerebellum_steps
+                ),
+            });
+        }
     }
 }
 
@@ -6473,6 +7164,41 @@ fn write_rel_file(root: &Path, rel: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+struct BunchCortexSession {
+    bunch_id: Uuid,
+    run_id: Uuid,
+    lang_tag: String,
+    pkg_label: String,
+    episode_id: String,
+    l5_it_context: Option<String>,
+    l5_pt_directives: Option<String>,
+    last_step_mem_id: Option<String>,
+    step_mem_ids: Vec<String>,
+    contract_mem_id: Option<String>,
+}
+
+struct PendingHealAudit {
+    fingerprint: String,
+    recalled_procedure_ids: Vec<String>,
+    applied_skill_id: Option<String>,
+    diagnostics: Vec<StructuredDiagnostic>,
+    summary: String,
+    heal_tier: ElementTier,
+    heal_coulomb: bool,
+    anomaly_step_id: Option<String>,
+}
+
+fn truncate_for_cortex(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars).collect();
+        out.push('…');
+        out
+    }
+}
+
 struct PsOrbitInput {
     particle: Particle,
     energy_before: EnergyVector,
@@ -6488,6 +7214,7 @@ struct PsOrbitInput {
     s4_binding_ruling: Option<String>,
     repo_skeleton_summary: Option<String>,
     upstream_delta_skeletons: Option<String>,
+    l5_pt_directives: Option<String>,
 }
 
 fn evaluate_ps_particle_tier_selection(
@@ -7800,11 +8527,11 @@ mod tests {
         let snap = load_run_snapshot(&cfg.data_dir, preallocated_id).unwrap();
         assert_eq!(snap.status, "aborted");
 
-        // Cerebro recorded the Episodic abort trace under `hadron:s5:shared`
+        // Cerebro recorded the Episodic abort trace under `hadron:cortex:shared` (`D24`)
         let mems = memory.memories.lock().unwrap();
         assert!(
             mems.iter().any(|(scope, kind, body)| {
-                scope == "hadron:s5:shared"
+                scope == "hadron:cortex:shared"
                     && *kind == CerebroMemoryType::Episodic
                     && body.contains("P6 manual beam dump")
             }),
@@ -9205,5 +9932,451 @@ mod tests {
             }
         }
         assert!(local_impulses >= 4 && cloud_impulses >= 3);
+    }
+
+    type RecordedCortexWrite = (String, Option<f32>, CerebroMemoryType, String);
+    type RecordedCortexAssoc = (String, String, String, f32, String);
+
+    #[derive(Default)]
+    struct D24CortexSimMemory {
+        shared_writes: Mutex<Vec<RecordedCortexWrite>>,
+        private_writes: Mutex<Vec<RecordedCortexWrite>>,
+        episode_steps: Mutex<Vec<(String, String)>>,
+        episode_ended: Mutex<Option<String>>,
+        associations: Mutex<Vec<RecordedCortexAssoc>>,
+        outcomes: Mutex<Vec<(String, bool)>>,
+        schemas_created: Mutex<Vec<(String, Vec<String>)>>,
+        dreams: Mutex<Vec<(Option<String>, usize)>>,
+    }
+
+    #[async_trait]
+    impl MemoryPort for D24CortexSimMemory {
+        async fn bootstrap_session(&self, _q: &str, _a: &str) -> Result<String> {
+            Ok(concat!(
+                "## Skills (distilled competence)\n",
+                "- Prefer saturating arithmetic in Rust u32 contracts\n\n",
+                "## Critical alerts (BTSP / RPE)\n",
+                "- [BTSP] [lang:rust] Avoid unchecked `+` on adversarial boundary u32 inputs\n",
+                "- [BTSP] [lang:typescript] Always write `import type` under Node 22 ESM\n\n",
+                "## Relevant procedures\n",
+                "- [lang:rust] Replace `+` with `.saturating_add(...)`\n",
+                "- [lang:typescript] Explicit `.ts` import extensions required\n"
+            )
+            .to_string())
+        }
+
+        async fn remember(&self, req: RememberRequest) -> Result<String> {
+            let out = self.remember_with_outcome(req).await?;
+            Ok(out.id)
+        }
+
+        async fn remember_with_outcome(&self, req: RememberRequest) -> Result<RememberOutcome> {
+            let (agent, vis) = req.scope.wire_agent_and_visibility();
+            let is_anomaly = req.content.contains("CRITICAL ANOMALY");
+            let id = format!("mem_{}", Uuid::new_v4().simple());
+            if vis == "shared" {
+                self.shared_writes.lock().unwrap().push((
+                    agent,
+                    req.salience,
+                    req.memory_type,
+                    req.content,
+                ));
+            } else {
+                self.private_writes.lock().unwrap().push((
+                    agent,
+                    req.salience,
+                    req.memory_type,
+                    req.content,
+                ));
+            }
+            Ok(RememberOutcome {
+                id,
+                layer: if is_anomaly && req.salience.is_none() {
+                    "long_term".to_string()
+                } else {
+                    "working".to_string()
+                },
+                salience: req.salience.unwrap_or(0.85),
+                jepa_prediction_error: is_anomaly.then_some(0.74),
+                jepa_surprise_z: is_anomaly.then_some(3.15),
+                btsp_plateau: is_anomaly && req.salience.is_none(),
+            })
+        }
+
+        async fn recall(&self, _q: RecallQuery) -> Result<Vec<RecalledMemory>> {
+            Ok(Vec::new())
+        }
+
+        async fn find_relevant_procedures(
+            &self,
+            query: crate::ports::ProcedureQuery,
+        ) -> Result<Vec<RecalledMemory>> {
+            let candidates = vec![
+                RecalledMemory {
+                    id: "proc_rust_bad".to_string(),
+                    content: "[lang:rust] Stale repair hint".to_string(),
+                    memory_type: CerebroMemoryType::Procedural,
+                    score: 0.80,
+                    tags: vec![
+                        "hadron:repair".to_string(),
+                        "lang:rust".to_string(),
+                        "diag:test:test-fail".to_string(),
+                    ],
+                    is_skill_champion: true,
+                    btsp_plateau: false,
+                    rpe_alert: false,
+                    last_rpe: None,
+                },
+                RecalledMemory {
+                    id: "proc_ts_foreign".to_string(),
+                    content: "[lang:typescript] Foreign TS import type fix".to_string(),
+                    memory_type: CerebroMemoryType::Procedural,
+                    score: 0.99,
+                    tags: vec!["hadron:repair".to_string(), "lang:typescript".to_string()],
+                    is_skill_champion: true,
+                    btsp_plateau: false,
+                    rpe_alert: false,
+                    last_rpe: None,
+                },
+            ];
+            Ok(crate::ports::filter_and_rank_procedures_for_language(
+                candidates,
+                query.target_language,
+                query.limit,
+            ))
+        }
+
+        async fn find_matching_schemas(&self, query: SchemaQuery) -> Result<Vec<RecalledMemory>> {
+            let candidates = vec![
+                RecalledMemory {
+                    id: "schema_rust_1".to_string(),
+                    content: "[lang:rust] Trait methods should specify overflow semantics"
+                        .to_string(),
+                    memory_type: CerebroMemoryType::Schematic,
+                    score: 0.88,
+                    tags: vec!["hadron:schema".to_string(), "lang:rust".to_string()],
+                    ..Default::default()
+                },
+                RecalledMemory {
+                    id: "schema_ts_1".to_string(),
+                    content: "[lang:typescript] Foreign TS schema".to_string(),
+                    memory_type: CerebroMemoryType::Schematic,
+                    score: 0.95,
+                    tags: vec!["hadron:schema".to_string(), "lang:typescript".to_string()],
+                    ..Default::default()
+                },
+            ];
+            Ok(crate::ports::filter_schemas_for_language(
+                candidates,
+                query.target_language,
+                query.limit,
+            ))
+        }
+
+        async fn store_repair_skill(&self, _req: StoreSkillRequest) -> Result<String> {
+            Ok("proc_rust_win".to_string())
+        }
+
+        async fn record_skill_outcome(&self, procedure_id: &str, won: bool) -> Result<()> {
+            self.outcomes
+                .lock()
+                .unwrap()
+                .push((procedure_id.to_string(), won));
+            Ok(())
+        }
+
+        async fn associate_memories(
+            &self,
+            source_id: &str,
+            target_id: &str,
+            link_type: &str,
+            weight: f32,
+            agent_id: &str,
+        ) -> Result<()> {
+            self.associations.lock().unwrap().push((
+                source_id.to_string(),
+                target_id.to_string(),
+                link_type.to_string(),
+                weight,
+                agent_id.to_string(),
+            ));
+            Ok(())
+        }
+
+        async fn episode_start(&self, _title: &str, agent_id: &str) -> Result<String> {
+            assert_eq!(agent_id, HADRON_CORTEX_AGENT_ID);
+            Ok("ep_d24_1".to_string())
+        }
+
+        async fn episode_add_step(
+            &self,
+            episode_id: &str,
+            description: &str,
+            memory_id: Option<&str>,
+            agent_id: &str,
+        ) -> Result<u32> {
+            assert_eq!(episode_id, "ep_d24_1");
+            assert_eq!(agent_id, HADRON_CORTEX_AGENT_ID);
+            let mut guard = self.episode_steps.lock().unwrap();
+            guard.push((
+                description.to_string(),
+                memory_id.unwrap_or_default().to_string(),
+            ));
+            Ok(guard.len() as u32)
+        }
+
+        async fn episode_end(
+            &self,
+            episode_id: &str,
+            summary: Option<&str>,
+            agent_id: &str,
+        ) -> Result<()> {
+            assert_eq!(episode_id, "ep_d24_1");
+            assert_eq!(agent_id, HADRON_CORTEX_AGENT_ID);
+            *self.episode_ended.lock().unwrap() = summary.map(str::to_string);
+            Ok(())
+        }
+
+        async fn create_schema(&self, req: CreateSchemaRequest) -> Result<String> {
+            self.schemas_created
+                .lock()
+                .unwrap()
+                .push((req.content, req.tags));
+            Ok("schema_distilled_1".to_string())
+        }
+
+        async fn ingest_reference_file(&self, _p: &Path, _t: Vec<String>) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn trigger_dream(&self, agent_id: Option<&str>) -> Result<DreamReport> {
+            self.trigger_dream_with_budget(agent_id, 10).await
+        }
+
+        async fn trigger_dream_with_budget(
+            &self,
+            agent_id: Option<&str>,
+            max_llm_calls: usize,
+        ) -> Result<DreamReport> {
+            self.dreams
+                .lock()
+                .unwrap()
+                .push((agent_id.map(str::to_string), max_llm_calls));
+            Ok(DreamReport {
+                summary: "micro-dream ok".to_string(),
+                consolidated_count: 4,
+                jepa_steps: 3,
+                jepa_pairs_trained: 10,
+                jepa_loss: Some(1.42),
+                cerebellum_steps: 2,
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct D24TwoStepHealerSimLlm {
+        sps_heals: std::sync::atomic::AtomicU32,
+        linac_saw_it: std::sync::atomic::AtomicBool,
+        lhc_saw_it: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl LlmPort for D24TwoStepHealerSimLlm {
+        async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+            Ok(Vec::new())
+        }
+
+        async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+            match ctx.role {
+                ModelRole::SpecArchitect => {
+                    let it = ctx.l5_it_context.as_deref().unwrap_or("");
+                    assert!(
+                        it.contains("Prefer saturating arithmetic")
+                            && it.contains("schema_rust_1")
+                            && !it.contains("schema_ts_1"),
+                        "Linac must receive Rust IT context + Rust schema and exclude foreign TS schema, got: {it}"
+                    );
+                    assert!(
+                        ctx.l5_pt_directives.is_none(),
+                        "Linac must not receive raw PT effector directives"
+                    );
+                    self.linac_saw_it
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    SimLlm.execute_rf_impulse(ctx).await
+                }
+                ModelRole::MatterCoder | ModelRole::AntimatterFalsifier => {
+                    let pt = ctx.l5_pt_directives.as_deref().unwrap_or("");
+                    assert!(
+                        pt.contains("[lang:rust]") && !pt.contains("[lang:typescript]"),
+                        "PS effector prompts must receive language-firewalled PT directives without foreign TS bullets, got: {pt}"
+                    );
+                    assert!(ctx.l5_it_context.is_none());
+                    SimLlm.execute_rf_impulse(ctx).await
+                }
+                ModelRole::Healer => {
+                    let pt = ctx.l5_pt_directives.as_deref().unwrap_or("");
+                    assert!(pt.contains("[lang:rust]") && !pt.contains("[lang:typescript]"));
+                    assert!(
+                        ctx.recalled_memories
+                            .iter()
+                            .any(|m| m.id == "proc_rust_bad")
+                            && !ctx
+                                .recalled_memories
+                                .iter()
+                                .any(|m| m.id == "proc_ts_foreign"),
+                        "SPS Healer must receive language-firewalled Rust PT procedures only"
+                    );
+                    let attempt = self
+                        .sps_heals
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if attempt == 0 {
+                        // Attempt 1 fails to resolve `BUGGY_V1` -> triggers negative RPE (`false`) on `proc_rust_bad`!
+                        Ok(RfImpulseResponse {
+                            summary: "Applied stale add+2 repair".to_string(),
+                            files: vec![FileMutation {
+                                path: PathBuf::from("src/impl_mod.rs"),
+                                content:
+                                    "pub fn add(a: u32, b: u32) -> u32 { a + b + 2 } // BUGGY_V1"
+                                        .to_string(),
+                            }],
+                            delete_files: Vec::new(),
+                            bunch_plan: None,
+                            applied_skill_id: None,
+                            contract_amendment_requested: None,
+                            contract_compliant: false,
+                            tokens_used: 180,
+                        })
+                    } else {
+                        SimLlm.execute_rf_impulse(ctx).await
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+
+        async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict> {
+            let it = req.l5_it_context.as_deref().unwrap_or("");
+            assert!(
+                it.contains("Prefer saturating arithmetic") && it.contains("schema_rust_1"),
+                "LHC CoherenceCritic must receive IT architectural context"
+            );
+            self.lhc_saw_it
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            SimLlm.evaluate_coherence(req).await
+        }
+    }
+
+    #[tokio::test]
+    async fn d24_layer5_it_pt_routing_bidirectional_rpe_causal_episode_and_zero_cost_micro_dream_work()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = HadronConfig {
+            data_dir: tmp.path().join("hadron_data"),
+            ..Default::default()
+        };
+
+        let memory = Arc::new(D24CortexSimMemory::default());
+        let sandbox = Arc::new(SimSandbox);
+        let llm = Arc::new(D24TwoStepHealerSimLlm::default());
+        let bus = Arc::new(BroadcastEventBus::default());
+        let mut rx = bus.subscribe();
+
+        let coord = OrganismCoordinator::new(cfg, memory.clone(), sandbox, llm.clone(), bus);
+        let rep = coord
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Build saturating u32 adder with D24 Layer-5 cognition".into(),
+                workspace_path: tmp.path().join("ws"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
+                focus_paths: Vec::new(),
+                reaction: None,
+            })
+            .await
+            .unwrap();
+        assert!(rep.extracted);
+        assert!(llm.linac_saw_it.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(llm.lhc_saw_it.load(std::sync::atomic::Ordering::SeqCst));
+
+        // 1. Four-identity D3 & BTSP salience contract:
+        //    - Every Shared write uses `"hadron:cortex"` and `salience == None` (never leaking raw `BUGGY_V1` / `HEALED_V2` source!)
+        //    - Every Private beam write uses `"hadron:matter:*"` / `"hadron:antimatter:*"` and `salience == Some(0.25)`
+        {
+            let shared = memory.shared_writes.lock().unwrap();
+            assert!(!shared.is_empty());
+            for (agent, sal, _kind, body) in shared.iter() {
+                assert_eq!(agent, HADRON_CORTEX_AGENT_ID);
+                assert_eq!(
+                    *sal, None,
+                    "shared hadron:cortex writes must leave salience: None for BTSP"
+                );
+                assert!(
+                    !body.contains("BUGGY_V1") && !body.contains("HEALED_V2"),
+                    "shared hadron:cortex steps must remain 100% D3-clean, got: {body}"
+                );
+            }
+            let private = memory.private_writes.lock().unwrap();
+            assert!(!private.is_empty());
+            for (agent, sal, _kind, _body) in private.iter() {
+                assert!(
+                    agent.starts_with("hadron:matter:") || agent.starts_with("hadron:antimatter:")
+                );
+                assert_eq!(*sal, Some(0.25));
+            }
+        }
+
+        // 2. Bidirectional `cerebellum_v1` RPE supervision:
+        //    Attempt 1 failed -> penalized `("proc_rust_bad", false)`
+        //    Attempt 2 succeeded -> minted & rewarded `("proc_rust_win", true)`
+        assert_eq!(
+            *memory.outcomes.lock().unwrap(),
+            vec![
+                ("proc_rust_bad".to_string(), false),
+                ("proc_rust_win".to_string(), true),
+            ]
+        );
+
+        // 3. `>= 8`-step causal episode spine (`MIN_TRAIN_PAIRS = 8` readiness in 1 run) + LHC schema + `$0` micro-dream:
+        let steps = memory.episode_steps.lock().unwrap().clone();
+        assert!(
+            steps.len() >= 9,
+            "expected >= 9 causal episode steps (>= 8 pairs) in 1 run, got {}: {steps:?}",
+            steps.len()
+        );
+        assert!(memory.episode_ended.lock().unwrap().is_some());
+        assert!(memory.associations.lock().unwrap().len() >= 7);
+
+        let schemas = memory.schemas_created.lock().unwrap().clone();
+        assert_eq!(schemas.len(), 1);
+        assert!(schemas[0].1.contains(&"lang:rust".to_string()));
+
+        assert_eq!(
+            *memory.dreams.lock().unwrap(),
+            vec![(Some(HADRON_DREAM_AGENT_ID.to_string()), 0)],
+            "post-extraction auto_micro_dream must run under hadron:dream with $0 max_llm_calls = 0"
+        );
+
+        let mut saw_btsp_event = false;
+        let mut saw_micro_dream_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let HadronEvent::CerebroActivity { op, .. } = ev {
+                if op == "btsp_plateau" {
+                    saw_btsp_event = true;
+                } else if op == "micro_dream" {
+                    saw_micro_dream_event = true;
+                }
+            }
+        }
+        assert!(
+            saw_btsp_event,
+            "expected btsp_plateau CerebroActivity event"
+        );
+        assert!(
+            saw_micro_dream_event,
+            "expected micro_dream CerebroActivity event before RunCompleted"
+        );
     }
 }

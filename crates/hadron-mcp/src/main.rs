@@ -915,14 +915,12 @@ async fn handle_abort(state: &ServerState, id: &Value, args: &Value) -> Value {
         episodic_recorded = adapter
             .remember(RememberRequest {
                 content: format!(
-                    "Run {run_id} aborted via hadron_abort: {note} (task: '{task_desc}')"
+                    "CRITICAL ANOMALY: Run {run_id} aborted via hadron_abort: {note} (task: '{task_desc}')!"
                 ),
                 memory_type: CerebroMemoryType::Episodic,
-                salience: Some(0.85),
+                salience: None,
                 tags: vec!["hadron:abort".to_string(), "hadron:p6_dump".to_string()],
-                scope: MemoryScope::Shared {
-                    role_agent_id: "hadron:s5".to_string(),
-                },
+                scope: MemoryScope::shared_cortex(),
                 link_to_ids: Vec::new(),
             })
             .await
@@ -1122,7 +1120,11 @@ async fn handle_collide_verify(state: &ServerState, id: &Value, args: &Value) ->
 }
 
 async fn handle_dream(state: &ServerState, id: &Value, args: &Value) -> Value {
-    let agent_id = args["agent_id"].as_str();
+    let agent_id = args["agent_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(Some(hadron_core::HADRON_DREAM_AGENT_ID));
     let adapter = match build_memory_adapter(&state.config) {
         Ok(a) => a,
         Err(e) => return tool_err(id, e.to_string()),

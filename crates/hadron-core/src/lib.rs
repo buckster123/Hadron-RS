@@ -56,6 +56,12 @@ pub use hud::{
     ActiveBeamStation, HudBunchAssignment, HudFeedEntry, HudFeedKind, HudParticleRow, HudRunPhase,
     HudState,
 };
+pub use immune::{
+    HealingRemodelingReport, PolyglotFailureNiche, compute_failure_fingerprint,
+    compute_polyglot_failure_niche, diagnostic_level_slug, normalize_diagnostic_code,
+    recall_immune_remedies, recall_immune_remedies_for_language, record_healing_remodeling,
+    record_polyglot_healing_remodeling,
+};
 pub use leaderboard::{
     LeaderboardRow, RunLeaderboard, build_run_leaderboard, load_dossiers_from_runs_dir,
 };
