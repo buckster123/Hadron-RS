@@ -10,7 +10,7 @@ description: "Project operating charter for Hadron-RS — locked decisions, 9-cr
 
 Bootstrapped `2026-12-19` from `~/Projects/Launchpad-RS/`. Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
-**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D23`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
+**Read [`docs/CHARTER.md`](docs/CHARTER.md) before any non-trivial change — its decisions log (`D1`–`D24`) is binding.** Amend it with a dated entry when a decision changes, never silently. Where the charter and this file disagree, the charter wins.
 
 Siblings: `../CerebroCortex-RS` (external cognitive substrate via `hadron-cerebro`, never forked) · `../ApexOS-RS` (downstream `/etc/agentd/plugins.toml` plugin host).
 
@@ -33,17 +33,17 @@ crates/
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
 config/hadron.default.toml
 ARCHITECTURE.md     # v1.0.0 cybernetic physics, VSM S1-S5, cno_cycle & benchmark reference
-docs/CHARTER.md     # Binding decisions D1-D23, scope fence, phase gates
-docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle, Observatory, Bench, Polyglot)
+docs/CHARTER.md     # Binding decisions D1-D24, scope fence, phase gates
+docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle, Observatory, Bench, Polyglot, JEPA/L5)
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching a subsystem
-BACKLOG.md          # Slice ledger S0-S38 + post-v1.1 parking
+BACKLOG.md          # Slice ledger S0-S42 + post-v1.2 parking
 ```
 
 ---
 
 ## 2. Locked Decisions
 
-Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D23` holds full rationale):
+Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D24` holds full rationale):
 
 - **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.97+`), single 9-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
 - **Deterministic Physics, Bounded RF Impulses (`D2`):** `S2`, `S3`, `S3*`, `P3`/`P7` Collimator, `P6` Beam Dump, and `petgraph` morphogens use **zero LLM calls**. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
@@ -62,6 +62,7 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D23` holds full rationa
 - **3D GPU Synchrotron Collider Observatory (`D20`):** Projects `HudState` into pure-Rust 3D stepped coaxial wavefront kinematics (`SceneSnapshot` + `render_scene_svg` in `hadron-core::observatory`), served by `crates/hadron-viz` (`hadron viz` on default `127.0.0.1:7520`, embedded airgapped WebGPU $\rightarrow$ WebGL2 fallback 3D SPA + live SSE + `resvg` `--dump-png`).
 - **Per-Tier Hybrid Multi-Provider Routing, `cno_cycle` & `hadron bench` Matrix Lab (`D21`, `D21.1`, `D22`):** Binds `[llm.pools.<name>]` (`locality: Cloud | Local`, per-pool `max_concurrent` semaphores, normalized `/v1`/`/v1beta` `base_url`, shared `Retry-After`/`RetryInfo.retryDelay` `429` `cooldown_until`) to `[topology.elements.<tier>]` (`Slug` or `{ pool, model, temperature, max_output_tokens, reasoning_effort }`) and `cno_cycle` (`hybrid_oxygen`: `Carbon` `Linac`/Coulomb + local `Hydrogen` `ps_matter` + cloud `Helium` `ps_antimatter` + optional `[topology.roles]`), streams `OpenAiCompatSse` (`180s` idle / `900s` ceiling + leading `<think>`/fence stripping + `ApexRouter` health filtering), runs parallel `5s` `t = 0` `/models` pre-flight across reachable pools, tracks `Cloud`/`Local` token offload + extracted-only `FleetDigest` metrics, and executes isolated `/tmp/hadron-bench-*` matrix evaluations via `hadron bench`.
 - **Polyglot `ToolchainDriver` & 100% Pure-Rust `S3*` Auditors (`D23`):** Decouples `RfqIndexer`, `Collimator`, `Detector`, `S3*` AST auditing, shadow-free cytokinesis (`Rust` `src/<stem>/<child>.rs`, `TS` `src/<stem>/<child>.ts`, `Python` `src/<pkg>/_<stem>/<child>.py`), and `PromptLanguageProfile` behind `LanguageKind::{Rust, TypeScript, Python, Go}`, `ToolchainDriver`, and `LanguageAstAuditor` with zero C linking (`syn`, `oxc_*`, `ruff_python_*`), canonicalized `.venv`/`node_modules` RO `Landlock` symlinks, mixed-language `[workspace.polyglot]` wavefronts, and `hadron doctor` polyglot probing.
+- **`CerebroCortex-RS` Micro-JEPA, Cortical Layer-5 `IT`/`PT` & BTSP/RPE Coupling (`D24`):** Enforces 4-identity `D3` & trajectory isolation (`hadron:matter:<bunch>` / `hadron:antimatter:<bunch>` `Private` `salience=0.25`; `hadron:cortex` `Shared`-only `salience=None` BTSP anomalies, causal `episode_*` spine, & bidirectional `cerebellum_v1` `Win`/`Loss` RPE; `hadron:dream` mandatory on `$0` `max_llm_calls=0` `dream_run`), routes `IT` schemas (`lang:<slug>` / `lang:polyglot`) to `Linac`/`System 4`/`LHC` and language-firewalled `PT` directives (`find_relevant_procedures`) to `PS`/`SPS`, surfaces `JEPA`/`L5` telemetry in `HudState`/`hadron top`/`RunDossier`, and benchmarks cognitive lift via `hadron bench` `episode_chain`.
 
 ---
 
@@ -110,10 +111,10 @@ All builder Cerebro calls in this repo use **`agent_id="HADRON"`**:
 | File | Load when working on |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **`v1.0.0` cybernetic physics, VSM `S1–S5`, `cno_cycle`, wavefronts & empirical benchmarks** |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D23`, scope fence, phase gates** |
-| [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow, Observatory, Bench, Polyglot |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D24`, scope fence, phase gates** |
+| [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow, Observatory, Bench, Polyglot, JEPA/L5 |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
-| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S38` and post-`v1.1` parking |
+| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S42` and post-`v1.2` parking |
 | [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, domain models |
 | [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | VSM `S1–S5`, `S3*` AST audit rules, Morphogens, Landlock worktrees |
 | [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | `MemoryPort`, CLI commands, MCP tools (`ApexOS-RS`), ACP integration |

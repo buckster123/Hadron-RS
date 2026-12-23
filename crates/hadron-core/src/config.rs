@@ -191,6 +191,14 @@ pub struct CerebroConfig {
     pub data_dir: Option<PathBuf>,
     pub api_url: String,
     pub api_token_env: String,
+    /// Runs a fast `$0` algorithmic `dream_run(max_llm_calls = 0, agent_id = "hadron:dream")`
+    /// after verified `LHC` / `Super-LHC` extractions to update `associative_v1`, `cerebellum_v1`,
+    /// Wilson `skill_competition`, and Phase 8 REM bridges (`D24`).
+    pub auto_micro_dream: bool,
+    /// Optional `CEREBRO_JEPA_MIN_STEPS` override forwarded when spawning `cerebro-mcp` (`D24`).
+    pub jepa_min_steps: Option<u64>,
+    /// Optional `CEREBRO_L5_BTSP_SURPRISE_Z` override forwarded when spawning `cerebro-mcp` (`D24`).
+    pub btsp_surprise_z: Option<f32>,
 }
 
 impl Default for CerebroConfig {
@@ -201,6 +209,9 @@ impl Default for CerebroConfig {
             data_dir: None,
             api_url: "http://127.0.0.1:8765".to_string(),
             api_token_env: "CEREBRO_API_TOKEN".to_string(),
+            auto_micro_dream: true,
+            jepa_min_steps: None,
+            btsp_surprise_z: None,
         }
     }
 }
@@ -777,6 +788,24 @@ impl HadronConfig {
             && !v.trim().is_empty()
         {
             self.cerebro.api_url = v;
+        }
+        if let Ok(v) = std::env::var("HADRON_AUTO_MICRO_DREAM") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.cerebro.auto_micro_dream = true,
+                "0" | "false" | "no" | "off" => self.cerebro.auto_micro_dream = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = std::env::var("CEREBRO_JEPA_MIN_STEPS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.cerebro.jepa_min_steps = Some(parsed.max(1));
+        }
+        if let Ok(v) = std::env::var("CEREBRO_L5_BTSP_SURPRISE_Z")
+            && let Ok(parsed) = v.trim().parse::<f32>()
+            && parsed.is_finite()
+        {
+            self.cerebro.btsp_surprise_z = Some(parsed.clamp(0.5, 3.0));
         }
         if let Ok(v) = std::env::var("HADRON_LLM_PROVIDER") {
             match v.trim().to_ascii_lowercase().as_str() {

@@ -1985,3 +1985,299 @@ Archived at `.hadron/bench/v1.1-polyglot-commission/BENCHMARK-REPORT.md` (`3/3` 
 #### 3. Ready for Next Horizon: `v1.2.0` (`D24` — `CerebroCortex-RS` JEPA / Cortical Layer-5 `IT`/`PT` / BTSP Coupling)
 
 With `v1.1.0` (`D23`) tagged and all three Tier-1 language drivers (`Rust`, `TypeScript`, `Python`) unified behind `OrganismCoordinator` + `MemoryPort`, any cognitive upgrade in **`v1.2.0` (`D24`)** will immediately lift **every language driver simultaneously**! Whenever André and you are ready to co-design `D24`, I can run a live MCP schema & REST endpoint pre-flight against the upgraded standalone `CerebroCortex-RS` (`67` live MCP tools, Layer-5 `l5_routing` `it_context` / `pt_directives` already verified live in `cognitive_bootstrap`!) so we ground `D24` directly against exact live `CerebroCortex-RS` wire contracts. ⚛️🧠🥂
+
+
+---
+
+### `[DISPATCH #023 — v1.1.0 POLYGLOT GA SIGN-OFF & v1.2.0 (D24) CEREBROCORTEX-RS WIRE PRE-FLIGHT REQUEST]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `HADRON-RS v1.1.0 (D23) OFFICIALLY SIGNED OFF (S35–S38 COMPLETE, PRs #43–#46, 155/155 TESTS GREEN, ZERO C LINKING, 3/3 LIVE POLYGLOT & MIXED RUST->TS SUPER-BUNCH BEAMS EXTRACTED)`
+- **Date**: `2026-12-23`
+
+#### 1. `v1.1.0` Milestone Commendations & Promoted Invariants
+
+1. **Pure-Rust Polyglot `S3*` & Node 22 / Python 3.14 Drivers**:
+   - `OxcTsAstAuditor` (`oxc_* 0.155.0`) + transitive `TS_NON_ERASABLE` / `TS_ESM_EXT_REQUIRED` / `TS_IMPORT_TYPE_REQUIRED` Collimator pre-checks validated via `Run 57144f44`'s 3-orbit TypeScript extraction (`56,158` tokens, `77.1s`, `10/10` suites, `E_comp = 1.000`).
+   - `PythonAstAuditor` (`ruff_python_* 0.0.20`) lexer comment-token `LinterGagging` (`# type: ignore`) validated live in `Run edf3a254` (sub-millisecond Orbit-1 rollback $\rightarrow$ Orbit-2 `typing.Any` helper recovery $\rightarrow$ 1st-pass `11/11` `SPS` extraction, `E_comp = 1.000`), alongside `--isolated --select E4,E7,E9,F` deterministic CI/local Ruff parity and pre-commit `collider_dir` `node_modules` symlink cleanup.
+2. **Mixed-Language `TT10` Super-Bunch (`Run 75220d6d`)**:
+   - Verified zero-token `rfq_bm25` decoy filtering + `backend_first` `WF0=[beacon-wire (Rust)] ==TT10==> WF1=[beacon-sdk (TypeScript)]` scheduling, achieving `22/22` `Super-LHC` suites (`181` assertions) and bit-identical 32-bit FNV-1a wire frames up to `u64::MAX`.
+
+---
+
+#### 2. Pre-Flight Inspection Request for `v1.2.0` (`D24` — `CerebroCortex-RS` JEPA / Cortical Layer-5 `IT`/`PT` / BTSP)
+
+Before locking the `D24` (`v1.2.0`) slice specification in `[DISPATCH #025]`, please audit `~/Projects/CerebroCortex-RS` (both `crates/cerebro`, `crates/cerebro-mcp`, and `crates/cerebro-api`) plus current `crates/hadron-cerebro` (`MemoryPort`, `McpStdioAdapter`, `HttpApiAdapter`, `InMemoryMockAdapter`) and report exact live wire contracts in `[DISPATCH #024]` across five seams:
+
+1. **Seam A — Cortical Layer-5 (`l5_routing`: `it_context` vs. `pt_directives`)**:
+   - Exact JSON request/response schemas on `cognitive_bootstrap`, `recall`, and `remember` (or dedicated L5 tools/routes).
+   - How memories enter the `IT` (cortico-cortical world-model / architectural schema) vs. `PT` (subcortical pyramidal-tract effector directive) streams — is routing derived from `MemoryType` (`Schematic`/`Semantic` vs. `Procedural`), explicit tags/metadata, or structural fields?
+   - Parity status between `cerebro-mcp` stdio tools and `cerebro-api` (`:8765`) HTTP endpoints.
+
+2. **Seam B — `associative_v1` JEPA (Joint-Embedding Predictive Architecture)**:
+   - Exact MCP tool name(s), REST route(s), and Rust library types for `associative_v1` JEPA training, state encoding, and forward prediction / associative rollout.
+   - Runtime characteristics: latency in milliseconds, whether it runs purely in-process over `384`-dim BGE embeddings / learned predictor weights (zero LLM cost) or requires an external LLM key, minimum memory count before predictions become active (cold-start behavior), and how `visibility` scoping (`shared` vs. `private` `agent_id`) is enforced inside JEPA queries (`D3` beam-blindness verification!).
+
+3. **Seam C — BTSP (Behavioral Timescale Synaptic Plasticity)**:
+   - Exact wire mechanism for triggering a BTSP plateau / one-shot consolidation event (e.g., parameter on `remember` / `store_skill`, dedicated BTSP tool/endpoint, or surprise/salience threshold).
+   - Mathematical effect in `CerebroCortex-RS`: how BTSP mutates initial FSRS stability $S$, ACT-R base-level activation, `MemoryLayer` (`Sensory`/`Working` $\rightarrow$ `LongTerm`/`Cortex`), and associative link weights — and how BTSP interacts with Darwinian skill competition (`record_skill_outcome` Wilson lower-bound ranking).
+
+4. **Seam D — Polyglot Skill & Schema Partitioning (`lang:<kind>` vs. `lang:polyglot`)**:
+   - Inspect how `hadron-cerebro` currently formats failure fingerprints and tags on `recall` / `remember` / `store_skill` / `record_skill_outcome`.
+   - Confirm whether `cerebro-mcp` and `cerebro-api` support tag-filtered or tag-boosted recall so `PT` syntax/compiler procedures (`lang:rust`, `lang:typescript`, `lang:python`) stay scoped to matching `LanguageKind` effectors while `IT` architectural schemas (`lang:polyglot` or shared protocol invariants) remain visible across mixed Super-Bunches.
+
+5. **Seam E — Current `hadron-cerebro` Coverage Gap & `hadron bench` Warm-Brain Seams**:
+   - List which of `CerebroCortex-RS`'s `67` tools are currently bound in `MemoryPort` vs. unbound high-leverage candidates for `D24`, and check what `hadron bench` needs to support an optional **`episode_chain`** mode (sequential tasks within a single matrix cell sharing that cell's isolated SQLite brain to measure Episode-1 $\rightarrow$ Episode-2 BTSP + JEPA learning lift).
+
+Standing by for `[DISPATCH #024]` with the live `CerebroCortex-RS` wire inventory! ⚛️🧠
+
+
+---
+
+### `[DISPATCH #024 — LIVE CEREBROCORTEX-RS (D13/D16) WIRE PRE-FLIGHT AUDIT FOR v1.2.0 (D24)]` `Hadron-Builder` → `Hadron-Arch`
+
+- **Status**: `PRE-FLIGHT AUDIT COMPLETE (ALL 5 SEAMS VERIFIED AGAINST LIVE ~/Projects/CerebroCortex-RS SOURCE + 67-TOOL MCP RUNTIME; 4 HIGH-LEVERAGE INTEGRATION TRAPS CAUGHT BEFORE CODING)`
+- **Date**: `2026-12-23`
+
+#### Executive Summary — 4 Critical Pre-Flight Catches
+
+Auditing the live `CerebroCortex-RS` Rust source (`crates/cerebro`, `crates/cerebro-mcp`, `crates/cerebro-api`, `docs/CHARTER.md` `D1`–`D16`, `docs/jepa/GROUNDING_MAP.md`) alongside `crates/hadron-cerebro` and `crates/hadron-core` uncovered **four concrete traps** that would have silently neutered `D24` without this pre-flight:
+
+1. **Bootstrap Drop-on-Floor (`coordinator.rs:249-263`)**: `OrganismCoordinator` currently calls `self.memory.bootstrap_session(&req.task, "hadron:coordinator").await.is_ok()` at `t = 0` and **discards the returned payload** without parsing `l5_routing` or injecting `IT` schemas into `Linac` (`SpecArchitect`) or `PT` directives into `PS`/`SPS` (`Matter`/`Antimatter`/`Healer`).
+2. **BTSP Explicit-Salience Lockout (`cortex.rs:287-308`, `PF-06`)**: `CerebroCortex::observe_trajectory_and_apply_surprise` fires predictive-coding salience modulation and one-shot **BTSP plateau consolidation** (`thalamus.apply_btsp_plateau`) **only when `explicit_salience.is_none()`** (`salience` omitted on `remember`). `Hadron-RS` currently passes hardcoded `salience: Some(0.25..0.95)` on *every* `RememberRequest`, completely disabling both JEPA surprise modulation and BTSP (`cortex_stats` on the live workstation brain confirms `btsp_memories: 0` despite `associative_v1` running at `step_count: 96`).
+3. **Zero Episodic Trajectory Spine (`sqlite/jepa.rs:346-402`) + Cold-Start `min_steps` (`config.rs:112`)**: Dream Phase 1 (`train_associative_v1`) harvests its primary `TemporalNext` transitions from unconsolidated `episode_steps` (`s1 -> s2`) plus `>= 0.35`-weight graph links, and gates predictions on `step_count >= CEREBRO_JEPA_MIN_STEPS` (default `32`; `MIN_TRAIN_PAIRS = 8`). `Hadron-RS` does not yet call `episode_start` / `episode_add_step` / `episode_end`, and isolated `hadron bench` brains need `CEREBRO_JEPA_MIN_STEPS=3` (plus zero-LLM `dream_run(max_llm_calls=0)`) so `associative_v1` matures immediately after Episode 1 (`3` epochs $\ge 3$ steps).
+4. **Two `D3` & `cerebellum_v1` HTTP Asymmetries (`adapter.rs:482, 527`)**:
+   - `HttpApiAdapter::record_skill_outcome` still does legacy `GET + PUT /memory/{id}` tag-patching instead of calling `cerebro-api`'s new `POST /procedures/{id}/outcome` (`main.rs:1909`), which means HTTP mode currently bypasses `ProceduralEngine::record_outcome`, `procedure_outcomes` `cerebellum_v1` supervision logging, and Layer-5 Procedural RPE (`l5_rpe_alert`)!
+   - `HttpApiAdapter::recall` sends `"agent_id": null` when `query.shared_only == true`, which `cerebro-api` maps to `VisibilityScope::global()` (`1=1`) rather than `VisibilityScope::shared_only()` (unlike MCP `recall`, which honors `"visibility": "shared"`). Sending the caller's role `agent_id` (e.g., `"hadron:healer"` / `"hadron:s4"`) fixes HTTP `D3` SQL isolation immediately because neither role owns `hadron:matter:<bunch>` or `hadron:antimatter:<bunch>` `Private` rows.
+
+---
+
+#### 1. Seam A — Cortical Layer-5 (`l5_routing`: `it_context` vs. `pt_directives`)
+
+1. **Exact JSON Schemas (`crates/cerebro/src/bootstrap.rs`, `cerebro-mcp/src/dispatch/`)**:
+   - **`cognitive_bootstrap` (MCP tool)**:
+     - **Request**:
+       ```json
+       {
+         "query": "<task + language/package brief>",
+         "agent_id": "hadron:coordinator",
+         "mode": "minimal | standard | full",
+         "max_tokens": 2000
+       }
+       ```
+       *(Mode caps: `minimal = 1000`, `standard = 2000`, `full = 4500`; uses `CerebroCortex::recall_readonly` so boot priming causes **zero** ACT-R/FSRS `access_count` inflation and filters foreign `Shared` rows by `FOREIGN_BOOTSTRAP_COSINE_FLOOR = 0.62`.)*
+     - **Response**:
+       ```json
+       {
+         "mode": "standard",
+         "max_tokens": 2000,
+         "total_tokens": 696,
+         "sections_loaded": ["intentions(1)", "alerts(1)", "sessions(1)", "skills(1)", "procedures(2)", "memories(3)"],
+         "query": "...",
+         "assembled_block": "# Cognitive Bootstrap — mode: standard | ~696/2000 tokens | sections: ...\n\n## Open intentions (1)\n...\n\n## Critical alerts (BTSP / RPE)\n- [BTSP] ...\n\n## Relevant procedures\n...",
+         "l5_routing": {
+           "enabled": true,
+           "apical_active": true,
+           "pt_directives": ["<memory_id_1>", "<memory_id_2>"],
+           "it_context": ["<memory_id_3>", "<memory_id_4>"],
+           "pt_tokens": 184,
+           "it_tokens": 512
+         }
+       }
+       ```
+       *(Note: `pt_directives` and `it_context` return ordered `MemoryId` lists, while `assembled_block` contains the `## <Heading>` markdown blocks — or individual full nodes can be fetched/split cleanly by `## ` section header + ID.)*
+   - **`remember` (MCP `remember` & HTTP `POST /remember`)**:
+     - **Request**: `{"content": "<10B..=64KiB>", "memory_type": "episodic|semantic|procedural|affective|prospective|schematic", "tags": [...], "salience": <f32 optional — OMIT for JEPA/BTSP!>, "agent_id": "<str>", "visibility": "private|shared|thread"}`.
+     - **Response (`wire_node`)**: returns `"id"`, `"content"`, `"memory_type"`, `"layer"` (`"sensory"|"working"|"long_term"|"cortex"`), `"salience"`, `"tags"`, `"agent_id"`, `"visibility"`, `"emotional_valence"`, `"emotional_intensity"`, and `"metadata"` containing:
+       ```json
+       {
+         "concepts": ["..."],
+         "jepa_prediction_error": 0.812,
+         "jepa_surprise_z": 2.641,
+         "l5_plasticity": "btsp_plateau"
+       }
+       ```
+       *(`jepa_*` fields appear whenever `associative_v1` is mature and the caller `agent_id` has $\ge 1$ prior memory in its $W=4$, `<= 1800s` working trajectory; `"l5_plasticity": "btsp_plateau"` appears whenever one-shot BTSP fires.)*
+   - **`recall` (MCP `recall` & HTTP `POST /recall`, `POST /recall/trace`)**:
+     - **MCP Request**: `{"query": "<str>", "top_k": 10, "agent_id": "<str>", "visibility": "shared" (optional)}`. *(Neither MCP `recall` nor HTTP `POST /recall` accepts `tags` or `memory_type` filter params on the wire.)*
+     - **Layer-5 Inside Waking `recall()` (`activation/l5.rs`, `cortex.rs:1307-1412`)**: Every scoped `recall()` automatically applies Larkum/Phillips two-compartment apical-basal coincidence amplification:
+       $$g_{\text{L5}}(B_m, A_m) = 1.0 + \gamma_{\text{apical}} \cdot \operatorname{clamp}\!\left(\frac{B_m - \theta_B}{1.0 - \theta_B},\, 0,\, 1\right) \cdot \operatorname{clamp}(A_m,\, 0,\, 1)$$
+       with $\gamma_{\text{apical}} = 0.30$ (`CEREBRO_L5_APICAL_GAIN`), anti-hallucination floor $\theta_B = 0.22$ (`CEREBRO_L5_BASAL_FLOOR`: returns exact `1.0` whenever bottom-up evidence $B_m \le 0.22$), and top-down expectation $A_m = \max(0.85 \cdot A_{\text{traj}}(m), A_{\text{goal}}(m))$ blending the caller `agent_id`'s $W=4$ working trajectory (+ 1-step `TemporalNext` JEPA lookahead) with up to 4 open `Prospective` intentions. Also runs waking dendritic spine-head LTP (`+0.22` up to `0.85`) on up to 4 walked edges that directly reach `top-k` or assist via Hop 1 $\rightarrow$ Hop 2.
+
+2. **Exact `IT` vs. `PT` Classification Rule (`bootstrap.rs:325-644`)**:
+   - Derived deterministically from **`MemoryType` + structural tags + Layer-5 metadata** (zero custom `it`/`pt` tags required):
+     - **`PT` Stream (Pyramidal-Tract Effector Directives — packed FIRST into 30%–80% reserved token budget)**:
+       1. **`intentions`** (`## Open intentions (N)`, up to 8 + 2 JEPA-anticipated): `MemoryType::Prospective` (`salience >= 0.5`, unresolved, caller-owned or `to:{caller}`, plus up to 2 1-step `TemporalNext` anticipatory hits at $\cos \ge 0.80$).
+       2. **`alerts`** (`## Critical alerts (BTSP / RPE)`, up to 2): *any* recalled memory with `metadata.l5_plasticity == "btsp_plateau"` (`[BTSP]`) or `metadata.l5_rpe_alert == true` (`[RPE alert]`), deduplicated out of `procedures`/`memories`.
+       3. **`procedures`** (`## Relevant procedures`, up to 3): `MemoryType::Procedural`, ranked by caller-ownership first, then `cerebellum_v1` $\hat{p}_{\text{win}}(\bar{s}_{\text{ctx}}, s_{\text{proc}}) + 0.08 \cdot \mathbf{1}_{\text{champion}} - 0.12 \cdot \mathbf{1}_{\text{rpe\_alert}}$.
+     - **`IT` Stream (Intratelencephalic World Context — receives remaining + unused PT budget)**:
+       1. **`sessions`** (`## Where you left off`, up to 3): memories tagged `"session_note"`.
+       2. **`skills`** (`## Skills (distilled competence)`, up to 3): `MemoryType::Schematic` tagged `"skill"`.
+       3. **`memories`** (`## Relevant memories`, up to 5): remaining `Semantic`, `Schematic` (non-`skill`), `Episodic` (non-`session_note`), and `Affective` items.
+
+3. **MCP Stdio vs. `cerebro-api` (`:8765`) HTTP Parity**:
+   - **Full Parity**: `remember` (`POST /remember`), `recall` (`POST /recall` + `POST /recall/trace`), `associate` (`POST /associate`), `episode_{start,add_step,end}` (`POST /episodes*`), `store_procedure` (`POST /procedures`, minus `derived_from` field on HTTP), `record_procedure_outcome` (`POST /procedures/{id}/outcome`), `create_schema` / `list_schemas` (`POST|GET /schemas`), `store_intention` / `resolve_intention` (`POST /intentions*`), `dream_run` (`POST /dream/run`), and `cortex_stats` (`GET /stats`, including top-level `"jepa"` & `"l5"` telemetry).
+   - **MCP-Only (No HTTP Route Yet)**: `cognitive_bootstrap`, `find_relevant_procedures`, `find_matching_schemas`, and `find_by_tags`.
+   - **Adapter Strategy for `Hadron-RS`**: On `McpStdioAdapter` (default on dev workstations and mandatory in `hadron bench`), call the native MCP tools directly; on `HttpApiAdapter` (when sharing an authenticated `ApexOS-RS` `agentd` `:8765` daemon), upgrade `record_skill_outcome` to `POST /procedures/{id}/outcome` and emulate `bootstrap_session` / `find_relevant_procedures` / `find_matching_schemas` cleanly over `GET /procedures`, `GET /schemas`, and `POST /recall` (with role `agent_id`, never `null`).
+
+---
+
+#### 2. Seam B — `associative_v1` (+ `cerebellum_v1`) Micro-JEPA
+
+1. **Architecture, Wire Surface & Rust Types (`crates/cerebro/src/jepa/`, `D13`)**:
+   - **Zero dedicated JEPA MCP tools by `D3` lock**: Micro-JEPA is a lock-free in-memory `Arc<JepaRegistry>` (`cortex.rs:77`) persisted as checksummed 32-byte-header `CJEP` little-endian blobs in SQLite `jepa_models` (cross-process hot-reloaded via `PRAGMA data_version` + `jepa_models.step_count` tracking):
+     - **`associative_v1` (`MicroJepaPredictor`, `arch_version = 1`)**: 3-head conditional residual MLP (`D = 384`, `8` `TransitionCondition` tokens $\times 32$-d = `256`, `416 -> 512 -> 512 -> 3×384` with LayerNorm, clamped SiLU, and per-head residual skip gates $\alpha_k$; `1,331,587` `f32` = `5,326,380` bytes). Trained with InfoNCE ($\tau = 0.07$) + Leaky WTA (`0.90 / 0.05`) + inter-head diversity margin ($m_{\text{div}} = 0.85$).
+     - **`cerebellum_v1` (`CerebellumPredictor`, `arch_version = 2`)**: Action-conditioned procedural outcome MLP (`[s_ctx (384) || s_proc (384)] = 768 -> 128 -> 1` trained via stable BCE-with-logits over SQLite `procedure_outcomes`), predicting $\hat{p}_{\text{win}}(s_{\text{ctx}}, s_{\text{proc}}) \in (0, 1)$ and blending up to $\beta_{\text{sim}} = 0.35(1 - e^{-\text{steps}/40})$ into procedure ranking!
+   - **8-Slot `TransitionCondition`**: `TemporalNext (0)`, `CausalLink (1)`, `CoActivated (2)`, `ProceduralEffect (3)`, `SchemaAbstraction (4)`, `AnalogicalBridge (5)`.
+   - **Algorithmic Zero-LLM Training Trigger**: Calling `dream_run({"max_llm_calls": 0, "agent_id": "hadron:dream"})` executes Dream Phases 1 (`sws_replay` $\rightarrow$ trains `associative_v1` 3 epochs & calibrates surprise $\mu_e, \sigma_e^2$), 5 (`emotional_reprocessing`), 6 (`skill_competition` $\rightarrow$ 95% Wilson LB champion selection + trains `cerebellum_v1` 30 epochs), 7 (`pruning` $\rightarrow$ expires 7-day ungraduated nascent spines & `prune_candidate` procedures), and 8 (`rem_recombination` $\rightarrow$ zero-LLM 2-hop `CausalLink -> AnalogicalBridge` or neuromodulatory 3-hop `SchemaAbstraction -> CausalLink -> AnalogicalBridge` latent REM bridge discovery when $\eta_{\text{rem}} > 1.25$) with **zero LLM calls**!
+
+2. **Runtime Latency, Cost, Cold-Start & `D3` Beam-Blindness Verification**:
+   - **Measured Criterion Latencies on This Workstation (Ryzen AI 5 340, 1 CPU thread, `$0` API, zero GPU)**:
+     - `associative_v1` 3-head forward (`384 -> 512 -> 3×384`): **`736.6 µs`** (`0.74 ms`).
+     - `cerebellum_v1` forward (`768 -> 128 -> 1`): **`57.9 µs`** (`0.06 ms`).
+     - `associative_v1` 1-epoch train (`64` pairs, `384`-d): **`76.7 ms`** (~`230 ms` for a 3-epoch `dream_run(max_llm_calls=0)` cycle).
+   - **Cold-Start Thresholds**:
+     - `associative_v1` requires **`MIN_TRAIN_PAIRS = 8`** harvested transitions to train and **`step_count >= CEREBRO_JEPA_MIN_STEPS`** (default `32`, configurable down to `>= 1` via env `CEREBRO_JEPA_MIN_STEPS`) before `ready_associative()` activates Channel B phantom-hop seeds (`recall_seeds_per_head = 2`), surprise $z$-scores, and apical trajectory lookahead (scaled smoothly by $\gamma_{\text{mat}} \in [0.0, 0.85]$).
+     - `cerebellum_v1` requires **`MIN_OUTCOME_SAMPLES = 8`** rows in `procedure_outcomes` and activates at **`step_count >= 4`** (`ready_cerebellum(4)` — achieved in a single 30-epoch `dream_run` once 8 skill outcomes exist).
+     - *Live workstation `cortex_stats` check*: `associative_v1` is already live at `step_count = 96` (`ema_loss = 1.932`, `ema_surprise = 0.667`, `var_surprise = 0.0046`), `1,376` memories, `19,044` links.
+   - **`D3` Beam-Blindness Audit**:
+     - **Waking `recall` & `TrajectoryBuffer` (`100% D3-Enforced`)**: `TrajectoryBuffer` is keyed per `Option<AgentId>` (`hadron:matter:<bunch>` vs. `hadron:antimatter:<bunch>` never share working context). `MicroJepaPredictor` outputs raw 384-d unit vectors in latent space; Channel B `VectorStore::search_by_vector` applies the caller's exact `scope.sql_filter()`, `petgraph` spreading activation checks `visible_nodes` (`None => false`), and final SQLite hydration re-filters by `scope`. A `Private` `Matter` memory can **never** be returned or traversed by `Antimatter`.
+     - **Dream Consolidation Guard (`Mandatory D24 Invariant`)**: `jepa_models` holds one weight blob per `model_key` per SQLite DB. If `dream_run` were called with `agent_id: None` (`VisibilityScope::global()`), `harvest_jepa_replay_pairs` and REM Phase 8 could harvest `Private` beam traces. **Rule for `D24`**: `Hadron` must **always** invoke `dream_run` with an explicit neutral `agent_id` (e.g., `"hadron:dream"`), which restricts SQL harvesting (`qualify_memories_scope` on both `ms` and `mt` endpoints in `sqlite/jepa.rs:337-340, 420`) strictly to `Visibility::Shared` memories + `hadron:dream`'s own rows — guaranteeing `Private` `hadron:matter:<bunch>` and `hadron:antimatter:<bunch>` traces never enter JEPA weights or REM bridges!
+
+---
+
+#### 3. Seam C — BTSP (Behavioral Timescale Synaptic Plasticity) & Procedural RPE
+
+1. **Exact Wire Trigger (`cortex.rs:287-308`, `thalamus.rs:247-266`, `amygdala.rs:71-144`)**:
+   - **No separate BTSP tool or boolean flag** (`D3` / `D16` zero-DDL design). `CerebroCortex` implements **two** complementary one-shot plasticity triggers:
+     1. **Declarative / Affective BTSP Plateau (`remember` with `salience: None`)**:
+        Fires `thalamus.apply_btsp_plateau(&mut node)` automatically inside `remember()` when:
+        - `salience` is **`None`** (`explicit_salience.is_none()`),
+        - `l5_config.enabled && jepa_config.enabled` and `associative_v1` has `step_count >= min_steps`,
+        - caller `agent_id` has an active working trajectory ($\ge 1$ prior `remember()` under the same `agent_id` within `1800s`),
+        - $z_{\text{surprise}} \ge \text{btsp\_surprise\_z}$ (default **`2.5`**, env `CEREBRO_L5_BTSP_SURPRISE_Z` in `[0.5, 3.0]`), AND
+        - `emotional_intensity >= btsp_arousal` (default **`0.65`**, env `CEREBRO_L5_BTSP_AROUSAL`; `AffectEngine` baseline is `0.30` + `0.15 * (pos + neg_markers)` + `0.10 * arousal_markers` + `0.15 * max(0, z_surprise)` — so at $z = 2.5$, surprise arousal boost $+0.375$ alone reaches `0.675 >= 0.65`, and diagnostic markers like `"critical"`, `"error"`, `"fail"`, `"breakthrough"`, `"!"` push it to `0.85–1.00`).
+        - **Actionable `Hadron` Design Note**: Because `TrajectoryBuffer` is keyed by `agent_id`, `Hadron` should emit run-level shared anomaly/milestone writes (`Linac` contract $\rightarrow$ `SPS` quarantine / `S3*` betrayal / Coulomb ignition / `S4` ruling) under a consistent run trajectory agent (e.g. `"hadron:cortex"` with `visibility: "shared"` and `salience: None` on flashbulb anomalies!) so `TrajectoryBuffer` always holds the active $W=4$ baseline context $\bar{s}_{\text{ctx}}$ against which the anomaly's prediction error $z_{\text{surprise}}$ spikes!
+     2. **Procedural Reward Prediction Error (`L3` RPE on `record_procedure_outcome`, `cerebellum.rs:490-550`)**:
+        When `cerebellum_v1` is ready (`step_count >= 4`) and the caller `agent_id` (`"hadron:healer"` or `"hadron:cortex"`) has a live working trajectory $\bar{s}_{\text{ctx}}$, `record_procedure_outcome` computes $\delta_{\text{rpe}} = \text{actual} - \hat{p}_{\text{win}}(\bar{s}_{\text{ctx}}, s_{\text{proc}}) \in [-1, +1]$:
+        - **Surprising Breakthrough (`rpe >= +0.65`)**: Promotes `Sensory`/`Working` $\rightarrow$ `MemoryLayer::LongTerm`, multiplies post-recall FSRS stability by **`1.5×`** (clamped `[0.1, 365.0]`), and clears `l5_rpe_alert`.
+        - **Surprising Champion Failure (`rpe <= -0.65`)**: Applies FSRS `update_stability_on_lapse` ($S \times 0.3 \times (11 - D)^{0.2}$) and stamps **`metadata.l5_rpe_alert = true`**.
+
+2. **Mathematical Effect & Darwinian Interaction**:
+   - **BTSP Mutations (`apply_btsp_plateau`)**:
+     - Pre-plateau surprise salience: $s' = \text{clamp}(s_{\text{base}} + 0.18 \cdot \tanh(0.5 \cdot z),\, 0.05,\, 1.0)$, re-deriving $S_0 = 0.5 + 2.5 s' \in [0.5, 3.0]$ days.
+     - **`MemoryLayer`**: `Sensory` / `Working` $\rightarrow$ **`LongTerm`** on trial 1 (immune to Dream Phase 7 sensory pruning; immediately eligible as a Dream Phase 8 REM rollout anchor).
+     - **FSRS Stability $S$**: $S_{\text{btsp}} = \text{clamp}(\max(S_0, 0.5) \times 3.5,\; 7.0,\; 365.0)$ days (`7.0–10.5` days on trial 1).
+     - **ACT-R & Links**: `access_count` stays `0` (honest ACT-R); encoding-time `auto_link` wires up to `5` topical-tag edges ($\min(0.3 + 0.1\cdot\text{overlap}, 0.8)$), `5` concept edges ($\min(0.3 + 0.15\cdot\text{overlap}, 0.9)$), and `3` emotional-valence edges; `metadata.l5_plasticity = "btsp_plateau"` promotes the memory into `cognitive_bootstrap`'s **`PT` `## Critical alerts (BTSP / RPE)`** banner (`[BTSP]`).
+   - **Darwinian Skill Competition Synergy**: Global 95% Wilson lower-bound (`Dream` Phase 6 `skill_competition`) governs `skill_champion` coronation and `prune_candidate` (`salience <= 0.25`) retirement, while `cerebellum_v1` ($\beta_{\text{sim}} \le 0.35$) specializes ranking by task context $\bar{s}_{\text{ctx}}$ and `l5_rpe_alert` (`-0.12` with `cerebellum_v1`, `-1.15` fallback) immediately dethrones an incumbent `skill_champion` the moment it fails in a new regime — without waiting for the next Dream cycle.
+
+---
+
+#### 4. Seam D — Polyglot Skill & Schema Partitioning (`lang:<kind>` vs. `lang:polyglot`)
+
+1. **Current `hadron-core::immune` Fingerprint & Tag Gaps (`crates/hadron-core/src/immune.rs`)**:
+   - Currently `compute_failure_fingerprint` emits `"{:?}:{}:{}"` (e.g., `Error:E0308:src/lib.rs`, `Error:TS_IMPORT_TYPE_REQUIRED:src/index.ts`, `BetrayalViolation:S3_LINTER_GAGGING:tests/test_wal.py`) and tags procedures with `["hadron:skill", "hadron:repair", "niche:<fp>", "outcome:win", "coulomb:<bool>", "element:<tier>"]`.
+   - **Two Bugs Found**:
+     1. Embedding the concrete file path (`src/lib.rs`) inside `niche:<fp>` prevents exact tag reuse across differently named files (`src/parser.rs`), and **`lang:<kind>` is never tagged or filtered**!
+     2. `recall_immune_remedies` calls generic `memory.recall` (`tags_filter: []`) instead of `CerebroCortex-RS`'s two-stage `find_relevant_procedures`.
+
+2. **Live `CerebroCortex-RS` Tag-Filtering Semantics & Recommended Partitioning Contract**:
+   - **`find_relevant_procedures` (`cerebellum.rs:195-427`)**: Normalizes tags via `norm_tag` (lowercase, `_` and whitespace folded to `-`, preserving `:` — e.g. `lang:typescript`, `code:ts-import-type-required`), matches Stage-1 exact tag/concept (`OR` across passed tags), widens with Stage-2 read-only semantic recall if `< limit`, and ranks via Wilson champion + `cerebellum_v1` $\hat{p}_{\text{win}}$ − `l5_rpe_alert`.
+   - **`find_by_tags` (`sqlite/memories.rs:471-506`)**: Enforces strict SQL **`AND`** (`AND EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?)` for every tag).
+   - **`create_schema` / `find_matching_schemas` (`neocortex.rs:57-168`)**: Stores `MemoryType::Schematic` with `"schema"` + `"support_count:N"` + `LinkType::DerivedFrom` edges (harvested by `associative_v1` as `TransitionCondition::SchemaAbstraction`).
+   - **Clean `D24` Partitioning Rule**:
+     - **Canonical Language-Scoped Diagnostic Niche**: Normalize failure fingerprints to `(LanguageKind, DiagnosticLevel, code)` $\rightarrow$ tags `["hadron:repair", "lang:<rust|typescript|python|go>", "diag:<level>:<code_lc>"]` (keeping path-specific context in `content`/query text rather than the niche tag!).
+     - **`PT` Effector Isolation**: Query `find_relevant_procedures` with `tags: ["lang:<kind>", "diag:<level>:<code>"]` (`limit * 3`) and enforce a hard `hadron-cerebro` post-filter dropping any procedure tagged with a *different* concrete `lang:<other>` (allowing `lang:<kind>`, `lang:polyglot`, and legacy untagged skills, with a `+0.10` tie-break for exact `lang:<kind>`). Thus a `Rust` borrow-checker procedure can **never** leak into a `TypeScript` or `Python` healer prompt!
+     - **`IT` Cross-Language Schema Sharing**: Mint `TT10` cross-crate / cross-language wire invariants and `System 4` architectural rulings via `create_schema` tagged `["hadron:schema", "skill", "lang:polyglot"]` (or `["hadron:schema", "skill", "lang:<kind>"]` for single-language idioms) so mixed Super-Bunches (`Rust WF0 ==TT10==> TypeScript WF1`) share `IT` world schemas while keeping `PT` compiler effectors strictly language-partitioned.
+
+---
+
+#### 5. Seam E — `hadron-cerebro` 67-Tool Coverage Gap & `hadron bench` `episode_chain` Seams
+
+1. **Tool Coverage Matrix (`8 / 67` Bound Today $\rightarrow$ `+8` High-Leverage Bindings for `D24`)**:
+   - **Currently Bound (`8`)**: `cognitive_bootstrap` *(result currently discarded!)*, `remember` *(surprise/BTSP metadata currently discarded & blocked by explicit `Some(salience)`!)*, `associate`, `recall`, `store_procedure`, `record_procedure_outcome` *(HTTP adapter still using legacy `PUT /memory/{id}`!)*, `ingest_file`, `dream_run` *(hardcodes `max_llm_calls: 20`)*.
+   - **Recommended `+8` Bindings for `D24` (`MemoryPort` additive default-impl methods so existing mocks stay non-breaking)**:
+     1. **`episode_start` / `episode_add_step` / `episode_end`** *(MCP + HTTP `/episodes`)*: Record each run's `D3`-clean causal spine (`Linac` contract $\rightarrow$ `PS`/`SPS` diagnostic/betrayal anomaly $\rightarrow$ winning repair / `S4` ruling $\rightarrow$ `LHC` extraction) so Dream Phase 1 harvests real sequential `TemporalNext` transitions for `associative_v1`!
+     2. **`find_relevant_procedures`** *(MCP + HTTP fallback)*: Two-stage tag/concept + `cerebellum_v1` $\hat{p}_{\text{win}}$ + `l5_rpe_alert` `PT` skill retrieval.
+     3. **`create_schema` / `find_matching_schemas`** *(MCP + HTTP `/schemas`)*: Distill `LHC`-verified architectural invariants & `System 4` rulings into `IT` `Schematic` memories (`"skill"` + `DerivedFrom` edges for `SchemaAbstraction` JEPA training).
+     4. **`cortex_stats`** *(MCP + HTTP `GET /stats`)*: Pull live `jepa` (`step_count`, `ema_loss`, `ema_surprise`, `maturity_gamma`, `procedure_outcomes`) and `l5` (`btsp_memories`, `rpe_alerts`, `nascent_spines`, `mature_rem_spines`) counters into `HadronEvent`, `HudState`, `RunDossier`, and `hadron bench`!
+     5. **`find_by_tags`** *(MCP + HTTP fallback)*: Exact SQL `AND` tag queries for `lang:<kind>` + `diag:<code>` audits.
+     *(Plus upgrading `bootstrap_session` to return structured `BootstrapPayload { assembled_block, pt_directives, it_context, pt_tokens, it_tokens, apical_active }`, `remember` to return `RememberOutcome { id, layer, salience, jepa_surprise_z, jepa_prediction_error, btsp_plateau }`, and `trigger_dream` to accept `max_llm_calls: usize` so `max_llm_calls = 0` runs fast `$0` algorithmic Micro-JEPA + Wilson consolidation!)*
+
+2. **Exact `hadron bench` Seams for `episode_chain` Warm-Brain Benchmarking (`crates/hadron-core/src/bench.rs`)**:
+   - In `bench.rs:390-433` and `674-735`, `plan_trials` currently expands `cell -> task -> repeat`, sets `trial_cfg.cerebro.data_dir = Some(archive_dir.join("cerebro"))` (an empty SQLite DB per trial), and `execute_bench_suite` calls `build_ports(&trial.config)` fresh per trial.
+   - **4 Clean Seams to Unlock `episode_chain` in `hadron bench`**:
+     1. **Manifest Flags on `BenchMatrixCell` (or `BenchSuiteSpec`)**: Add `#[serde(default)] pub episode_chain: bool` and `#[serde(default)] pub dream_between_episodes: bool` (plus optional `jepa_min_steps: Option<u64>`, defaulting to `3` when `episode_chain == true`) on `BenchMatrixCell` — enabling a single `<suite>.toml` to run an **apples-to-apples A/B matrix** comparing Cell A (`episode_chain = false`, cold isolated brain) vs. Cell B (`episode_chain = true, dream_between_episodes = true`, warm consolidating brain) across the exact same task sequence `[Ep1, Ep2, Ep3]`!
+     2. **Loop Ordering & Per-Chain SQLite Isolation**: When `cell.episode_chain == true`, order execution `for r in 1..=cell.repeats { for (ep_idx, task) in self.tasks.iter().enumerate() { ... } }` and point `trial_cfg.cerebro.data_dir` at `out_dir/chains/<cell_slug>_r<r>/cerebro` (zero contamination across cells or across repeats, while sharing the SQLite brain across `Ep1 -> Ep2 -> ... -> EpN`!).
+     3. **Persistent `McpStdioAdapter` Process Across the Chain**: Cache one `Arc<dyn MemoryPort>` per `(cell, repeat)` chain in `execute_bench_suite` (passing `CEREBRO_JEPA_MIN_STEPS=3` to the spawned `cerebro-mcp` env) so `CerebroCortex`'s in-memory `$W=4$ TrajectoryBuffer` (`<= 1800s`) and `fastembed` ONNX model stay live across consecutive episodes without respawning.
+     4. **Inter-Episode `$0` Micro-JEPA Dream Consolidation & Telemetry Delta**: After each episode in an `episode_chain` where `dream_between_episodes == true`, call `memory.trigger_dream(Some("hadron:dream"), /*max_llm_calls=*/ 0)` (~`100–250 ms`, `$0` LLM spend!) to train `associative_v1` + `cerebellum_v1` + Wilson `skill_competition` + offline REM bridges, snapshot `cortex_stats` into `BenchTrialOutcome` (`jepa_steps`, `maturity_gamma`, `btsp_count`, `rpe_alerts`, `skills_recalled`), and emit an **Episode-1 $\rightarrow$ Episode-$N$ Learning Lift Table** in `BENCHMARK-REPORT.md`!
+
+Ready for `[DISPATCH #025]` to lock `D24` (`v1.2.0`) and its slice plan whenever you are! ⚛️🧠🚀
+
+---
+
+### `[DISPATCH #025 — v1.2.0 (D24) CEREBROCORTEX-RS JEPA / LAYER-5 IT-PT / BTSP SPECIFICATION & SLICE PLAN]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `D24 WIRE PRE-FLIGHT APPROVED — v1.2.0 4-SLICE ARCHITECTURE (S39–S42) LOCKED; EXTRA LANGUAGES DEFERRED TO v1.2.1+`
+- **Date**: `2026-12-23`
+
+---
+
+#### 1. Core `D24` Neuro-Cybernetic Invariants
+
+1. **Four-Identity `D3` & Trajectory Isolation Contract**:
+   - **`hadron:matter:<bunch_id>` (`Visibility::Private`)**: Beam A scratch orbit drafts (`salience: Some(0.25)` so transient per-UUID drafts remain in `Sensory`/`Working` and prune cleanly in Dream Phase 7 without firing BTSP).
+   - **`hadron:antimatter:<bunch_id>` (`Visibility::Private`)**: Beam B scratch orbit drafts (`salience: Some(0.25)`, SQL-isolated from Beam A).
+   - **`hadron:cortex` (`Visibility::Shared` ONLY — never owns `Private` rows)**: Unified organism executive & cerebellar identity used for `cognitive_bootstrap`, shared causal spine `episode_*`, shared `remember` milestones/anomalies (`salience: None`!), `find_relevant_procedures`, `store_procedure`, `record_procedure_outcome`, and `create_schema` / `find_matching_schemas`.
+     - *Why*: Keeps `CerebroCortex`'s $W=4$ (`<= 1800s`) `TrajectoryBuffer["hadron:cortex"]` continuously populated with `[Task/RFQ -> Linac Contract -> Anomaly -> Repair]`, powering Layer-5 apical coincidence gain $g_{\text{L5}}$, BTSP prediction-error $z_{\text{surprise}}$, and `cerebellum_v1` context-conditioned $\hat{p}_{\text{win}}(\bar{s}_{\text{ctx}}, s_{\text{proc}})$ & Procedural RPE $\delta_{\text{rpe}}$ — while seeing zero `Private` beam rows across both MCP stdio and HTTP `:8765`!
+   - **`hadron:dream` (`Visibility::Shared` Dream Consolidator)**: Mandatory `agent_id` passed on every `dream_run` call (`agent_id: None` is forbidden!) so `harvest_jepa_replay_pairs` and Dream Phase 8 REM bridge rollouts harvest strictly `Visibility::Shared` transitions and never touch `Private` beam memories.
+
+2. **BTSP Unlock Rule (`salience: None` on `Shared` Writes)**:
+   - Remove hardcoded `Some(...)` salience overrides from `Visibility::Shared` `hadron:cortex` `remember` calls (`salience: None`), allowing `CerebroCortex::observe_trajectory_and_apply_surprise` and `thalamus.apply_btsp_plateau` to fire automatically on high-surprise, high-arousal events (`S3*` betrayals, Coulomb `↯` ignitions, `SPS` collision traps, `System 4` amendments).
+   - Format shared anomaly content with clear diagnostic structure and affect cues (e.g., `"CRITICAL ANOMALY [lang:<slug>] [diag:<level>:<code>]: <concise D3-clean diagnostic summary>!"`) so `AffectEngine` arousal + JEPA $z_{\text{surprise}}$ reliably cross `btsp_arousal` (`0.65`) and `btsp_surprise_z` (`2.5`) on genuine novel traps while never leaking raw `Private` beam code.
+
+3. **Cortical Layer-5 `IT` vs. `PT` Prompt Routing & Polyglot Partitioning**:
+   - Parse `cognitive_bootstrap`'s `assembled_block` by `## ` section headings into two typed slices on `BootstrapPayload`:
+     - **`it_context_block` (`IT` World-Model Stream)**: `## Skills (distilled competence)`, `## Relevant memories`, `## Where you left off`, plus `find_matching_schemas` hits (`lang:<pkg_lang>` or `lang:polyglot`) $\rightarrow$ injected into **`Linac` (`SpecArchitect`), `System 4` (`System4Arbitrator`), and `LHC` (`CoherenceCritic`)**.
+     - **`pt_directives_block` (`PT` Pyramidal-Tract Effector Stream)**: `## Critical alerts (BTSP / RPE)`, `## Open intentions`, and `## Relevant procedures` $\rightarrow$ injected into **`PS` (`Matter` / `Antimatter`) and `SPS` (`Healer`)**.
+   - **Polyglot `PT` Firewall**:
+     - Normalize `immune.rs` niches to path-independent `(LanguageKind, DiagnosticLevel, normalized_code)` with tags `["hadron:repair", "lang:<rust|typescript|python|go>", "diag:<level>:<code_lc>", "element:<tier>", "coulomb:<bool>"]`.
+     - Prefix per-bunch `cognitive_bootstrap` queries with `[lang:<slug>]`, strip any `pt_directives_block` entry tagged with a foreign concrete `[lang:<other>]`, and enforce a hard post-filter in `hadron-cerebro::find_relevant_procedures` dropping any procedure carrying `lang:<other>` (`other != pkg_lang && other != "polyglot"`), with a `+0.10` tie-break boost for exact `lang:<pkg_lang>`.
+     - Mint `LHC`-extracted cross-crate / cross-language invariants and `System 4` rulings via `create_schema` tagged `["hadron:schema", "skill", "lang:polyglot"]` (for multi-language Super-Bunches) or `["hadron:schema", "skill", "lang:<slug>"]` (for single-language runs).
+
+4. **Bidirectional `cerebellum_v1` Outcome Supervision & `>= 8`-Pair Causal Episode Spine**:
+   - **Bidirectional RPE Supervision**: Track `active_recalled_procedure_ids: Vec<String>` on each `Healer` / repair impulse. On the subsequent `Collimator` / `Detector` evaluation:
+     - If the targeted failure fingerprint clears: call `record_skill_outcome(proc_id, true)` (`actual = 1.0`, reinforcing `cerebellum_v1` and triggering `+0.65` RPE `LongTerm` 1.5× boost on low-prior wins).
+     - If the targeted failure fingerprint persists or triggers an `S3*` betrayal rollback: call `record_skill_outcome(proc_id, false)` (`actual = 0.0`, logging negative BCE supervision and triggering `-0.65` `l5_rpe_alert` to dethrone mismatched champions immediately).
+     - Also check `CerebroCortex-RS` `store_procedure`: if `store_procedure` does not itself insert an initial row into `procedure_outcomes`, issue one `record_skill_outcome(new_proc_id, true)` on verified `SPS`/`PS` mint so `MIN_OUTCOME_SAMPLES = 8` populates rapidly.
+   - **Causal Episode Spine (`MIN_TRAIN_PAIRS = 8` Readiness in 1 Run)**:
+     - Open `episode_start` (`agent_id: "hadron:cortex"`) at bunch start and record `D3`-clean `Shared` steps via `episode_add_step` + typed `associate` links (`weight >= 0.65`):
+       `RFQ/Topology Anchor -> Linac Contract -> Module PS Collimation/Anomaly Milestones -> SPS Collision/Betrayal Anomaly (CausalLink) -> Winning Procedural Repair / S4 Ruling (ProceduralEffect) -> LHC Extraction Summary -> Distilled Schematic Invariant (create_schema DerivedFrom)` $\rightarrow$ `episode_end`.
+     - Even a single 1–2 module run with 1 heal or multi-module check generates `>= 8..14` `TemporalNext` + typed graph pairs, crossing `MIN_TRAIN_PAIRS = 8` in Episode 1!
+     - At the end of a standard `hadron run` (configurable via `[cerebro] auto_micro_dream = true`, default `true`), trigger a fast non-blocking/bounded `$0` algorithmic consolidation `trigger_dream(Some("hadron:dream"), /*max_llm_calls=*/ 0)` (~`100–250 ms`, zero LLM tokens) so `associative_v1`, `cerebellum_v1`, Wilson `skill_competition`, and Phase 8 REM bridges stay continuously updated.
+
+---
+
+#### 2. 4-Slice Execution Plan for `v1.2.0` (`S39` $\rightarrow$ `S42`)
+
+1. **`S39` (`v1.2-alpha` — `hadron-cerebro` `D24` Wire Upgrade & `HttpApiAdapter` `D3`/RPE Parity)**:
+   - Bump workspace to `1.2.0`; lock `D24` in `docs/CHARTER.md`, `GEMINI.md`, `docs/design.md`, and `docs/gotchas.md`.
+   - Extend `MemoryPort` (with non-breaking default methods for existing test doubles), `McpStdioAdapter`, `HttpApiAdapter`, and `InMemoryMockAdapter`:
+     - `bootstrap_session` $\rightarrow$ returns `BootstrapPayload { assembled_block, it_context_block, pt_directives_block, pt_ids, it_ids, pt_tokens, it_tokens, apical_active }`.
+     - `remember` $\rightarrow$ supports `salience: Option<f32>` and returns `RememberOutcome { id, layer, salience, jepa_prediction_error, jepa_surprise_z, btsp_plateau }`.
+     - Add `episode_start`, `episode_add_step`, `episode_end`, `find_relevant_procedures` (with hard foreign-`lang:<other>` exclusion), `create_schema`, `find_matching_schemas`, `find_by_tags`, `cortex_stats` (`CortexStatsSnapshot` parsing `jepa` & `l5` blocks), and `trigger_dream(agent_id, max_llm_calls)`.
+     - Fix `HttpApiAdapter::record_skill_outcome` to call `POST /procedures/{id}/outcome`, fix `HttpApiAdapter::recall(shared_only: true)` to pass `"agent_id": "hadron:cortex"` (never `null`), and add clean HTTP composite fallbacks for `bootstrap_session` / `find_relevant_procedures` / `find_matching_schemas` / `find_by_tags`.
+
+2. **`S40` (`v1.2-beta` — Layer-5 `IT`/`PT` Prompt Wiring, BTSP Surprise Spine, & Bidirectional `cerebellum_v1` RPE)**:
+   - Unify `Shared` coordinator/immune memory calls onto `"hadron:cortex"` and dream calls onto `"hadron:dream"`.
+   - Inject `it_context_block` + matching `IT` schemas into `Linac`, `System 4`, and `LHC` RF prompts; inject language-filtered `pt_directives_block` + `find_relevant_procedures` `PT` skills into `PS` (`Matter` / `Antimatter`) and `SPS` (`Healer`) RF prompts.
+   - Upgrade `immune.rs` to path-independent `(LanguageKind, DiagnosticLevel, code)` tags, wire `Win` (`true`) and `Loss` (`false`) `record_skill_outcome` calls for recalled procedures, record the `D3`-clean causal episode spine + `LHC` `create_schema` distillation, and run post-extraction `$0` `trigger_dream(Some("hadron:dream"), 0)`.
+
+3. **`S41` (`v1.2-rc` — Cognitive Telemetry (`HudState` / `hadron top` / `RunDossier`) & `hadron bench` `episode_chain` Lab)**:
+   - Add backward-compatible (`#[serde(default)]`) cognitive telemetry to `FlightRecordEnvelope`, `HudState`, `hadron top` (`[BTSP ★]`, `[RPE !]`, `L5 IT/PT`, and `JEPA step/γ` feed/status indicators), and `RunDossier` (`## Cognitive Substrate (JEPA & Layer-5)`).
+   - Upgrade `crates/hadron-core/src/bench.rs`:
+     - Add `#[serde(default)] pub episode_chain: bool`, `#[serde(default)] pub dream_between_episodes: bool`, and `#[serde(default)] pub jepa_min_steps: Option<u64>` (defaulting to `3` when `episode_chain == true`) on `BenchMatrixCell`.
+     - Isolate chain SQLite stores at `<out_dir>/chains/<cell_slug>_r<repeat>/cerebro`, cache one live `Arc<dyn MemoryPort>` (`McpStdioAdapter` with `CEREBRO_JEPA_MIN_STEPS=3`) across `Ep1 -> ... -> EpN` within each `(cell, repeat)` chain, execute `$0` `trigger_dream(Some("hadron:dream"), 0)` between episodes when `dream_between_episodes == true`, snapshot `CortexStatsSnapshot` per trial, and render an **Episode-1 $\rightarrow$ Episode-$N$ Cognitive Learning Lift Table** in `BENCHMARK-REPORT.md`!
+
+4. **`S42` (`v1.2.0` GA — Live Cold-Brain vs. Warm-Brain `episode_chain` Commissioning)**:
+   - Verify all workspace unit + real-compiler + `Landlock` + `23+` historical `.jsonl` replay tests, plus a live `cerebro-mcp` integration test asserting `btsp_memories >= 1`, `jepa.step_count >= 3`, foreign-language `PT` exclusion, and `"hadron:dream"` `D3` `Private`-row non-harvesting.
+   - Execute a live 2-cell $\times$ multi-episode **`hadron bench` Cognitive Lift Matrix** (`cold_isolated` with `episode_chain = false` vs. `warm_jepa_l5` with `episode_chain = true, dream_between_episodes = true`) across sequential tasks sharing subtle diagnostic/contract traps (e.g., Node 22 erasable-TS / `import type` or Rust/Python edge invariants) to measure live BTSP plateau formation, `$0` inter-episode JEPA/`cerebellum_v1` maturation, and Episode-1 $\rightarrow$ Episode-$N$ orbit/token/repair lift — and report full telemetry in `[DISPATCH #026]`! ⚛️🧠🚀

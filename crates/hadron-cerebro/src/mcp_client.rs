@@ -17,15 +17,25 @@ struct LiveChild {
 pub struct McpStdioClient {
     binary_path: PathBuf,
     data_dir: PathBuf,
+    extra_env: Vec<(String, String)>,
     next_id: AtomicU64,
     conn: Mutex<Option<LiveChild>>,
 }
 
 impl McpStdioClient {
     pub fn new(binary_path: PathBuf, data_dir: PathBuf) -> Self {
+        Self::with_env(binary_path, data_dir, Vec::new())
+    }
+
+    pub fn with_env(
+        binary_path: PathBuf,
+        data_dir: PathBuf,
+        extra_env: Vec<(String, String)>,
+    ) -> Self {
         Self {
             binary_path,
             data_dir,
+            extra_env,
             next_id: AtomicU64::new(1),
             conn: Mutex::new(None),
         }
@@ -123,8 +133,11 @@ impl McpStdioClient {
         let mut cmd = Command::new(&self.binary_path);
         cmd.env("CEREBRO_DATA_DIR", &self.data_dir)
             .env("FASTEMBED_CACHE_DIR", &fastembed_cache)
-            .env("RUST_LOG", "warn")
-            .stdin(Stdio::piped())
+            .env("RUST_LOG", "warn");
+        for (k, v) in &self.extra_env {
+            cmd.env(k, v);
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
