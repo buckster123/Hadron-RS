@@ -3,10 +3,10 @@
 <h1>⚛️ Hadron-RS</h1>
 
 <p><strong>Autonomous polyglot software engineering modeled as a deterministic cybernetic particle accelerator.</strong><br>
-100% pure-Rust control physics &amp; <code>S3*</code> AST auditors across <strong>Rust, TypeScript, and Python</strong> (<code>D23</code>, zero C linking), counter-rotating <code>Matter × Antimatter</code> verification beams, Stafford Beer's Viable System Model (<code>VSM S1–S5</code>), nucleosynthesis multi-model routing (<code>D18</code> / <code>D21.1</code>), and zero-fork cognitive memory via <a href="https://github.com/buckster123/CerebroCortex-RS">CerebroCortex-RS</a>.</p>
+100% pure-Rust control physics &amp; <code>S3*</code> AST auditors across <strong>Rust, TypeScript, and Python</strong> (<code>D23</code>, zero C linking), counter-rotating <code>Matter × Antimatter</code> verification beams, Stafford Beer's Viable System Model (<code>VSM S1–S5</code>), nucleosynthesis multi-model routing (<code>D18</code> / <code>D21.1</code>), and Micro-JEPA / Cortical Layer-5 <code>IT</code>-<code>PT</code> / BTSP cognitive memory (<code>D24</code>) via <a href="https://github.com/buckster123/CerebroCortex-RS">CerebroCortex-RS</a>.</p>
 
 <p>
-<img alt="version" src="https://img.shields.io/badge/version-v1.1.0%20%C2%B7%20GA-brightgreen">
+<img alt="version" src="https://img.shields.io/badge/version-v1.2.0%20%C2%B7%20GA-brightgreen">
 <img alt="license" src="https://img.shields.io/badge/license-MIT-blue">
 <img alt="rust" src="https://img.shields.io/badge/rust-2024%20(1.97%2B)-orange?logo=rust&logoColor=white">
 <img alt="ci" src="https://img.shields.io/github/actions/workflow/status/buckster123/Hadron-RS/ci.yml?label=ci">
@@ -37,7 +37,10 @@ Hadron eliminates those failure modes structurally:
 4. **Polyglot `ToolchainDriver` & Mixed-Language Super-Bunch Wavefront DAGs (`D19`, `D19.1`, `D23`)**:
    - First-class pure-Rust `ToolchainDriver` + `LanguageAstAuditor` implementations across **Rust** (`syn` + `cargo`/`clippy`), **TypeScript** (`oxc` + Node 22 native `.ts`/`node:test` or `tsc`/`vitest`), and **Python** (`ruff_python_parser` + `ruff`/`py_compile` + `pytest`/`unittest`) with canonicalized zero-copy RO `node_modules`/`.venv` `Landlock` symlinks.
    - `--packages` or `< 50 ms` deterministic BM25F `--wavefront auto` partitions pure or mixed-language (`Cargo.toml` + `package.json` + `pyproject.toml`) monorepos into Kahn topological level-sets (`backend_first` `WF0 → TT10 → WF1`), cascading `upstream_delta_skeletons` into a unified polyglot `Super-LHC` extraction.
-5. **Four First-Class Surfaces (`CLI`, `MCP`, `ACP`, `Observatory`)**:
+5. **Micro-JEPA, Cortical Layer-5 `IT`/`PT` Dual-Projection & BTSP/RPE Cognitive Coupling (`D24`)**:
+   - Enforces a 4-identity `D3` & trajectory boundary (`hadron:matter:<bunch>` / `hadron:antimatter:<bunch>` `Private` `salience=0.25`; `hadron:cortex` `Shared` `salience=None` BTSP surprise spine, `episode_*` trajectories, & bidirectional `cerebellum_v1` `Win`/`Loss` RPE; `hadron:dream` mandatory on `$0` `max_llm_calls = 0` `dream_run`).
+   - Splits `cognitive_bootstrap` into Layer-5 **`IT` World-Model** context/schemas (`Linac` / `System 4` / `LHC`) and language-firewalled **`PT` Effector** directives (`PS` / `SPS`), surfaces `[BTSP ★]` / `[RPE !]` / `JEPA` / `D17` flag-complex simplex growth across `hadron top`, `hadron dossier`, and `hadron bench` (`episode_chain = true`).
+6. **Four First-Class Surfaces (`CLI`, `MCP`, `ACP`, `Observatory`)**:
    - `hadron` — Interactive & scriptable CLI (`setup`, `doctor`, `models`, `run`, `top`, `viz`, `dossier`, `leaderboard`, `digest`, `bench`, `status`, `particles`, `inspect`, `recall`, `dream`).
    - `hadron-mcp` — 9-tool JSON-RPC 2.0 MCP-over-stdio server (`hadron_start` / `hadron_poll(since_seq)` / `hadron_abort` async supervisor lifecycle for [`ApexOS-RS`](https://github.com/buckster123/ApexOS-RS)).
    - `hadron-acp` — Agent Client Protocol (`ACP 5.9`) stdio server for Zed, JetBrains, and ACP editors.
@@ -45,9 +48,25 @@ Hadron eliminates those failure modes structurally:
 
 ---
 
-## Empirical Telemetry (`v1.0` & `v1.1` Ground Truth)
+## Empirical Telemetry (`v1.0`–`v1.2` Ground Truth)
 
-### 1. Live `v1.1.0` Polyglot & Mixed `Rust → TypeScript` Super-Bunch Commissioning (`D23`)
+### 1. Live `v1.2.0` Cold-Brain vs. Warm-Brain `episode_chain` Cognitive Lift (`D24` + `CerebroCortex-RS` `D17`/`D18`)
+
+Measured live via `hadron bench benchmarks/v1.2-cognitive-lift/suite.toml` (`6/6` = **`100.0%` extracted** @ `LHC` under `--reaction oxygen`, Node `v22.22.2` erasable TypeScript 64-bit `BigInt` transport slices, pure-Rust `cerebro-infer` `Q8_0` SIMD embeddings at `0.84s` roundtrip, and `$0` inter-episode `max_llm_calls = 0` Micro-JEPA consolidation):
+
+| Cell | Ep # | Task (`ts-node22-u64`) | Extracted | Orbits | Wall (s) | Tokens (`He %`) | `L5 IT` Tok (`apical`) | Schemas (`Match/Mint`) | `BTSP ★` | JEPA (`assoc/γ_mat`) | `D17` Flag-Complex `0..4`-Simplices (`χ`) | `E_comp` |
+| :--- | :---: | :--- | :---: | ---: | ---: | ---: | :---: | :---: | :---: | :---: | :---: | ---: |
+| `cold-isolated` | `-` | `ep1-fnv64-frame-signer` | **`yes`** | `3` | `135.2s` | `29,934` | `0` (`false`) | `0 / 1` | `0` | `0 / 0.000` | `[11, 43, 92, 125, 112]` (`47`) | `1.000` |
+| `cold-isolated` | `-` | `ep2-u64-sliding-replay` | **`yes`** | `3` | `58.1s` | `25,929` | `0` (`false`) | `0 / 1` | `0` | `0 / 0.000` | `[11, 42, 89, 122, 111]` (`47`) | `1.000` |
+| `cold-isolated` | `-` | `ep3-u64-leaky-quota-guard` | **`yes`** | `3` | `86.9s` | `34,710` | `0` (`false`) | `0 / 1` | `0` | `0 / 0.000` | `[11, 42, 89, 122, 111]` (`47`) | `0.996` |
+| **`warm-jepa-l5`** | **`1`** | `ep1-fnv64-frame-signer` | **`yes`** | **`3`** | **`65.3s`** | **`25,317`** (`81.3%`) | `0` (`false`) | `0 / 1` | `0` | `3 / 0.002` | `[11, 42, 89, 122, 111]` (`47`) | **`1.000`** |
+| **`warm-jepa-l5`** | **`2`** | `ep2-u64-sliding-replay` | **`yes`** | **`3`** | **`77.1s`** | **`32,697`** (`80.2%`) | **`328` (`true`)** | **`1 / 1`** | `0` (`z=2.40`) | **`12 / 0.008`** | **`[21, 132, 434, 874, 1158]` (`607`)** | **`1.000`** |
+| **`warm-jepa-l5`** | **`3`** | `ep3-u64-leaky-quota-guard` | **`yes`** | **`5`** | `175.6s` | `84,074` (**`91.3%`**) | **`408` (`true`)** | **`2 / 1`** | **`1` (`z=3.00`)** | **`27 / 0.017`** | **`[33, 259, 986, 2225, 3270]` (`1805`)** | **`1.000`** |
+
+- **Zero-Spend Inter-Episode Maturation & Coned Simplicial Closure**: Across `Ep1 → Ep2 → Ep3`, `$0` (`max_llm_calls = 0`) inter-episode dreams grew `associative_v1` Micro-JEPA steps `3 → 12 → 27` (`γ_mat: 0.002 → 0.008 → 0.017`), scaled Layer-5 `IT` World-Model priming `0 → 328 → 408` tokens (`apical_active = true`, matching `0 → 1 → 2` prior `[lang:typescript]` Architectural Schemas), and expanded `CerebroCortex-RS` `D17` 4-simplices **`29.5×` (`111 → 1,158 → 3,270`)** with **`unconed_cavities = 0`** (every causal episode simplex coned cleanly into its `LHC` `Schematic` apex).
+- **Live One-Shot `BTSP ★` Plateau & `Helium`-Only Stage-2 `Antimatter` Mint (`Run e91aaa3d`)**: When `Antimatter` introduced a `1ns` vs. `1s` (`NS_PER_SEC`) refill unit bug in `tests/quota.adversarial.test.ts` on `SPS` Wave 1, `D14.1` Stage-1 confirmed `src/quota.ts` contract compliance, fired a one-shot **`BTSP ★` LongTerm hazard plateau (`z = 3.00`)**, escalated to `D3`-blind Stage-2 `Helium` `Antimatter` healing with **`0` Coulomb escalations (`91.3%` `Helium`)**, minted `[lang:typescript] [diag:test:test-fail]` `Procedural` skill `3c100131` (`procedure_outcomes = 1`), and extracted at **`E_comp = 1.000`** (vs. `0.996` cold).
+
+### 2. Live `v1.1.0` Polyglot & Mixed `Rust → TypeScript` Super-Bunch Commissioning (`D23`)
 
 Measured live under `--reaction oxygen` (`Landlock ABI v4`, `rustc 1.97.0`, `node v22.22.2`, `Python 3.14.4`, `ruff 0.15.12`):
 
@@ -60,7 +79,7 @@ Measured live under `--reaction oxygen` (`Landlock ABI v4`, `rustc 1.97.0`, `nod
 - **Live Python `S3*` Interception (`Run edf3a254`)**: `PythonAstAuditor` (`TokenKind::Comment`) intercepted 6 `# type: ignore` suppressions attempted by `Antimatter` on `PS` Orbit 1 (`LinterGagging`, `K = 0.0`), rolled back the mutation, saw `Antimatter` eliminate every suppression on Orbit 2, and cleared `SPS` on the first collision pass.
 - **Zero-LLM Mixed-Monorepo `--wavefront auto` (`Run 75220d6d`)**: In a 3-package mixed Rust + TypeScript monorepo, `RfqIndexer` BM25F (`planner_source = rfq_bm25`) skipped an unrelated decoy crate, ordered `WF0=[beacon-wire] → WF1=[beacon-sdk]` via `backend_first`, streamed `WF0`'s Rust public types across `TT10` into `WF1`'s TypeScript `Linac`, and extracted bit-identical 32-bit FNV-1a wire codecs up to `u64::MAX`.
 
-### 2. Controlled 5-Cell `v1.0` Nucleosynthesis & Open-Weight CNO Matrix (`hadron bench`)
+### 3. Controlled 5-Cell `v1.0` Nucleosynthesis & Open-Weight CNO Matrix (`hadron bench`)
 
 Measured live via `hadron bench benchmarks/v0.9-reactions/suite.toml` (`suite_id = "v1.0-nucleosynthesis-cno-matrix"`) on an identical 2-module pure-Rust IEEE 802.3 CRC32 streaming deframer + 64-slot sliding-window anti-replay transport specification (`crc32-frame-replay-guard`, isolated per-trial `CerebroCortex` SQLite state, `Landlock ABI v4`):
 
@@ -76,7 +95,7 @@ Measured live via `hadron bench benchmarks/v0.9-reactions/suite.toml` (`suite_id
 - **Frontier Architectural Leverage (`oxygen` & `magnesium`)**: Allocating `12.6%` `Carbon` (`oxygen`) or `20.5%` `Neon` + `44.3%` `Carbon` (`magnesium`) achieved **100% first-pass `SPS` collision** (`0` `src/*` logic failures), with `magnesium` consuming **fewer total tokens (`101,994`) than pure `Helium` (`104,569`)**.
 - **Why Asymmetric `cno_cycle` Unlocks 30B Open-Weight Coders**: When `gemma-4-31b-it` drove *both* `Matter` and `Antimatter` symmetrically (`oxygen-gemma4-31b`), `4` concurrent `PS` prompts saturated AI Studio's `16,000` input-tokens/min quota across `5` consecutive `58s` `RetryInfo.retryDelay` windows. Switching to **`cno_cycle`** (`12C` `Linac`/Coulomb + `gemma-4-31b-it` `Hydrogen` `Matter` + cloud `gemini-helium` `Antimatter`) halved local-pool contention, paired open-weight `src/*` synthesis against `193` cloud-`Helium` adversarial assertions (`12/12` suites), tunnelled `codec` via `1` `Carbon⚡` Coulomb impulse, saw `gemma-4-31b-it` self-heal its own `replay` shift-overflow bug (minting an `[element:hydrogen]` repair skill in `CerebroCortex`), and extracted at **`E_comp = 1.000`**.
 
-### 3. Self-Hosted `Hadron-RS` Workspace Fleet Telemetry (`hadron digest`)
+### 4. Self-Hosted `Hadron-RS` Workspace Fleet Telemetry (`hadron digest`)
 
 Hadron built several of its own `v0.5`–`v0.9` subsystems (`dossier.rs`, `compare.rs`, 3-crate `leaderboard`, and 3-crate `--wavefront auto` `digest`) directly inside this repository (`3,061,546` recorded self-hosted tokens across `8` workspace runs, exact token conservation `He + C == 3,061,546`):
 
@@ -89,10 +108,10 @@ Hadron built several of its own `v0.5`–`v0.9` subsystems (`dossier.rs`, `compa
 
 ```text
 Hadron-RS/
-├── ARCHITECTURE.md               # Cybernetic physics, VSM S1–S5, D1–D23 polyglot architecture & benchmark reference
-├── BACKLOG.md                    # Shipped slice ledger S0–S38 & post-v1.1 roadmap
-├── config/hadron.default.toml    # Ring gates, VSM S3 gains, reaction topologies, hybrid `[llm.pools]`, `[workspace.polyglot]`
-├── benchmarks/v0.9-reactions/    # Reproducible 5-cell `hadron bench` nucleosynthesis & CNO matrix
+├── ARCHITECTURE.md               # Cybernetic physics, VSM S1–S5, D1–D24 architecture & benchmark reference
+├── BACKLOG.md                    # Shipped slice ledger S0–S42 & post-v1.2 roadmap
+├── config/hadron.default.toml    # Ring gates, VSM S3 gains, reaction topologies, `[llm.pools]`, `[workspace.polyglot]`, `[cerebro]`
+├── benchmarks/                   # Reproducible `v0.9-reactions` (CNO) & `v1.2-cognitive-lift` (JEPA/L5) `hadron bench` suites
 ├── crates/
 │   ├── hadron-core/              # Rings, Octants, EnergyVector, VSM S1–S5, Topologies, Polyglot Wavefronts, 3D kinematics
 │   ├── hadron-sandbox/           # LKG worktrees, Rust/TS/Python ToolchainDrivers, syn/oxc/ruff S3* auditors, Landlock
@@ -147,15 +166,15 @@ cargo build --release --workspace
 
 | Document | Contents |
 |---|---|
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | End-to-end `v1.1.0` cybernetic physics, VSM `S1–S5`, `D23` polyglot drivers, `cno_cycle` catalysis, and benchmark data |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural decisions `D1`–`D23`, scope fence, and phase gates |
-| [`docs/design.md`](docs/design.md) | Wire/API/schema contracts (`MemoryPort`, `/models`, 9 MCP tools, ACP `5.9`, 3D Observatory, `hadron bench`, Polyglot `D23`) |
-| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across Cargo `1.100+`, Node 22 ESM, Python `ruff`, `Landlock`, and VSM loops |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | End-to-end `v1.2.0` cybernetic physics, VSM `S1–S5`, `D23` polyglot drivers, `D24` JEPA/L5/BTSP coupling, and benchmark data |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | Binding architectural decisions `D1`–`D24`, scope fence, and phase gates |
+| [`docs/design.md`](docs/design.md) | Wire/API/schema contracts (`MemoryPort`, `/models`, 9 MCP tools, ACP `5.9`, 3D Observatory, `hadron bench`, Polyglot `D23`, JEPA/L5 `D24`) |
+| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering invariants across Cargo `1.100+`, Node 22 ESM, Python `ruff`, `Landlock`, VSM, and `D17`/`D24` Cerebro loops |
 | [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, and core domain models |
 | [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | Stafford Beer VSM `S1–S5`, `S3*` AST betrayal rules, Morphogen PDEs, and `Landlock` worktrees |
 | [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | Zero-fork `CerebroCortex-RS` `MemoryPort` + CLI / MCP / ACP surface specifications |
 | [`docs/HADRON-06-APEXOS-INTEGRATION.md`](docs/HADRON-06-APEXOS-INTEGRATION.md) | `ApexOS-RS` `/etc/agentd/plugins.toml` boundary, `CerebroMode::Auto`, and async `hadron_start`/`poll`/`abort` |
-| [`BACKLOG.md`](BACKLOG.md) | Complete slice ledger (`S0`–`S38`) and post-`v1.1` roadmap (`D24` `CerebroCortex-RS` JEPA / Layer-5 / BTSP coupling) |
+| [`BACKLOG.md`](BACKLOG.md) | Complete slice ledger (`S0`–`S42`) and post-`v1.2` roadmap (`Go` `ToolchainDriver` & self-hosted `vLLM` `cno_cycle` `Lab-1.0`) |
 
 ## License
 

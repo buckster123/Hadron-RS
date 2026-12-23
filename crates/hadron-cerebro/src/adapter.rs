@@ -368,6 +368,9 @@ impl MemoryPort for McpStdioAdapter {
         let outcome = parse_remember_outcome(&val)?;
 
         for target in &req.link_to_ids {
+            if target.trim().is_empty() || target == &outcome.id {
+                continue;
+            }
             let _ = self
                 .client
                 .call_tool(
@@ -393,6 +396,9 @@ impl MemoryPort for McpStdioAdapter {
         weight: f32,
         agent_id: &str,
     ) -> Result<()> {
+        if source_id.trim().is_empty() || target_id.trim().is_empty() || source_id == target_id {
+            return Ok(());
+        }
         let _ = self
             .client
             .call_tool(
@@ -941,6 +947,9 @@ impl MemoryPort for HttpApiAdapter {
         let outcome = parse_remember_outcome(&val)?;
 
         for target in &req.link_to_ids {
+            if target.trim().is_empty() || target == &outcome.id {
+                continue;
+            }
             let _ = self
                 .associate_memories(&outcome.id, target, "derived_from", 0.7, &agent_id)
                 .await;
@@ -956,6 +965,9 @@ impl MemoryPort for HttpApiAdapter {
         weight: f32,
         _agent_id: &str,
     ) -> Result<()> {
+        if source_id.trim().is_empty() || target_id.trim().is_empty() || source_id == target_id {
+            return Ok(());
+        }
         let assoc_req = self.auth(self.http.post(format!("{}/associate", self.base_url)).json(
             &json!({
                 "source_id": source_id,
@@ -1673,6 +1685,9 @@ impl MemoryPort for InMemoryMockAdapter {
         weight: f32,
         _agent_id: &str,
     ) -> Result<()> {
+        if source_id.trim().is_empty() || target_id.trim().is_empty() || source_id == target_id {
+            return Ok(());
+        }
         self.links.write().unwrap().push((
             source_id.to_string(),
             target_id.to_string(),
@@ -2029,6 +2044,7 @@ impl MemoryPort for InMemoryMockAdapter {
             rpe_alerts: rpe,
             nascent_spines: 0,
             mature_rem_spines: 0,
+            ..Default::default()
         })
     }
 

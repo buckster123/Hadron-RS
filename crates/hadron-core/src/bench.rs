@@ -196,6 +196,14 @@ pub struct BenchTrialOutcome {
     pub btsp_memories: u64,
     #[serde(default)]
     pub rpe_alerts: u64,
+    #[serde(default)]
+    pub topology_simplices: Vec<u64>,
+    #[serde(default)]
+    pub topology_3_cycles: u64,
+    #[serde(default)]
+    pub topology_unconed_cavities: u64,
+    #[serde(default)]
+    pub topology_euler_char: i64,
     pub archive_dir: PathBuf,
     pub error: Option<String>,
 }
@@ -502,6 +510,7 @@ impl BenchSuiteSpec {
                         // the live `:8765` daemon or cross-contaminate A/B cells!
                         trial_cfg.data_dir = shared_bench_data_dir.clone();
                         trial_cfg.cerebro.data_dir = Some(isolated_cerebro_dir.clone());
+                        trial_cfg.cerebro.auto_micro_dream = cell.dream_between_episodes;
                         if let Some(jm) = cell.jepa_min_steps {
                             trial_cfg.cerebro.jepa_min_steps = Some(jm);
                         }
@@ -644,14 +653,19 @@ pub fn materialize_bench_scratch_workspace(task: &BenchTaskSpec, scratch_dir: &P
     }
 
     if let Some(fixture) = &task.fixture_path {
-        let is_git_repo = Command::new("git")
-            .arg("-C")
-            .arg(fixture)
-            .args(["rev-parse", "--is-inside-work-tree"])
-            .output()
-            .is_ok_and(|o| o.status.success());
+        // Check whether `fixture` itself is a cloneable git repository root (`.git` dir/worktree file
+        // or bare repo), NOT merely a fixture subdirectory tracked inside a parent repository!
+        let is_git_repo_root = fixture.join(".git").exists()
+            || Command::new("git")
+                .arg("-C")
+                .arg(fixture)
+                .args(["rev-parse", "--is-bare-repository"])
+                .output()
+                .is_ok_and(|o| {
+                    o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true"
+                });
 
-        if is_git_repo {
+        if is_git_repo_root {
             let clone_status = Command::new("git")
                 .args(["clone", "--quiet", "--no-hardlinks"])
                 .arg(fixture)
@@ -999,6 +1013,10 @@ where
                     rpe_alerts: cortex_snap
                         .rpe_alerts
                         .max(dossier.as_ref().map_or(0, |d| d.cognitive.rpe_alerts)),
+                    topology_simplices: cortex_snap.topology_simplices,
+                    topology_3_cycles: cortex_snap.topology_3_cycles,
+                    topology_unconed_cavities: cortex_snap.topology_unconed_cavities,
+                    topology_euler_char: cortex_snap.topology_euler_char,
                     archive_dir: trial.archive_dir,
                     error: None,
                 }
@@ -1046,6 +1064,10 @@ where
                     maturity_gamma: cortex_snap.maturity_gamma,
                     btsp_memories: cortex_snap.btsp_memories,
                     rpe_alerts: cortex_snap.rpe_alerts,
+                    topology_simplices: cortex_snap.topology_simplices,
+                    topology_3_cycles: cortex_snap.topology_3_cycles,
+                    topology_unconed_cavities: cortex_snap.topology_unconed_cavities,
+                    topology_euler_char: cortex_snap.topology_euler_char,
                     archive_dir: trial.archive_dir,
                     error: Some(err.to_string()),
                 }
@@ -1876,6 +1898,10 @@ mod tests {
                     rpe_alerts: 0,
                     nascent_spines: d,
                     mature_rem_spines: 0,
+                    topology_simplices: vec![eps * 9, eps * 8, d],
+                    topology_3_cycles: d,
+                    topology_unconed_cavities: d,
+                    topology_euler_char: (eps * 9) as i64 - (eps * 8) as i64,
                 })
             }
         }
@@ -1962,5 +1988,38 @@ mod tests {
         assert!(md.contains("## Episode-1 -> Episode-N Cognitive Learning Lift (D24)"));
         assert!(md.contains("`warm-chain`"));
         assert!(md.contains("`cold-iso`"));
+    }
+
+    #[test]
+    fn materialize_bench_scratch_workspace_copies_fixture_subdir_inside_parent_git_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent_repo = tmp.path().join("parent_repo");
+        let nested_fixture = parent_repo.join("benchmarks/suite/fixtures/ts-demo");
+        std::fs::create_dir_all(nested_fixture.join("src")).unwrap();
+        std::fs::write(
+            nested_fixture.join("src/index.ts"),
+            "export const X = 1n;\n",
+        )
+        .unwrap();
+        init_ephemeral_git_repo(&parent_repo).unwrap();
+
+        let scratch_dir = tmp.path().join("scratch_trial");
+        let task = BenchTaskSpec {
+            id: "nested-ts".into(),
+            prompt: "Add feature".into(),
+            fixture_path: Some(nested_fixture.clone()),
+            git_ref: None,
+            target_ring: RingKind::Lhc,
+            packages: Vec::new(),
+            wavefront: None,
+            focus_paths: Vec::new(),
+            dependencies: Default::default(),
+            dev_dependencies: Default::default(),
+            include_proptest: false,
+            mass_ceiling_loc: None,
+        };
+        materialize_bench_scratch_workspace(&task, &scratch_dir).unwrap();
+        assert!(scratch_dir.join(".git").exists());
+        assert!(scratch_dir.join("src/index.ts").is_file());
     }
 }

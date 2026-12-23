@@ -1,8 +1,8 @@
-# Hadron-RS `v1.1.0` Architecture & Cybernetic Physics Reference
+# Hadron-RS `v1.2.0` Architecture & Cybernetic Physics Reference
 
-Hadron-RS models autonomous polyglot software engineering as a **deterministic four-ring cybernetic particle accelerator** (`Linac → PS → SPS → LHC`) governed by **Stafford Beer's Viable System Model (`VSM S1–S5`)**. Every control decision outside bounded RF Cavity synthesis and `D3`-firewalled `System 4` contract arbitration executes in sub-millisecond/sub-second 100% pure Rust with zero C linking (`D1`, `D2`, `D23`).
+Hadron-RS models autonomous polyglot software engineering as a **deterministic four-ring cybernetic particle accelerator** (`Linac → PS → SPS → LHC`) governed by **Stafford Beer's Viable System Model (`VSM S1–S5`)**. Every control decision outside bounded RF Cavity synthesis and `D3`-firewalled `System 4` contract arbitration executes in sub-millisecond/sub-second 100% pure Rust with zero C linking (`D1`, `D2`, `D23`, `D24`).
 
-For binding historical rationale and wire schemas, see [`docs/CHARTER.md`](docs/CHARTER.md) (`D1`–`D23`), [`docs/design.md`](docs/design.md), and [`docs/gotchas.md`](docs/gotchas.md).
+For binding historical rationale and wire schemas, see [`docs/CHARTER.md`](docs/CHARTER.md) (`D1`–`D24`), [`docs/design.md`](docs/design.md), and [`docs/gotchas.md`](docs/gotchas.md).
 
 ---
 
@@ -25,7 +25,7 @@ flowchart TD
     subgraph Ports["Out-of-Process & Kernel Adapters"]
         SB["hadron-sandbox\nLKG Git Worktrees · Polyglot ToolchainDrivers (D23)\nsyn / oxc / ruff_python_parser S3* Auditors · Landlock"]
         LLM["hadron-llm\nMulti-Pool RF Client · Gemini & OpenAiCompat SSE\nParallel t=0 /models · 429 RetryInfo Cooldown"]
-        CER["hadron-cerebro\nZero-Fork MemoryPort (`CerebroMode::Auto`)\nHTTP :8765 · `cerebro-mcp` stdio · Beam Scopes"]
+        CER["hadron-cerebro\nZero-Fork MemoryPort (`CerebroMode::Auto`)\nJEPA · Layer-5 IT/PT · BTSP/RPE · D17 Topology (D24)"]
     end
 
     CLI --> HC
@@ -139,9 +139,34 @@ Every run emits monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `latest
 
 ---
 
-## 8. Empirical Summary (`v0.9.0` → `v1.0.0` → `v1.1.0` Progression)
+## 8. Micro-JEPA, Cortical Layer-5 `IT`/`PT`, BTSP/RPE & Flag-Complex Topology (`D24`)
 
-### A. `v1.1.0` Live Polyglot & Mixed `Rust → TypeScript` Super-Bunch Commissioning (`S38`)
+`v1.2.0` couples the accelerator's VSM control loop directly to `CerebroCortex-RS`'s pure-Rust cognitive substrate (`D13` Micro-JEPA, `D16` Cortical Layer-5 `IT`/`PT` & BTSP, `D17` Directed Flag-Complex Topology, and `D18` pure-Rust `cerebro-infer` `Q8_0` SIMD embeddings):
+
+- **4-Identity `D3` & Trajectory Boundary**:
+  - `hadron:matter:<bunch>` & `hadron:antimatter:<bunch>` → `Visibility::Private`, `salience = Some(0.25)` (beam-local notes excluded from `TrajectoryBuffer` and BTSP plateauing so beam source can never leak across `D3`).
+  - `hadron:cortex` → strictly `D3`-clean `Visibility::Shared`, `salience = None` (unlocking predictive-coding surprise modulation & one-shot `BTSP ★` LongTerm plateaus), `>= 9`-step causal `episode_{start,add_step,end}` trajectories (with semantic-dedup self-loop protection for `D17` loopless `1`-simplices), `LHC` `create_schema` distillation, and bidirectional `Win`/`Loss` `record_procedure_outcome` (`cerebellum_v1` RPE + `[RPE !]` alerts).
+  - `hadron:dream` → mandatory `agent_id` on every `$0` `max_llm_calls = 0` `dream_run` (preventing `VisibilityScope::global()` from ever touching `Private` beam rows).
+- **Layer-5 `IT` / `PT` Dual-Projection & Polyglot `PT` Firewall**:
+  - **`IT` World-Model (`## Skills`, `## Relevant memories`, `find_matching_schemas`)** feeds exclusively into architectural cavities (`Linac`, `System 4`, `LHC` `CoherenceCritic`).
+  - **`PT` Effector (`## Critical alerts (BTSP / RPE)`, `## Relevant procedures`, `find_relevant_procedures`)** feeds exclusively into implementation/repair cavities (`PS`, `SPS`), filtered by `LanguageKind` so foreign-language syntax tactics never pollute polyglot runs.
+
+---
+
+## 9. Empirical Summary (`v0.9.0` → `v1.0.0` → `v1.1.0` → `v1.2.0` Progression)
+
+### A. `v1.2.0` Live Cold-Brain vs. Warm-Brain `episode_chain` Cognitive Lift (`S42`, `D24`)
+
+Measured live via `hadron bench benchmarks/v1.2-cognitive-lift/suite.toml` (`6/6` = `100.0%` extracted @ `LHC` under `--reaction oxygen`, Node `v22.22.2` erasable TypeScript 64-bit `BigInt` slices, `cerebro-infer` `0.84s` `Q8_0` SIMD roundtrip):
+
+| Cell (`Mode`) | Ep # | Task | Outcome | `L5 IT` (`apical`) | Schemas (`Match/Mint`) | `BTSP ★` | JEPA (`assoc / γ_mat`) | `D17` `0..4`-Simplices (`χ`, cavities) |
+| :--- | :---: | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `cold-isolated` | `1..3` | `signer` / `replay` / `quota` | **`3/3 EXTRACTED`** (`mean E=0.999`, `93.4s`, `30.2k` tok) | `0` (`false`) | `0 / 1` each | `0` | `0 / 0.000` | `[11, 42, 89, 122, 111]` (`χ=47`, `0`) |
+| **`warm-jepa-l5`** | **`1`** | `ep1-fnv64-frame-signer` | **`EXTRACTED` (`3` orb, `65.3s`, `25,317` tok `-15.4%`, `E=1.000`)** | `0` (`false`) | `0 / 1` | `0` | `3 / 0.002` | `[11, 42, 89, 122, 111]` (`χ=47`, `0`) |
+| **`warm-jepa-l5`** | **`2`** | `ep2-u64-sliding-replay` | **`EXTRACTED` (`3` orb, `77.1s`, `32,697` tok, 1st-pass `SPS`, `E=1.000`)** | **`328` (`true`)** | **`1 / 1`** | `0` (`z=2.40`) | **`12 / 0.008`** | **`[21, 132, 434, 874, 1158]` (`χ=607`, `0`)** |
+| **`warm-jepa-l5`** | **`3`** | `ep3-u64-leaky-quota-guard` | **`EXTRACTED` (`5` orb, `91.3% He`, `0` Coulomb, `1` TS skill minted, `E=1.000`)** | **`408` (`true`)** | **`2 / 1`** | **`1` (`z=3.00`)** | **`27 / 0.017`** | **`[33, 259, 986, 2225, 3270]` (`χ=1805`, `0`)** |
+
+### B. `v1.1.0` Live Polyglot & Mixed `Rust → TypeScript` Super-Bunch Commissioning (`S38`)
 
 | Beam | Target & Runtime | Outcome | Key Telemetry |
 | :--- | :--- | :--- | :--- |
@@ -149,7 +174,7 @@ Every run emits monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `latest
 | **`S38-2` Python** | `py-wal-codec` (`Python 3.14.4` + `ruff 0.15.12`) | **`EXTRACTED` @ `LHC` (`E=1.000`)** | **`5` orbits**, `134.8s`, `76,156` tok (`77.0% He / 23.0% C`), live `S3*` `# type: ignore` rollback + **1st-pass `SPS`** (`11/11` `unittest`), `654` LOC |
 | **`S38-3` Mixed `Rust → TS`** | `WF0=[beacon-wire] ==TT10==> WF1=[beacon-sdk]` (`--wavefront auto`) | **`EXTRACTED` @ `Super-LHC` (`E=0.996`)** | **`7` orbits** (`3.5/pkg`), `243.1s`, `134,494` tok (`84.3% He / 15.7% C`), `22/22` suites (`181` asserts), `1` `He` skill minted, bit-identical FNV-1a wire output to `u64::MAX` |
 
-### B. `v0.9.0` → `v1.0.0` Controlled 5-Cell `crc32-frame-replay-guard` Matrix (`S30` vs. `S33`)
+### C. `v0.9.0` → `v1.0.0` Controlled 5-Cell `crc32-frame-replay-guard` Matrix (`S30` vs. `S33`)
 
 Comparing the identical `crc32-frame-replay-guard` benchmark task across `v0.9.0` (`S30`) and `v1.0.0` (`S33`) demonstrates the direct impact of `D14.1` Bilateral `SPS` and `D21.1` `cno_cycle` catalysis:
 
