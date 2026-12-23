@@ -42,9 +42,9 @@ pub use coordinator::{
 };
 pub use digest::{FleetDigest, IsotopeDigestRow, ReactionDigestRow, build_fleet_digest};
 pub use dossier::{
-    CerebroOpsSummary, ContractAmendmentEntry, ContractAmendmentSummary, ElementCrossSection,
-    PackageWavefrontEntry, ParticleSummary, RingBreakdown, RingMetrics, RunDossier,
-    S3HomeostatSummary, build_run_dossier,
+    CerebroOpsSummary, CognitiveSubstrateSummary, ContractAmendmentEntry, ContractAmendmentSummary,
+    ElementCrossSection, PackageWavefrontEntry, ParticleSummary, RingBreakdown, RingMetrics,
+    RunDossier, S3HomeostatSummary, build_run_dossier,
 };
 pub use error::{HadronError, Result};
 pub use flight::{

@@ -197,6 +197,7 @@ fn sample_dossier() -> RunDossier {
             other_ops: 2,
             total_ops: 29,
         },
+        cognitive: Default::default(),
     }
 }
 
@@ -404,6 +405,7 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
         s3_homeostat: S3HomeostatSummary::default(),
         amendments: ContractAmendmentSummary::default(),
         cerebro: CerebroOpsSummary::default(),
+        cognitive: Default::default(),
     };
     assert!(!fission_only.to_markdown().trim().is_empty());
     assert_eq!(fission_only.to_markdown(), fission_only.to_markdown());
@@ -475,6 +477,7 @@ fn dossier_markdown_and_json_handle_extreme_and_special_inputs() {
             other_ops: u64::MAX,
             total_ops: u64::MAX,
         },
+        cognitive: Default::default(),
     };
     let extreme_json = extreme.to_json().expect("extreme json");
     let extreme_rt: RunDossier = serde_json::from_str(&extreme_json).expect("extreme roundtrip");
@@ -614,6 +617,7 @@ proptest! {
                 other_ops: 0,
                 total_ops: mints + recalls + remembers,
             },
+            cognitive: Default::default(),
         };
 
         let json = dossier.to_json().expect("prop dossier json");

@@ -252,6 +252,25 @@ fn render_header(frame: &mut Frame, area: Rect, state: &HudState, view: &HudView
         (None, _) => String::new(),
     };
 
+    let cog_str = if state.btsp_plateaus > 0 || state.rpe_alerts > 0 || state.jepa_steps > 0 {
+        let mut badges = Vec::new();
+        if state.btsp_plateaus > 0 {
+            badges.push(format!("[BTSP ★{}]", state.btsp_plateaus));
+        }
+        if state.rpe_alerts > 0 {
+            badges.push(format!("[RPE !{}]", state.rpe_alerts));
+        }
+        if state.jepa_steps > 0 {
+            badges.push(format!(
+                "JEPA:s{}/γ{:.2}",
+                state.jepa_steps, state.jepa_maturity_gamma
+            ));
+        }
+        format!("  {}", badges.join(" "))
+    } else {
+        String::new()
+    };
+
     let line1 = Line::from(vec![
         Span::styled(
             "⚛ HADRON-RS SYNCHROTRON ",
@@ -266,6 +285,12 @@ fn render_header(frame: &mut Frame, area: Rect, state: &HudState, view: &HudView
             rxn_str,
             Style::default()
                 .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            cog_str,
+            Style::default()
+                .fg(Color::LightMagenta)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -940,13 +965,55 @@ fn render_s3_homeostat_pane(frame: &mut Frame, area: Rect, state: &HudState, vie
                     .add_modifier(Modifier::BOLD),
             ),
         ]),
-        Line::from(vec![
-            Span::styled(" Flight : ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                truncate_str(&view.source_label, 68),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]),
+        if state.l5_it_tokens > 0
+            || state.l5_pt_tokens > 0
+            || state.btsp_plateaus > 0
+            || state.rpe_alerts > 0
+            || state.jepa_steps > 0
+        {
+            Line::from(vec![
+                Span::styled(" Cortex : ", Style::default().fg(Color::Gray)),
+                Span::styled(
+                    format!("L5 IT:{}t/PT:{}t  ", state.l5_it_tokens, state.l5_pt_tokens),
+                    Style::default().fg(Color::LightCyan),
+                ),
+                Span::styled(
+                    format!("[BTSP ★]:{}  ", state.btsp_plateaus),
+                    Style::default()
+                        .fg(if state.btsp_plateaus > 0 {
+                            Color::Yellow
+                        } else {
+                            Color::DarkGray
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("[RPE !]:{}  ", state.rpe_alerts),
+                    Style::default()
+                        .fg(if state.rpe_alerts > 0 {
+                            Color::LightRed
+                        } else {
+                            Color::DarkGray
+                        })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "JEPA s={} γ={:.3}",
+                        state.jepa_steps, state.jepa_maturity_gamma
+                    ),
+                    Style::default().fg(Color::LightMagenta),
+                ),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(" Flight : ", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    truncate_str(&view.source_label, 68),
+                    Style::default().fg(Color::DarkGray),
+                ),
+            ])
+        },
     ];
     frame.render_widget(Paragraph::new(stats_lines), cols[0]);
 

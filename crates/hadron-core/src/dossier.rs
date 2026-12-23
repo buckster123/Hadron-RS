@@ -116,6 +116,40 @@ pub struct CerebroOpsSummary {
     pub total_ops: u64,
 }
 
+/// Micro-JEPA, Cortical Layer-5 `IT`/`PT`, BTSP, & Procedural RPE summary (`D24`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CognitiveSubstrateSummary {
+    pub l5_it_tokens: usize,
+    pub l5_pt_tokens: usize,
+    pub apical_active: bool,
+    pub schemas_matched: usize,
+    pub schemas_minted: u64,
+    pub btsp_plateaus: u64,
+    pub rpe_alerts: u64,
+    pub peak_surprise_z: Option<f32>,
+    pub jepa_steps: u64,
+    pub cerebellum_steps: u64,
+    pub maturity_gamma: f32,
+    pub micro_dreams: u64,
+}
+
+impl CognitiveSubstrateSummary {
+    pub fn has_activity(&self) -> bool {
+        self.l5_it_tokens > 0
+            || self.l5_pt_tokens > 0
+            || self.apical_active
+            || self.schemas_matched > 0
+            || self.schemas_minted > 0
+            || self.btsp_plateaus > 0
+            || self.rpe_alerts > 0
+            || self.peak_surprise_z.is_some()
+            || self.jepa_steps > 0
+            || self.cerebellum_steps > 0
+            || self.maturity_gamma > 0.0
+            || self.micro_dreams > 0
+    }
+}
+
 /// Per-element nucleosynthesis cross-section counters (`D18`), sorted by ascending atomic number `Z`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElementCrossSection {
@@ -187,6 +221,8 @@ pub struct RunDossier {
     pub s3_homeostat: S3HomeostatSummary,
     pub amendments: ContractAmendmentSummary,
     pub cerebro: CerebroOpsSummary,
+    #[serde(default)]
+    pub cognitive: CognitiveSubstrateSummary,
 }
 
 impl RunDossier {
@@ -220,6 +256,7 @@ impl RunDossier {
                 s3_homeostat: S3HomeostatSummary::default(),
                 amendments: ContractAmendmentSummary::default(),
                 cerebro: CerebroOpsSummary::default(),
+                cognitive: CognitiveSubstrateSummary::default(),
             };
         }
 
@@ -278,6 +315,7 @@ impl RunDossier {
                 | HadronEvent::RfImpulseCompleted { ring, .. } => *ring,
                 HadronEvent::RingTransition { to, .. } => *to,
                 HadronEvent::CerebroActivity { .. }
+                | HadronEvent::CognitiveTelemetry { .. }
                 | HadronEvent::ParticleFission { .. }
                 | HadronEvent::ParticleQuarantined { .. }
                 | HadronEvent::AlgedonicAlert { .. }
@@ -610,6 +648,20 @@ impl RunDossier {
             s3_homeostat: s3,
             amendments,
             cerebro,
+            cognitive: CognitiveSubstrateSummary {
+                l5_it_tokens: hud.l5_it_tokens,
+                l5_pt_tokens: hud.l5_pt_tokens,
+                apical_active: hud.l5_apical_active,
+                schemas_matched: hud.schemas_matched,
+                schemas_minted: hud.schemas_minted,
+                btsp_plateaus: hud.btsp_plateaus,
+                rpe_alerts: hud.rpe_alerts,
+                peak_surprise_z: hud.peak_surprise_z,
+                jepa_steps: hud.jepa_steps,
+                cerebellum_steps: hud.cerebellum_steps,
+                maturity_gamma: hud.jepa_maturity_gamma,
+                micro_dreams: hud.micro_dreams,
+            },
         }
     }
 
@@ -845,6 +897,49 @@ impl RunDossier {
             let _ = writeln!(out);
         }
 
+        if self.cognitive.has_activity() {
+            let _ = writeln!(out, "## Cognitive Substrate (JEPA & Layer-5)");
+            let _ = writeln!(
+                out,
+                "- **Layer-5 IT / PT Prompt Tokens**: `{} / {}` (`apical_active = {}`)",
+                self.cognitive.l5_it_tokens,
+                self.cognitive.l5_pt_tokens,
+                self.cognitive.apical_active
+            );
+            let _ = writeln!(
+                out,
+                "- **Architectural Schemas (Matched / Minted)**: `{} / {}`",
+                self.cognitive.schemas_matched, self.cognitive.schemas_minted
+            );
+            let z_suffix = self
+                .cognitive
+                .peak_surprise_z
+                .map(|z| format!(" (peak `z = {z:.2}`)"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "- **BTSP One-Shot Plateaus (`★`)**: `{}`{z_suffix}",
+                self.cognitive.btsp_plateaus
+            );
+            let _ = writeln!(
+                out,
+                "- **Procedural RPE Alerts (`!`)**: `{}`",
+                self.cognitive.rpe_alerts
+            );
+            let _ = writeln!(
+                out,
+                "- **Micro-JEPA (`associative_v1` / `cerebellum_v1` steps)**: `{} / {}` (`γ_mat = {:.3}`)",
+                self.cognitive.jepa_steps,
+                self.cognitive.cerebellum_steps,
+                self.cognitive.maturity_gamma
+            );
+            let _ = writeln!(
+                out,
+                "- **`$0` Micro-Dreams Executed**: `{}`\n",
+                self.cognitive.micro_dreams
+            );
+        }
+
         let _ = writeln!(out, "## CerebroCortex Operations");
         let _ = writeln!(out, "- **Skill Mints**: `{}`", self.cerebro.skill_mints);
         let _ = writeln!(out, "- **Recalls**: `{}`", self.cerebro.recalls);
@@ -945,5 +1040,30 @@ mod v1_replay_compat_tests {
         assert_eq!(digest.total_tokens, 180_000 + 270_520);
         assert_eq!(digest.unclassified_tokens, 180_000);
         assert_eq!(digest.local_tokens, 68_003);
+
+        // 3. v1.2 `D24` `CognitiveTelemetry` stream folds cleanly into `HudState` and `RunDossier`!
+        let v12_raw = concat!(
+            r#"{"seq":1,"timestamp":"2026-12-23T01:00:00Z","run_id":"99999999-8888-7777-6666-555555555555","event":{"type":"run_started","run_id":"99999999-8888-7777-6666-555555555555","task":"v1.2 D24 JEPA L5 run","target_ring":"lhc","reaction":"oxygen"}}"#,
+            "\n",
+            r#"{"seq":2,"timestamp":"2026-12-23T01:00:01Z","run_id":"99999999-8888-7777-6666-555555555555","event":{"type":"cognitive_telemetry","run_id":"99999999-8888-7777-6666-555555555555","l5_it_tokens":612,"l5_pt_tokens":94,"schemas_matched":1,"apical_active":true,"jepa_steps":6,"cerebellum_steps":3,"maturity_gamma":0.018,"btsp_plateau":true,"rpe_alert":true,"jepa_surprise_z":3.42,"schemas_minted":1,"micro_dream":true,"detail":"D24 snapshot"}}"#,
+            "\n",
+            r#"{"seq":3,"timestamp":"2026-12-23T01:00:10Z","run_id":"99999999-8888-7777-6666-555555555555","event":{"type":"run_completed","run_id":"99999999-8888-7777-6666-555555555555","extracted":true,"branch_or_patch":"hadron/99999999","total_orbits":4,"total_tokens":64000}}"#
+        );
+        let v12_envs: Vec<FlightRecordEnvelope> = v12_raw
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("v1.2 D24 JSONL must deserialize cleanly"))
+            .collect();
+        let d12 = RunDossier::from_envelopes(&v12_envs);
+        assert!(d12.cognitive.has_activity());
+        assert_eq!(d12.cognitive.l5_it_tokens, 612);
+        assert_eq!(d12.cognitive.l5_pt_tokens, 94);
+        assert_eq!(d12.cognitive.btsp_plateaus, 1);
+        assert_eq!(d12.cognitive.rpe_alerts, 1);
+        assert_eq!(d12.cognitive.jepa_steps, 6);
+        assert_eq!(d12.cognitive.micro_dreams, 1);
+        let md12 = d12.to_markdown();
+        assert!(md12.contains("## Cognitive Substrate (JEPA & Layer-5)"));
+        assert!(md12.contains("`612 / 94`"));
+        assert!(md12.contains("`γ_mat = 0.018`"));
     }
 }

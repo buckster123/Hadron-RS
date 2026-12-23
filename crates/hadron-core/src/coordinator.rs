@@ -1960,6 +1960,45 @@ impl OrganismCoordinator {
                     cortex.step_mem_ids.push(anom.id.clone());
                 }
 
+                if !collision_passed
+                    || remodel
+                        .anomaly_outcome
+                        .as_ref()
+                        .is_some_and(|a| a.btsp_plateau)
+                {
+                    let btsp = remodel
+                        .anomaly_outcome
+                        .as_ref()
+                        .is_some_and(|a| a.btsp_plateau);
+                    let z = remodel
+                        .anomaly_outcome
+                        .as_ref()
+                        .and_then(|a| a.jepa_surprise_z);
+                    self.emit(HadronEvent::CognitiveTelemetry {
+                        run_id,
+                        l5_it_tokens: 0,
+                        l5_pt_tokens: 0,
+                        schemas_matched: 0,
+                        schemas_minted: 0,
+                        apical_active: false,
+                        btsp_plateau: btsp,
+                        rpe_alert: remodel.graded_won == Some(false),
+                        jepa_surprise_z: z,
+                        jepa_steps: None,
+                        cerebellum_steps: None,
+                        maturity_gamma: None,
+                        btsp_total: None,
+                        rpe_total: None,
+                        micro_dream: false,
+                        detail: format!(
+                            "SPS remodeling [{}] [{}] (rpe_loss={}, btsp={btsp})",
+                            remodel.lang_tag,
+                            remodel.diag_tag,
+                            remodel.graded_won == Some(false)
+                        ),
+                    });
+                }
+
                 self.emit(HadronEvent::CerebroActivity {
                     run_id,
                     op: if collision_passed {
@@ -4311,6 +4350,8 @@ impl OrganismCoordinator {
         if extracted && self.config.cerebro.auto_micro_dream {
             self.run_post_extraction_micro_dream(run_id).await;
         }
+        self.emit_cortex_stats_telemetry(run_id, extracted && self.config.cerebro.auto_micro_dream)
+            .await;
 
         self.emit(HadronEvent::RunCompleted {
             run_id,
@@ -5910,11 +5951,31 @@ impl OrganismCoordinator {
                     has_champion: true,
                     detail: format!("Distilled Super-LHC schema -> {schema_id}"),
                 });
+                self.emit(HadronEvent::CognitiveTelemetry {
+                    run_id,
+                    l5_it_tokens: 0,
+                    l5_pt_tokens: 0,
+                    schemas_matched: 0,
+                    schemas_minted: 1,
+                    apical_active: false,
+                    btsp_plateau: false,
+                    rpe_alert: false,
+                    jepa_surprise_z: None,
+                    jepa_steps: None,
+                    cerebellum_steps: None,
+                    maturity_gamma: None,
+                    btsp_total: None,
+                    rpe_total: None,
+                    micro_dream: false,
+                    detail: format!("Super-LHC schema {schema_id}"),
+                });
             }
             if self.config.cerebro.auto_micro_dream {
                 self.run_post_extraction_micro_dream(run_id).await;
             }
         }
+        self.emit_cortex_stats_telemetry(run_id, extracted && self.config.cerebro.auto_micro_dream)
+            .await;
 
         let branch_label = extracted.then(|| format!("hadron/{run_id}"));
         let final_composite = final_e.composite(final_ring);
@@ -6550,6 +6611,7 @@ impl OrganismCoordinator {
         let pt_filtered = boot.pt_directives_for_language(skeleton.language);
         let l5_pt_directives = (!pt_filtered.trim().is_empty()).then_some(pt_filtered);
 
+        let stats = self.memory.cortex_stats().await.ok();
         self.emit(HadronEvent::CerebroActivity {
             run_id,
             op: "bootstrap_l5".to_string(),
@@ -6564,6 +6626,24 @@ impl OrganismCoordinator {
                 schemas.len(),
                 boot.apical_active
             ),
+        });
+        self.emit(HadronEvent::CognitiveTelemetry {
+            run_id,
+            l5_it_tokens: boot.it_tokens,
+            l5_pt_tokens: boot.pt_tokens,
+            schemas_matched: schemas.len(),
+            schemas_minted: 0,
+            apical_active: boot.apical_active,
+            btsp_plateau: false,
+            rpe_alert: false,
+            jepa_surprise_z: None,
+            jepa_steps: stats.as_ref().map(|s| s.associative_steps()),
+            cerebellum_steps: stats.as_ref().map(|s| s.cerebellum_steps()),
+            maturity_gamma: stats.as_ref().map(|s| s.maturity_gamma),
+            btsp_total: stats.as_ref().map(|s| s.btsp_memories),
+            rpe_total: stats.as_ref().map(|s| s.rpe_alerts),
+            micro_dream: false,
+            detail: format!("bootstrap_l5 [{lang_tag}]"),
         });
 
         let episode_id = self
@@ -6687,17 +6767,37 @@ impl OrganismCoordinator {
                 )
                 .await;
         }
-        if outcome.btsp_plateau {
-            self.emit(HadronEvent::CerebroActivity {
+        if outcome.btsp_plateau || outcome.jepa_surprise_z.is_some() {
+            if outcome.btsp_plateau {
+                self.emit(HadronEvent::CerebroActivity {
+                    run_id: cortex.run_id,
+                    op: "btsp_plateau".to_string(),
+                    scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
+                    count: 1,
+                    has_champion: false,
+                    detail: format!(
+                        "[BTSP ★] One-shot LongTerm plateau (z={:.2}): {step_desc}",
+                        outcome.jepa_surprise_z.unwrap_or(0.0)
+                    ),
+                });
+            }
+            self.emit(HadronEvent::CognitiveTelemetry {
                 run_id: cortex.run_id,
-                op: "btsp_plateau".to_string(),
-                scope_label: format!("shared ({HADRON_CORTEX_AGENT_ID})"),
-                count: 1,
-                has_champion: false,
-                detail: format!(
-                    "[BTSP ★] One-shot LongTerm plateau (z={:.2}): {step_desc}",
-                    outcome.jepa_surprise_z.unwrap_or(0.0)
-                ),
+                l5_it_tokens: 0,
+                l5_pt_tokens: 0,
+                schemas_matched: 0,
+                schemas_minted: 0,
+                apical_active: false,
+                btsp_plateau: outcome.btsp_plateau,
+                rpe_alert: false,
+                jepa_surprise_z: outcome.jepa_surprise_z,
+                jepa_steps: None,
+                cerebellum_steps: None,
+                maturity_gamma: None,
+                btsp_total: None,
+                rpe_total: None,
+                micro_dream: false,
+                detail: step_desc.to_string(),
             });
         }
         cortex.last_step_mem_id = Some(outcome.id.clone());
@@ -6777,6 +6877,24 @@ impl OrganismCoordinator {
                     cortex.lang_tag
                 ),
             });
+            self.emit(HadronEvent::CognitiveTelemetry {
+                run_id: cortex.run_id,
+                l5_it_tokens: 0,
+                l5_pt_tokens: 0,
+                schemas_matched: 0,
+                schemas_minted: 1,
+                apical_active: false,
+                btsp_plateau: false,
+                rpe_alert: false,
+                jepa_surprise_z: None,
+                jepa_steps: None,
+                cerebellum_steps: None,
+                maturity_gamma: None,
+                btsp_total: None,
+                rpe_total: None,
+                micro_dream: false,
+                detail: format!("create_schema {schema_id}"),
+            });
         }
     }
 
@@ -6814,6 +6932,54 @@ impl OrganismCoordinator {
                     dream.jepa_pairs_trained,
                     dream.cerebellum_steps
                 ),
+            });
+        }
+    }
+
+    async fn emit_cortex_stats_telemetry(&self, run_id: Uuid, micro_dream_ran: bool) {
+        if let Ok(stats) = self.memory.cortex_stats().await
+            && (micro_dream_ran
+                || stats.associative_steps() > 0
+                || stats.cerebellum_steps() > 0
+                || stats.btsp_memories > 0
+                || stats.rpe_alerts > 0)
+        {
+            self.emit(HadronEvent::CognitiveTelemetry {
+                run_id,
+                l5_it_tokens: 0,
+                l5_pt_tokens: 0,
+                schemas_matched: 0,
+                schemas_minted: 0,
+                apical_active: false,
+                btsp_plateau: false,
+                rpe_alert: false,
+                jepa_surprise_z: None,
+                jepa_steps: Some(stats.associative_steps()),
+                cerebellum_steps: Some(stats.cerebellum_steps()),
+                maturity_gamma: Some(stats.maturity_gamma),
+                btsp_total: Some(stats.btsp_memories),
+                rpe_total: Some(stats.rpe_alerts),
+                micro_dream: micro_dream_ran,
+                detail: "final_cortex_stats".to_string(),
+            });
+        } else if micro_dream_ran {
+            self.emit(HadronEvent::CognitiveTelemetry {
+                run_id,
+                l5_it_tokens: 0,
+                l5_pt_tokens: 0,
+                schemas_matched: 0,
+                schemas_minted: 0,
+                apical_active: false,
+                btsp_plateau: false,
+                rpe_alert: false,
+                jepa_surprise_z: None,
+                jepa_steps: None,
+                cerebellum_steps: None,
+                maturity_gamma: None,
+                btsp_total: None,
+                rpe_total: None,
+                micro_dream: true,
+                detail: "micro_dream_completed".to_string(),
             });
         }
     }

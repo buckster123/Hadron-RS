@@ -272,6 +272,36 @@ mod tests {
         let tiny_backend = TestBackend::new(60, 18);
         let mut tiny_term = Terminal::new(tiny_backend).unwrap();
         tiny_term.draw(|f| render_hud(f, &hud, &view)).unwrap();
+
+        // Verify D24 single-cell cognitive HUD badges (`[BTSP ★]`, `[RPE !]`, `L5 IT/PT`, `JEPA s=... γ=...`)
+        hud.apply_envelope(&FlightRecordEnvelope {
+            seq: (total_evs + 1) as u64,
+            timestamp: now,
+            run_id,
+            event: HadronEvent::CognitiveTelemetry {
+                run_id,
+                l5_it_tokens: 512,
+                l5_pt_tokens: 88,
+                schemas_matched: 1,
+                schemas_minted: 1,
+                apical_active: true,
+                btsp_plateau: true,
+                rpe_alert: true,
+                jepa_surprise_z: Some(3.1),
+                jepa_steps: Some(4),
+                cerebellum_steps: Some(2),
+                maturity_gamma: Some(0.015),
+                btsp_total: None,
+                rpe_total: None,
+                micro_dream: true,
+                detail: "D24 cognitive telemetry".into(),
+            },
+        });
+        let cog_rendered = render_hud_snapshot_string(&hud, &view, 130, 38).unwrap();
+        assert!(cog_rendered.contains("[BTSP ★1]"));
+        assert!(cog_rendered.contains("[RPE !1]"));
+        assert!(cog_rendered.contains("L5 IT:512t/PT:88t"));
+        assert!(cog_rendered.contains("JEPA s=4 γ=0.015"));
     }
 
     #[test]
