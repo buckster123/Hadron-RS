@@ -1,4 +1,4 @@
-# Hadron-RS Default Configuration (v1.1)
+# Hadron-RS Default Configuration (v1.2)
 # Override via ~/.config/hadron/config.toml, project .hadron/config.toml, or HADRON_* env vars.
 
 data_dir = "~/.local/share/hadron"
@@ -10,6 +10,12 @@ max_budget_usd = 5.0
 mode = "auto"
 api_url = "http://127.0.0.1:8765"
 api_token_env = "CEREBRO_API_TOKEN"
+# Run a fast $0 zero-LLM Micro-JEPA + Wilson skill_competition dream pass (`max_llm_calls = 0`)
+# under `agent_id = "hadron:dream"` after successful LHC / Super-LHC extractions (`D24`):
+auto_micro_dream = true
+# Optional overrides forwarded to spawned `cerebro-mcp` subprocesses (`D24` / `hadron bench` `episode_chain`):
+# jepa_min_steps = 32
+# btsp_surprise_z = 2.5
 # When unset, defaults to "$HADRON_DATA_DIR/cerebro" (or CEREBRO_DATA_DIR env var)
 # data_dir = "~/.local/share/hadron/cerebro"
 

@@ -263,6 +263,21 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.13 `v1.2` `CerebroCortex-RS` Micro-JEPA, Cortical Layer-5 `IT`/`PT` Routing & BTSP/RPE Coupling (`D24`)
+
+- **Four-Identity `D3` & Trajectory Isolation (`crates/hadron-core`, `crates/hadron-cerebro`)**:
+  - `hadron:matter:<bunch_id>` (`Visibility::Private`, `salience: Some(0.25)`) & `hadron:antimatter:<bunch_id>` (`Visibility::Private`, `salience: Some(0.25)`): SQL-isolated scratch orbit drafts.
+  - `hadron:cortex` (`Visibility::Shared` only): unified executive & cerebellar trajectory identity for `cognitive_bootstrap`, `episode_{start,add_step,end}`, `remember(..., salience: None)` flashbulb anomalies (`btsp_plateau` + `jepa_surprise_z`), `find_relevant_procedures`, `store_procedure`, `record_procedure_outcome` (`POST /procedures/{id}/outcome` on HTTP), and `create_schema` / `find_matching_schemas`.
+  - `hadron:dream` (`Visibility::Shared` Dream Consolidator): mandatory `agent_id` on every `dream_run` (`max_llm_calls = 0` `$0` algorithmic Micro-JEPA + Wilson consolidation by default via `[cerebro] auto_micro_dream = true`), preventing `VisibilityScope::global()` from ever harvesting `Private` beam rows.
+- **Cortical Layer-5 `IT`/`PT` Split & Polyglot `PT` Firewall**:
+  - `BootstrapPayload` splits `cognitive_bootstrap` into `it_context_block` (`## Skills`, `## Relevant memories`, `## Where you left off`, routed with `find_matching_schemas` to `Linac`, `System 4`, and `LHC`) and `pt_directives_block` (`## Critical alerts (BTSP / RPE)`, `## Open intentions`, `## Relevant procedures`, routed with `find_relevant_procedures` to `PS` and `SPS`).
+  - `immune.rs` normalizes repair niches to path-independent `(LanguageKind, DiagnosticLevel, normalized_code)` tags (`lang:<slug>`, `diag:<level>:<code_lc>`), strips foreign `[lang:<other>]` `PT` lines, drops any procedure tagged `lang:<other>` (`other != pkg_lang && other != "polyglot"`), and drives bidirectional `Win` (`true`) / `Loss` (`false`) `record_skill_outcome` RPE supervision (+ initial `true` outcome on verified mint).
+- **Cognitive Telemetry & `hadron bench` `episode_chain` Warm-Brain Lab**:
+  - `FlightRecordEnvelope`, `HudState`, `hadron top` (`[BTSP ★]`, `[RPE !]`, `L5 IT/PT`, `JEPA step/γ`), and `RunDossier` (`## Cognitive Substrate (JEPA & Layer-5)`) fold backward-compatible (`#[serde(default)]`) cognitive counters.
+  - `BenchMatrixCell` adds `#[serde(default)] episode_chain: bool`, `dream_between_episodes: bool`, and `jepa_min_steps: Option<u64>` (default `3` when `episode_chain == true`), sharing `<out_dir>/chains/<cell_slug>_r<repeat>/cerebro` and one live `McpStdioAdapter` across sequential episodes `[Ep1..EpN]` with `$0` inter-episode dream consolidation and an Episode-1 $\rightarrow$ Episode-$N$ Cognitive Learning Lift Table in `BENCHMARK-REPORT.md`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
@@ -276,6 +291,9 @@ Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > 
 | `HADRON_CEREBRO_BIN` | auto-discovered `cerebro-mcp` | Companion `cerebro-mcp` binary path |
 | `CEREBRO_DATA_DIR` | `$HADRON_DATA_DIR/cerebro` | Shared `CerebroCortex-RS` SQLite + vector data directory |
 | `HADRON_CEREBRO_API_URL` (`CEREBRO_API_URL`) | `http://127.0.0.1:8765` | Shared `cerebro-api` HTTP endpoint probed by `auto` / `http` modes |
+| `HADRON_AUTO_MICRO_DREAM` | `true` | Runs `$0` `dream_run(max_llm_calls = 0, agent_id = "hadron:dream")` after verified extractions (`D24`) |
+| `CEREBRO_JEPA_MIN_STEPS` | `32` (`3` in `episode_chain`) | Forwarded to spawned `cerebro-mcp` to tune Micro-JEPA `associative_v1` cold-start gate (`D24`) |
+| `CEREBRO_L5_BTSP_SURPRISE_Z` | `2.5` | Forwarded to spawned `cerebro-mcp` to tune Layer-5 one-shot BTSP surprise $z$-threshold (`D24`) |
 | `HADRON_LLM_PROVIDER` | `openai_compat` | Provider override (`openai_compat`, `anthropic`, `gemini`) |
 | `HADRON_LLM_BASE_URL` | `http://127.0.0.1:8888` | Base URL override for `/models` and completions |
 | `HADRON_MODEL` | *(from config)* | Overrides `llm.default_model` |

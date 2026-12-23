@@ -76,12 +76,17 @@ pub use observatory::{
     ring_track_radius,
 };
 pub use ports::{
-    BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest, CoherenceVerdict,
-    CrossCrateAmendmentPetition, CrossCrateSystem4Request, CrossCrateSystem4Response,
-    CrossCrateSystem4Verdict, DreamReport, EventSink, LandlockStatus, LanguageDoctorRow, LlmPort,
-    MemoryPort, MemoryScope, ModelDescriptor, RecallQuery, RecalledMemory, RememberRequest,
-    RfImpulseResponse, RfPromptContext, SandboxPackageScope, SandboxPort, StoreSkillRequest,
+    BootstrapPayload, BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest,
+    CoherenceVerdict, CortexStatsSnapshot, CreateSchemaRequest, CrossCrateAmendmentPetition,
+    CrossCrateSystem4Request, CrossCrateSystem4Response, CrossCrateSystem4Verdict, DreamReport,
+    EventSink, HADRON_CORTEX_AGENT_ID, HADRON_DREAM_AGENT_ID, JepaModelSummary, LandlockStatus,
+    LanguageDoctorRow, LlmPort, MemoryPort, MemoryScope, ModelDescriptor, ProcedureQuery,
+    RecallQuery, RecalledMemory, RememberOutcome, RememberRequest, RfImpulseResponse,
+    RfPromptContext, SandboxPackageScope, SandboxPort, SchemaQuery, StoreSkillRequest,
     SuperBunchPlannerRequest, SuperBunchPlannerResponse, System4Request,
+    estimate_jepa_maturity_gamma, filter_and_rank_procedures_for_language,
+    filter_schemas_for_language, item_matches_language_firewall, norm_cerebro_tag,
+    split_bootstrap_assembled_sections,
 };
 pub use topology::{
     CustomReactionConfig, ElementBinding, ElementEndpointConfig, ElementTier, ElementsConfig,

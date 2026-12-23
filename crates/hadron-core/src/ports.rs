@@ -15,13 +15,23 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 // ---------------------------------------------------------------------------
-// MemoryPort (CerebroCortex-RS companion boundary)
+// MemoryPort (CerebroCortex-RS companion boundary — D4 & D24)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Unified `Visibility::Shared` executive & cerebellar trajectory identity (`D24`).
+/// Never owns `Visibility::Private` beam memories (`D3`).
+pub const HADRON_CORTEX_AGENT_ID: &str = "hadron:cortex";
+
+/// Mandatory `Visibility::Shared` Dream consolidator identity (`D24`).
+/// Ensures `dream_run` never runs under `VisibilityScope::global()` (`agent_id: None`),
+/// keeping `Private` `hadron:matter:*` / `hadron:antimatter:*` drafts out of JEPA training & REM.
+pub const HADRON_DREAM_AGENT_ID: &str = "hadron:dream";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CerebroMemoryType {
     Episodic,
+    #[default]
     Semantic,
     Procedural,
     Affective,
@@ -53,6 +63,12 @@ pub enum MemoryScope {
 }
 
 impl MemoryScope {
+    pub fn shared_cortex() -> Self {
+        Self::Shared {
+            role_agent_id: HADRON_CORTEX_AGENT_ID.to_string(),
+        }
+    }
+
     pub fn wire_agent_and_visibility(&self) -> (String, &'static str) {
         match self {
             Self::Shared { role_agent_id } => (role_agent_id.clone(), "shared"),
@@ -74,6 +90,22 @@ pub struct RememberRequest {
     pub link_to_ids: Vec<String>,
 }
 
+/// Store-time cognitive telemetry returned by `CerebroCortex-RS` `remember` (`D24`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RememberOutcome {
+    pub id: String,
+    #[serde(default)]
+    pub layer: String,
+    #[serde(default)]
+    pub salience: f32,
+    #[serde(default)]
+    pub jepa_prediction_error: Option<f32>,
+    #[serde(default)]
+    pub jepa_surprise_z: Option<f32>,
+    #[serde(default)]
+    pub btsp_plateau: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecallQuery {
     pub query: String,
@@ -84,7 +116,7 @@ pub struct RecallQuery {
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecalledMemory {
     pub id: String,
     pub content: String,
@@ -92,6 +124,12 @@ pub struct RecalledMemory {
     pub score: f32,
     pub tags: Vec<String>,
     pub is_skill_champion: bool,
+    #[serde(default)]
+    pub btsp_plateau: bool,
+    #[serde(default)]
+    pub rpe_alert: bool,
+    #[serde(default)]
+    pub last_rpe: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,10 +139,474 @@ pub struct StoreSkillRequest {
     pub derived_from: Vec<String>,
 }
 
+/// Query payload for two-stage `ProceduralEngine::find_relevant_procedures` (`D24`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProcedureQuery {
+    pub query: String,
+    pub tags: Vec<String>,
+    pub concepts: Vec<String>,
+    pub target_language: Option<LanguageKind>,
+    pub limit: usize,
+}
+
+/// Request payload for `SchemaEngine::create_schema` (`D24`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateSchemaRequest {
+    pub content: String,
+    pub tags: Vec<String>,
+    pub source_ids: Vec<String>,
+    pub salience: Option<f32>,
+}
+
+/// Query payload for `SchemaEngine::find_matching_schemas` (`D24`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SchemaQuery {
+    pub tags: Vec<String>,
+    pub concepts: Vec<String>,
+    pub target_language: Option<LanguageKind>,
+    pub limit: usize,
+}
+
+/// Structured Cortical Layer-5 dual-projection `cognitive_bootstrap` payload (`D24`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootstrapPayload {
+    pub assembled_block: String,
+    /// `IT` World-Model stream (`## Skills`, `## Relevant memories`, `## Where you left off`).
+    pub it_context_block: String,
+    /// `PT` Pyramidal-Tract Effector stream (`## Critical alerts (BTSP / RPE)`, `## Open intentions`, `## Relevant procedures`).
+    pub pt_directives_block: String,
+    pub pt_ids: Vec<String>,
+    pub it_ids: Vec<String>,
+    pub pt_tokens: usize,
+    pub it_tokens: usize,
+    pub apical_active: bool,
+}
+
+impl BootstrapPayload {
+    /// Parses a `CerebroCortex-RS` `cognitive_bootstrap` JSON response into `IT` and `PT` streams.
+    pub fn from_wire_json(val: &serde_json::Value) -> Self {
+        let assembled_block = val["assembled_block"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if let Some(s) = val.as_str() {
+                    s.to_string()
+                } else {
+                    val.to_string()
+                }
+            });
+        let (it_context_block, pt_directives_block) =
+            split_bootstrap_assembled_sections(&assembled_block);
+
+        let l5 = &val["l5_routing"];
+        let pt_ids = l5["pt_directives"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let it_ids = l5["it_context"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pt_tokens = l5["pt_tokens"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or_else(|| pt_directives_block.len().div_ceil(4));
+        let it_tokens = l5["it_tokens"]
+            .as_u64()
+            .map(|n| n as usize)
+            .unwrap_or_else(|| it_context_block.len().div_ceil(4));
+        let apical_active = l5["apical_active"].as_bool().unwrap_or(false);
+
+        Self {
+            assembled_block,
+            it_context_block,
+            pt_directives_block,
+            pt_ids,
+            it_ids,
+            pt_tokens,
+            it_tokens,
+            apical_active,
+        }
+    }
+
+    /// Returns `pt_directives_block` with any bullet line carrying a *foreign* concrete
+    /// `[lang:<other>]` / `lang:<other>` marker stripped (`D24` Polyglot `PT` Firewall).
+    pub fn pt_directives_for_language(&self, target_lang: LanguageKind) -> String {
+        filter_markdown_sections_for_language(&self.pt_directives_block, target_lang)
+    }
+}
+
+/// Splits `CerebroCortex-RS` `assembled_block` markdown sections (`## <Heading>`) into
+/// `(it_context_block, pt_directives_block)`.
+pub fn split_bootstrap_assembled_sections(assembled_block: &str) -> (String, String) {
+    let mut it_sections: Vec<String> = Vec::new();
+    let mut pt_sections: Vec<String> = Vec::new();
+
+    let mut cur_heading: Option<String> = None;
+    let mut cur_lines: Vec<&str> = Vec::new();
+
+    let flush = |heading: Option<String>,
+                 lines: &mut Vec<&str>,
+                 it_out: &mut Vec<String>,
+                 pt_out: &mut Vec<String>| {
+        let Some(h) = heading else {
+            lines.clear();
+            return;
+        };
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let section = format!("{h}\n{}", lines.join("\n"));
+        let h_lc = h.to_ascii_lowercase();
+        if h_lc.starts_with("## open intentions")
+            || h_lc.starts_with("## critical alerts")
+            || h_lc.starts_with("## relevant procedures")
+        {
+            pt_out.push(section);
+        } else {
+            it_out.push(section);
+        }
+        lines.clear();
+    };
+
+    for line in assembled_block.lines() {
+        if line.starts_with("## ") {
+            let prev = cur_heading.take();
+            flush(prev, &mut cur_lines, &mut it_sections, &mut pt_sections);
+            cur_heading = Some(line.trim_end().to_string());
+        } else if cur_heading.is_some() {
+            if cur_lines.is_empty() && line.trim().is_empty() {
+                continue;
+            }
+            cur_lines.push(line);
+        }
+    }
+    flush(
+        cur_heading,
+        &mut cur_lines,
+        &mut it_sections,
+        &mut pt_sections,
+    );
+
+    (it_sections.join("\n\n"), pt_sections.join("\n\n"))
+}
+
+const KNOWN_CONCRETE_LANG_SLUGS: &[&str] = &["rust", "typescript", "python", "go"];
+
+/// Canonical lookup-side tag normalization mirroring `CerebroCortex-RS` `ProceduralEngine::norm_tag`.
+pub fn norm_cerebro_tag(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase().replace(['_', ' '], "-")
+}
+
+/// Evaluates whether a memory's `tags` and `content` pass the `D24` Polyglot Firewall for `target_lang`.
+/// Returns `(allowed, exact_target_lang_match)`.
+pub fn item_matches_language_firewall(
+    tags: &[String],
+    content: &str,
+    target_lang: Option<LanguageKind>,
+) -> (bool, bool) {
+    let Some(target) = target_lang else {
+        return (true, false);
+    };
+    let target_slug = target.as_str();
+    let content_lc = content.to_ascii_lowercase();
+
+    let mut concrete_found: Vec<&'static str> = Vec::new();
+    for &slug in KNOWN_CONCRETE_LANG_SLUGS {
+        let want_tag = format!("lang:{slug}");
+        let want_bracket = format!("[lang:{slug}]");
+        let has_tag = tags.iter().any(|t| norm_cerebro_tag(t) == want_tag);
+        let has_inline = content_lc.contains(&want_bracket);
+        if (has_tag || has_inline) && !concrete_found.contains(&slug) {
+            concrete_found.push(slug);
+        }
+    }
+
+    if concrete_found.is_empty() {
+        return (true, false);
+    }
+    if concrete_found.contains(&target_slug) {
+        (true, true)
+    } else {
+        (false, false)
+    }
+}
+
+fn filter_markdown_sections_for_language(markdown: &str, target_lang: LanguageKind) -> String {
+    if markdown.trim().is_empty() {
+        return String::new();
+    }
+    let mut kept_sections: Vec<String> = Vec::new();
+    let mut cur_heading: Option<&str> = None;
+    let mut cur_bullets: Vec<&str> = Vec::new();
+
+    let flush = |heading: Option<&str>, bullets: &mut Vec<&str>, out: &mut Vec<String>| {
+        if let Some(h) = heading
+            && !bullets.is_empty()
+        {
+            out.push(format!("{h}\n{}", bullets.join("\n")));
+        }
+        bullets.clear();
+    };
+
+    for line in markdown.lines() {
+        if line.starts_with("## ") {
+            let prev = cur_heading.take();
+            flush(prev, &mut cur_bullets, &mut kept_sections);
+            cur_heading = Some(line.trim_end());
+        } else if cur_heading.is_some() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (allowed, _) = item_matches_language_firewall(&[], line, Some(target_lang));
+            if allowed {
+                cur_bullets.push(line);
+            }
+        }
+    }
+    flush(cur_heading, &mut cur_bullets, &mut kept_sections);
+    kept_sections.join("\n\n")
+}
+
+/// Filters out foreign-language `PT` procedures (`lang:<other>` where `other != target_lang && other != "polyglot"`),
+/// boosts exact `lang:<target_lang>` matches (`+0.10`), demotes `rpe_alert` (`-0.12`), and truncates to `limit` (`D24`).
+pub fn filter_and_rank_procedures_for_language(
+    items: Vec<RecalledMemory>,
+    target_lang: Option<LanguageKind>,
+    limit: usize,
+) -> Vec<RecalledMemory> {
+    let cap = limit.max(1);
+    let mut scored: Vec<(usize, RecalledMemory)> = items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, mut m)| {
+            let (allowed, exact_lang) =
+                item_matches_language_firewall(&m.tags, &m.content, target_lang);
+            if !allowed {
+                return None;
+            }
+            if exact_lang {
+                m.score += 0.10;
+            }
+            if m.rpe_alert {
+                m.score -= 0.12;
+            }
+            Some((idx, m))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
+    scored.into_iter().take(cap).map(|(_, m)| m).collect()
+}
+
+/// Filters `IT` architectural schemas for `target_lang`, allowing exact `lang:<target_lang>`,
+/// `lang:polyglot`, and untagged schemas while excluding foreign-only `lang:<other>` schemas (`D24`).
+pub fn filter_schemas_for_language(
+    items: Vec<RecalledMemory>,
+    target_lang: Option<LanguageKind>,
+    limit: usize,
+) -> Vec<RecalledMemory> {
+    let cap = limit.max(1);
+    let mut scored: Vec<(usize, RecalledMemory)> = items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, mut m)| {
+            let (allowed, exact_lang) =
+                item_matches_language_firewall(&m.tags, &m.content, target_lang);
+            if !allowed {
+                return None;
+            }
+            let is_poly = m
+                .tags
+                .iter()
+                .any(|t| norm_cerebro_tag(t) == "lang:polyglot");
+            if exact_lang || is_poly {
+                m.score += 0.08;
+            }
+            Some((idx, m))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
+    scored.into_iter().take(cap).map(|(_, m)| m).collect()
+}
+
+/// Summary of one `jepa_models` row exposed by `CerebroCortex-RS` `cortex_stats` / `GET /stats` (`D24`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JepaModelSummary {
+    pub model_key: String,
+    pub step_count: u64,
+    pub ema_loss: f32,
+    pub ema_surprise: f32,
+    pub var_surprise: f32,
+}
+
+/// Snapshot of `CerebroCortex-RS` cognitive, Micro-JEPA, and Layer-5 counters (`D24`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CortexStatsSnapshot {
+    pub total_memories: u64,
+    pub total_links: u64,
+    pub procedure_outcomes: u64,
+    pub jepa_models: Vec<JepaModelSummary>,
+    pub maturity_gamma: f32,
+    pub btsp_memories: u64,
+    pub rpe_alerts: u64,
+    pub nascent_spines: u64,
+    pub mature_rem_spines: u64,
+}
+
+/// Exact mirror of `CerebroCortex-RS` `jepa::maturity_gamma(step_count, ema_loss, eff_batch_size)` (`[0.0, 0.85]`)
+/// used when MCP `cortex_stats` returns raw `jepa_models` rows without HTTP `/stats`'s computed `maturity_gamma`.
+pub fn estimate_jepa_maturity_gamma(step_count: u64, ema_loss: f32, eff_batch_size: usize) -> f32 {
+    if step_count == 0 {
+        return 0.0;
+    }
+    let step_term = 1.0 - (-(step_count as f32) / 250.0).exp();
+    let denom = (eff_batch_size.max(8) as f32).ln().max(1.0);
+    let loss_clean = if ema_loss.is_finite() {
+        ema_loss.max(0.0)
+    } else {
+        denom
+    };
+    let loss_term = (1.0 - loss_clean / denom).clamp(0.2, 1.0);
+    (0.85 * step_term * loss_term).clamp(0.0, 0.85)
+}
+
+impl CortexStatsSnapshot {
+    pub fn from_wire_json(val: &serde_json::Value) -> Self {
+        let total_memories = val["total_memories"].as_u64().unwrap_or(0);
+        let total_links = val["total_links"].as_u64().unwrap_or(0);
+        let jepa = &val["jepa"];
+        let procedure_outcomes = jepa["procedure_outcomes"].as_u64().unwrap_or(0);
+        let jepa_models: Vec<JepaModelSummary> = jepa["models"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|m| JepaModelSummary {
+                        model_key: m["model_key"].as_str().unwrap_or_default().to_string(),
+                        step_count: m["step_count"].as_u64().unwrap_or(0),
+                        ema_loss: m["ema_loss"].as_f64().unwrap_or(0.0) as f32,
+                        ema_surprise: m["ema_surprise"].as_f64().unwrap_or(0.0) as f32,
+                        var_surprise: m["var_surprise"].as_f64().unwrap_or(0.0) as f32,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let maturity_gamma = jepa["maturity_gamma"]
+            .as_f64()
+            .map(|g| g as f32)
+            .unwrap_or_else(|| {
+                jepa_models
+                    .iter()
+                    .find(|m| m.model_key == "associative_v1")
+                    .map(|m| estimate_jepa_maturity_gamma(m.step_count, m.ema_loss, 64))
+                    .unwrap_or(0.0)
+            });
+
+        let l5 = &val["l5"];
+        Self {
+            total_memories,
+            total_links,
+            procedure_outcomes,
+            jepa_models,
+            maturity_gamma,
+            btsp_memories: l5["btsp_memories"].as_u64().unwrap_or(0),
+            rpe_alerts: l5["rpe_alerts"].as_u64().unwrap_or(0),
+            nascent_spines: l5["nascent_spines"].as_u64().unwrap_or(0),
+            mature_rem_spines: l5["mature_rem_spines"].as_u64().unwrap_or(0),
+        }
+    }
+
+    pub fn associative_steps(&self) -> u64 {
+        self.jepa_models
+            .iter()
+            .find(|m| m.model_key == "associative_v1")
+            .map_or(0, |m| m.step_count)
+    }
+
+    pub fn cerebellum_steps(&self) -> u64 {
+        self.jepa_models
+            .iter()
+            .find(|m| m.model_key == "cerebellum_v1")
+            .map_or(0, |m| m.step_count)
+    }
+
+    pub fn associative_ema_loss(&self) -> Option<f32> {
+        self.jepa_models
+            .iter()
+            .find(|m| m.model_key == "associative_v1")
+            .map(|m| m.ema_loss)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DreamReport {
     pub summary: String,
     pub consolidated_count: usize,
+    #[serde(default)]
+    pub jepa_steps: u64,
+    #[serde(default)]
+    pub jepa_pairs_trained: usize,
+    #[serde(default)]
+    pub jepa_loss: Option<f32>,
+    #[serde(default)]
+    pub cerebellum_steps: u64,
+}
+
+impl DreamReport {
+    pub fn from_wire_json(val: &serde_json::Value) -> Self {
+        let mut consolidated_count = val["consolidated"]
+            .as_u64()
+            .or_else(|| val["schemas_created"].as_u64())
+            .unwrap_or(0) as usize;
+        let mut jepa_steps = 0u64;
+        let mut jepa_pairs_trained = 0usize;
+        let mut jepa_loss = None;
+        let mut cerebellum_steps = 0u64;
+
+        if let Some(phases) = val["phases"].as_array() {
+            for p in phases {
+                let phase_name = p["phase"].as_str().unwrap_or("");
+                let created = p["memories_created"].as_u64().unwrap_or(0) as usize;
+                let updated = p["memories_updated"].as_u64().unwrap_or(0) as usize;
+                let links = p["links_created"].as_u64().unwrap_or(0) as usize;
+                consolidated_count = consolidated_count
+                    .saturating_add(created)
+                    .saturating_add(updated)
+                    .saturating_add(links);
+                match phase_name {
+                    "sws_replay" => {
+                        jepa_steps = p["jepa_steps"].as_u64().unwrap_or(0);
+                        jepa_pairs_trained = p["jepa_pairs_trained"].as_u64().unwrap_or(0) as usize;
+                        jepa_loss = p["jepa_loss"].as_f64().map(|x| x as f32);
+                    }
+                    "skill_competition" => {
+                        cerebellum_steps = p["jepa_steps"].as_u64().unwrap_or(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        Self {
+            summary: val.to_string(),
+            consolidated_count,
+            jepa_steps,
+            jepa_pairs_trained,
+            jepa_loss,
+            cerebellum_steps,
+        }
+    }
 }
 
 #[async_trait]
@@ -116,6 +618,181 @@ pub trait MemoryPort: Send + Sync {
     async fn record_skill_outcome(&self, procedure_id: &str, won: bool) -> Result<()>;
     async fn ingest_reference_file(&self, path: &Path, tags: Vec<String>) -> Result<usize>;
     async fn trigger_dream(&self, agent_id: Option<&str>) -> Result<DreamReport>;
+
+    /// Cortical Layer-5 dual-projection `cognitive_bootstrap` (`IT` World Context vs. `PT` Directives, `D24`).
+    async fn bootstrap_l5(&self, query: &str, agent_id: &str) -> Result<BootstrapPayload> {
+        let block = self.bootstrap_session(query, agent_id).await?;
+        let (it_context_block, pt_directives_block) = split_bootstrap_assembled_sections(&block);
+        Ok(BootstrapPayload {
+            it_tokens: it_context_block.len().div_ceil(4),
+            pt_tokens: pt_directives_block.len().div_ceil(4),
+            assembled_block: block,
+            it_context_block,
+            pt_directives_block,
+            pt_ids: Vec::new(),
+            it_ids: Vec::new(),
+            apical_active: false,
+        })
+    }
+
+    /// `remember` returning store-time Micro-JEPA surprise and Layer-5 BTSP telemetry (`D24`).
+    async fn remember_with_outcome(&self, req: RememberRequest) -> Result<RememberOutcome> {
+        let salience = req.salience.unwrap_or(0.5);
+        let id = self.remember(req).await?;
+        Ok(RememberOutcome {
+            id,
+            layer: "working".to_string(),
+            salience,
+            jepa_prediction_error: None,
+            jepa_surprise_z: None,
+            btsp_plateau: false,
+        })
+    }
+
+    /// Creates a typed associative graph edge (`causal`, `temporal`, `supports`, `derived_from`, `contextual`, `semantic`, `D24`).
+    async fn associate_memories(
+        &self,
+        _source_id: &str,
+        _target_id: &str,
+        _link_type: &str,
+        _weight: f32,
+        _agent_id: &str,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Starts a sequential `Episode` under `agent_id` (`"hadron:cortex"`, `D24`).
+    async fn episode_start(&self, _title: &str, _agent_id: &str) -> Result<String> {
+        Ok(format!("ep_{}", Uuid::new_v4().simple()))
+    }
+
+    /// Appends a `D3`-clean `Shared` memory step to `episode_id` so Dream Phase 1 harvests
+    /// consecutive `TemporalNext` transitions for `associative_v1` (`D24`).
+    async fn episode_add_step(
+        &self,
+        _episode_id: &str,
+        _description: &str,
+        _memory_id: Option<&str>,
+        _agent_id: &str,
+    ) -> Result<u32> {
+        Ok(0)
+    }
+
+    /// Closes an active `Episode` with an optional summary (`D24`).
+    async fn episode_end(
+        &self,
+        _episode_id: &str,
+        _summary: Option<&str>,
+        _agent_id: &str,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Two-stage `ProceduralEngine::find_relevant_procedures` (`cerebellum_v1` + Wilson LB − `l5_rpe_alert`)
+    /// guarded by the `D24` Polyglot `PT` Firewall.
+    async fn find_relevant_procedures(&self, query: ProcedureQuery) -> Result<Vec<RecalledMemory>> {
+        let items = self
+            .recall(RecallQuery {
+                query: if query.query.trim().is_empty() {
+                    query.tags.join(" ")
+                } else {
+                    query.query
+                },
+                scope: MemoryScope::shared_cortex(),
+                shared_only: true,
+                memory_types: Some(vec![CerebroMemoryType::Procedural]),
+                tags_filter: Vec::new(),
+                limit: query.limit.max(1).saturating_mul(3),
+            })
+            .await?;
+        Ok(filter_and_rank_procedures_for_language(
+            items,
+            query.target_language,
+            query.limit.max(1),
+        ))
+    }
+
+    /// Stores a distilled `Schematic` architectural principle via `SchemaEngine::create_schema` (`D24`).
+    async fn create_schema(&self, req: CreateSchemaRequest) -> Result<String> {
+        let mut tags = vec!["schema".to_string(), "skill".to_string()];
+        for t in req.tags {
+            if !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+        self.remember(RememberRequest {
+            content: req.content,
+            memory_type: CerebroMemoryType::Schematic,
+            salience: req.salience.or(Some(0.75)),
+            tags,
+            scope: MemoryScope::shared_cortex(),
+            link_to_ids: req.source_ids,
+        })
+        .await
+    }
+
+    /// Queries matching `IT` `Schematic` memories via `SchemaEngine::find_matching_schemas` (`D24`).
+    async fn find_matching_schemas(&self, query: SchemaQuery) -> Result<Vec<RecalledMemory>> {
+        let qtext = query
+            .tags
+            .iter()
+            .chain(query.concepts.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let items = self
+            .recall(RecallQuery {
+                query: qtext,
+                scope: MemoryScope::shared_cortex(),
+                shared_only: true,
+                memory_types: Some(vec![CerebroMemoryType::Schematic]),
+                tags_filter: Vec::new(),
+                limit: query.limit.max(1).saturating_mul(3),
+            })
+            .await?;
+        Ok(filter_schemas_for_language(
+            items,
+            query.target_language,
+            query.limit.max(1),
+        ))
+    }
+
+    /// Exact SQL `AND` tag intersection lookup (`D24`).
+    async fn find_by_tags(
+        &self,
+        tags: &[String],
+        scope: MemoryScope,
+        limit: usize,
+    ) -> Result<Vec<RecalledMemory>> {
+        self.recall(RecallQuery {
+            query: tags.join(" "),
+            scope,
+            shared_only: false,
+            memory_types: None,
+            tags_filter: tags.to_vec(),
+            limit: limit.max(1),
+        })
+        .await
+    }
+
+    /// Fetches live Micro-JEPA (`associative_v1`, `cerebellum_v1`) & Layer-5 (`btsp_memories`, `rpe_alerts`) stats (`D24`).
+    async fn cortex_stats(&self) -> Result<CortexStatsSnapshot> {
+        Ok(CortexStatsSnapshot::default())
+    }
+
+    /// Runs `DreamEngine` consolidation under a mandatory non-global `agent_id` (defaulting to `"hadron:dream"`)
+    /// with an explicit LLM budget (`max_llm_calls = 0` runs fast `$0` pure-Rust Micro-JEPA + Wilson consolidation, `D24`).
+    async fn trigger_dream_with_budget(
+        &self,
+        agent_id: Option<&str>,
+        _max_llm_calls: usize,
+    ) -> Result<DreamReport> {
+        let safe_agent = agent_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(HADRON_DREAM_AGENT_ID);
+        self.trigger_dream(Some(safe_agent)).await
+    }
 }
 
 // ---------------------------------------------------------------------------
