@@ -72,8 +72,76 @@ pub async fn install_cerebro_from_git() -> Result<PathBuf> {
     })
 }
 
+/// Live `hadron doctor` diagnostic summary for `cerebro-mcp` (`D17` topology + `D18` `cerebro-infer`).
+#[derive(Debug, Clone, Default)]
+pub struct CerebroDoctorProbe {
+    pub tool_names: Vec<String>,
+    pub infer_models_cached: Vec<String>,
+    pub topology_enabled: bool,
+    pub jepa_enabled: bool,
+}
+
+/// Discovers cached pure-Rust `cerebro-infer` `.safetensors` models under `$CEREBRO_MODEL_CACHE`
+/// or `~/.cache/cerebro-models` (`D18` / `D23.1`).
+pub fn discover_cerebro_infer_models() -> Vec<String> {
+    let cache_root = std::env::var("CEREBRO_MODEL_CACHE")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".cache/cerebro-models"))
+        });
+    let Some(root) = cache_root.filter(|p| p.is_dir()) else {
+        return Vec::new();
+    };
+    let mut models = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir()
+                && std::fs::read_dir(&path).is_ok_and(|mut sub| {
+                    sub.any(|f| {
+                        f.ok()
+                            .and_then(|e| e.path().extension().map(|x| x == "safetensors"))
+                            .unwrap_or(false)
+                    })
+                })
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            {
+                models.push(name.to_string());
+            }
+        }
+    }
+    models.sort();
+    models
+}
+
 /// Verifies a live stdio JSON-RPC handshake (`initialize` -> `tools/list`) against `cerebro-mcp`.
 pub async fn verify_cerebro_roundtrip(binary: &Path, data_dir: &Path) -> Result<Vec<String>> {
     let client = McpStdioClient::new(binary.to_path_buf(), data_dir.to_path_buf());
     client.list_tool_names().await
+}
+
+/// Probes `cerebro-mcp` tool count, `D17` flag-complex topology, `D13` Micro-JEPA, and `D18`
+/// pure-Rust `cerebro-infer` `.safetensors` cache readiness in one stdio session (`D23.1`).
+pub async fn probe_cerebro_doctor(binary: &Path, data_dir: &Path) -> Result<CerebroDoctorProbe> {
+    let client = McpStdioClient::new(binary.to_path_buf(), data_dir.to_path_buf());
+    let tool_names = client.list_tool_names().await?;
+    let (topology_enabled, jepa_enabled) = match client
+        .call_tool("cortex_stats", serde_json::json!({}))
+        .await
+    {
+        Ok(val) => (
+            val["topology"]["enabled"].as_bool().unwrap_or(false),
+            val["jepa"]["enabled"].as_bool().unwrap_or(false),
+        ),
+        Err(_) => (false, false),
+    };
+    Ok(CerebroDoctorProbe {
+        tool_names,
+        infer_models_cached: discover_cerebro_infer_models(),
+        topology_enabled,
+        jepa_enabled,
+    })
 }

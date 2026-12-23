@@ -689,12 +689,26 @@ pub(crate) async fn probe_python_doctor_row(workspace_hint: Option<&Path>) -> La
 
 async fn probe_go_doctor_row() -> LanguageDoctorRow {
     let go = probe_version_line(Path::new("go"), &["version"]).await;
+    let staticcheck = probe_version_line(Path::new("staticcheck"), &["--version"]).await;
+    let golangci = probe_version_line(Path::new("golangci-lint"), &["--version"]).await;
+    let mut parts = Vec::new();
+    let runtime_ready = go.is_some();
+    match go {
+        Some(g) => parts.push(format!("{g} (go build + go vet + go test -json)")),
+        None => parts.push("go not found on PATH".to_string()),
+    }
+    if let Some(sc) = staticcheck {
+        parts.push(sc);
+    }
+    if let Some(gl) = golangci {
+        parts.push(gl);
+    }
     LanguageDoctorRow {
         language: LanguageKind::Go,
-        ast_status: "planned v1.1.1".to_string(),
+        ast_status: "go_ast (S44 pending)".to_string(),
         ast_ready: false,
-        runtime_ready: go.is_some(),
-        runtime_status: go.unwrap_or_else(|| "go not found on PATH".to_string()),
+        runtime_ready,
+        runtime_status: parts.join(" | "),
     }
 }
 

@@ -65,10 +65,10 @@ impl PromptLanguageProfile {
                 display_name: "Go",
                 code_fence_tag: "go",
                 default_contract_entry: "contract.go",
-                stub_idiom: "`panic(\"TODO\")`",
-                forbidden_suppressions: "`//nolint` or `t.Skip(...)`",
-                forbidden_unsafe_idioms: "`import \"unsafe\"`",
-                cytokinesis_rule: "package-scoped `<stem>_<child>.go`",
+                stub_idiom: "`panic(\"TODO\")` inside exported functions/methods (assign unused params `_ = param` so `go build`/`go vet` emits zero unused errors)",
+                forbidden_suppressions: "`//nolint`, `//lint:ignore`, `//go:noinline`, `t.Skip(...)`, `t.SkipNow()`, `t.Skipf(...)`",
+                forbidden_unsafe_idioms: "`import \"unsafe\"`, `import \"C\"` (`cgo`), or `//go:linkname`",
+                cytokinesis_rule: "flat same-directory `[<pkg_dir>/]<stem>_<child>.go` (`*_test.go` and sub-package directory splits banned)",
             },
         }
     }
@@ -100,6 +100,8 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         build_typescript_system_prompt(ctx, &src_prefix, &tests_prefix)
     } else if ctx.language == LanguageKind::Python {
         build_python_system_prompt(ctx, &src_prefix, &tests_prefix)
+    } else if ctx.language == LanguageKind::Go {
+        build_go_system_prompt(ctx)
     } else {
         match ctx.role {
         ModelRole::SpecArchitect => {
@@ -379,7 +381,10 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
                         LanguageKind::Python => {
                             format!("{}/<child>.py (__init__.py BANNED)", p.display())
                         }
-                        LanguageKind::Rust | LanguageKind::Go => {
+                        LanguageKind::Go => {
+                            format!("{}<child>.go (*_test.go BANNED)", p.display())
+                        }
+                        LanguageKind::Rust => {
                             format!("{}/<child>.rs (mod.rs BANNED)", p.display())
                         }
                     }
@@ -395,9 +400,11 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
     }
     user.push_str("\n## Current Owned Mutable Files\n");
     for (path, body) in &ctx.owned_files {
-        if ctx.polarity == Polarity::Antimatter && path.components().any(|c| c.as_os_str() == "src")
+        if ctx.polarity == Polarity::Antimatter
+            && (path.components().any(|c| c.as_os_str() == "src")
+                || (ctx.language == LanguageKind::Go && !LanguageKind::is_go_test_path(path)))
         {
-            // Layer-1 blindness defense-in-depth: never render Matter `src/` bodies to Antimatter!
+            // Layer-1 blindness defense-in-depth: never render Matter implementation bodies to Antimatter!
             continue;
         }
         user.push_str(&format!(
@@ -526,6 +533,59 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
   "files": [
     {{ "path": "{py_entry}", "content": "from dataclasses import dataclass\nfrom .module_a import run_example\n\n@dataclass(frozen=True)\nclass Example:\n    id: str\n\n__all__ = [\"Example\", \"run_example\"]\n" }},
     {{ "path": "{py_dir}/module_a.py", "content": "from __future__ import annotations\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import Example\n\ndef run_example(_item: Example) -> str:\n    raise NotImplementedError(\"TODO\")\n" }}
+  ]
+}}
+```
+"#
+            ));
+        } else if ctx.language == LanguageKind::Go {
+            let go_entry = ctx
+                .contract_files
+                .keys()
+                .next()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| {
+                    if ctx.crate_rel_dir.as_os_str().is_empty() {
+                        "contract.go".to_string()
+                    } else {
+                        format!("{}/contract.go", ctx.crate_rel_dir.display())
+                    }
+                });
+            let go_dir_prefix = Path::new(&go_entry)
+                .parent()
+                .map(|p| p.display().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|d| format!("{d}/"))
+                .unwrap_or_default();
+            let go_pkg_name = ctx
+                .target_package
+                .as_deref()
+                .and_then(|s| s.rsplit('/').next())
+                .unwrap_or("core")
+                .replace('-', "_");
+            user.push_str(&format!(
+                r#"
+## Required JSON Output Schema
+```json
+{{
+  "summary": "Brief 1-sentence technical summary of Go package contract architecture",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "bunch_plan": {{
+    "goal_summary": "Concise architectural summary",
+    "contract_paths": ["{go_entry}"],
+    "modules": [
+      {{
+        "module_name": "module_a",
+        "matter_paths": ["{go_dir_prefix}module_a.go"],
+        "antimatter_paths": ["{go_dir_prefix}module_a_adversarial_test.go"],
+        "depends_on": []
+      }}
+    ]
+  }},
+  "files": [
+    {{ "path": "{go_entry}", "content": "package {go_pkg_name}\n\ntype Example struct {{\n\tID string\n}}\n" }},
+    {{ "path": "{go_dir_prefix}module_a.go", "content": "package {go_pkg_name}\n\nfunc RunExample(in Example) string {{\n\t_ = in\n\tpanic(\"TODO\")\n}}\n" }}
   ]
 }}
 ```
@@ -1466,4 +1526,187 @@ pub fn parse_cross_crate_system4_verdict(
         verdict,
         tokens_used,
     })
+}
+
+fn build_go_system_prompt(ctx: &RfPromptContext) -> String {
+    let go_entry = ctx
+        .contract_files
+        .keys()
+        .next()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| {
+            if ctx.crate_rel_dir.as_os_str().is_empty() {
+                "contract.go".to_string()
+            } else {
+                format!("{}/contract.go", ctx.crate_rel_dir.display())
+            }
+        });
+    let go_dir_prefix = Path::new(&go_entry)
+        .parent()
+        .map(|p| p.display().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|d| format!("{d}/"))
+        .unwrap_or_default();
+    let mod_import = ctx.target_package.as_deref().unwrap_or("example.com/app");
+    let pkg_ident = mod_import
+        .rsplit('/')
+        .next()
+        .unwrap_or("app")
+        .replace('-', "_");
+
+    match ctx.role {
+        ModelRole::SpecArchitect => {
+            if ctx.repo_skeleton_summary.is_some() {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Brownfield Go RFQ Injector Mode, D16/D23.1). \
+                     You are injecting a cohesive feature slice into an EXISTING Go module/package (`{mod_import}`, package `{pkg_ident}`, contract entry `{go_entry}`). \
+                     CRITICAL S3* INVARIANT (`AmbientSymbolDeletion`): NEVER delete, rename, or unexport (`Foo` -> `foo`) any pre-existing exported \
+                     Capitalized `func`, method, `type`, `const`, or `var` in `{go_entry}` or any existing `.go` file! Keep 100% of existing declarations in \
+                     `{go_entry}` intact and append shared exported contract structs/interfaces/errors (`contract_paths: [\"{go_entry}\"]`). \
+                     Emit compiling `panic(\"TODO\")` exported function/method stubs in a NEW same-directory `{go_dir_prefix}<slice>.go` (`package {pkg_ident}`, \
+                     `matter_paths: [\"{go_dir_prefix}<slice>.go\"]`) and assign `{go_dir_prefix}<slice>_adversarial_test.go` (`antimatter_paths: [\"{go_dir_prefix}<slice>_adversarial_test.go\"]`). \
+                     Ensure zero unused imports (Go rejects unused imports at compile time!), never touch `go.mod`, `go.sum`, or `*_test.go`. \
+                     Respond ONLY with a single valid JSON object."
+                )
+            } else {
+                format!(
+                    "You are Hadron-RS SpecAgent (Ring 1: LINAC — Go Mode, D23.1). Produce a clean, compiling Go Neutral ContractParticle \
+                     (`package {pkg_ident}`) plus a `bunch_plan` decomposing 1 to 2 cohesive same-directory modules. Put shared exported `type` \
+                     structs/interfaces, sentinel `var Err...`, and doc invariants in `{go_entry}` (`contract_paths: [\"{go_entry}\"]`), and put \
+                     each module's compiling exported function/method stubs (`panic(\"TODO\")` in bodies) in `{go_dir_prefix}<name>.go` \
+                     (`matter_paths: [\"{go_dir_prefix}<name>.go\"]`, `antimatter_paths: [\"{go_dir_prefix}<name>_adversarial_test.go\"]`). \
+                     CRITICAL GO PACKAGE RULE: All `.go` files in `{go_dir_prefix}` share `package {pkg_ident}` — NEVER create subdirectories \
+                     (which create separate Go packages!), ensure zero unused imports, and never touch `go.mod` or `go.sum`. \
+                     Respond ONLY with a single valid JSON object."
+                )
+            }
+        }
+        ModelRole::MatterCoder => format!(
+            "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Language: Go, Ring: {}). \
+             Implement production Go code (`package {pkg_ident}`) strictly inside your `owned_files` (non-`*_test.go` files) to satisfy \
+             `contract_files` with zero `panic(\"TODO\")` stubs, zero `//nolint` / `//lint:ignore` / `//go:linkname` directives, zero \
+             `import \"unsafe\"` or `import \"C\"` (`cgo`), and zero unused variables/imports. If cytokinesis (`{go_dir_prefix}<stem>_<child>.go`) \
+             is unlocked, keep sibling files flat in the SAME directory under `package {pkg_ident}` (NEVER create subdirectories or `*_test.go`). \
+             Keep total diff within ~{} lines. Only if a frozen contract signature directly contradicts the Task Goal, set \
+             `contract_amendment_requested` to a concise 1-sentence petition (`Symbol: rationale`, no code). Respond ONLY with a single JSON object.",
+            ctx.ring.as_str(),
+            ctx.diff_line_cap
+        ),
+        ModelRole::AntimatterFalsifier => format!(
+            "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter, Language: Go, D3-Blind). \
+             You NEVER see Matter's implementation code. Write focused, high-signal black-box adversarial Go `testing` suites (~100–220 lines) \
+             strictly inside your `owned_files` (`{go_dir_prefix}*_adversarial_test.go`). Declare the file as external black-box \
+             `package {pkg_ident}_test` and import `\"{mod_import}\"` (plus Go standard library packages like `\"testing\"`, `\"bytes\"`, \
+             `\"errors\"`) to test strictly the exported public API declared in `contract_files`. NEVER call `t.Skip`, `t.SkipNow`, `t.Skipf`, \
+             NEVER add `//nolint`, NEVER write empty assertion-free `func Test...(t *testing.T) {{}}` bodies (assert via `t.Fatalf` / `t.Errorf`), \
+             and ensure zero unused imports/variables so `go vet` passes cleanly. Respond ONLY with a single valid JSON object."
+        ),
+        ModelRole::Healer => {
+            if ctx.polarity == Polarity::Antimatter {
+                format!(
+                    "You are Hadron-RS Antimatter HealerAgent (D3-Blind Go Test Audit Lane, D14.1/D23.1). \
+                     You NEVER see Matter's implementation code. Audit the diagnostics below against `Read-Only Contract Files` and fix any \
+                     test-side runtime panics (nil deref / slice bounds), invalid assumptions not guaranteed by `contract_files`, or `go vet` \
+                     errors in your `owned_files` (`*_test.go`, `package {pkg_ident}_test`) — NEVER add `t.Skip*`, `//nolint`, or drop `t.Fatal*`/`t.Error*` \
+                     assertion count below baseline. If your tests strictly reflect `contract_files`, set `\"contract_compliant\": true` and `\"files\": []`. \
+                     Respond ONLY with a single JSON object."
+                )
+            } else {
+                format!(
+                    "You are Hadron-RS HealerAgent (Go Adaptive Immune Quarantine Lane, D14.1/D23.1). \
+                     Perform a minimal surgical repair on `owned_files` (`package {pkg_ident}`) to eliminate every `go build`, `go vet`, `S3*`, \
+                     or `go test` failure below without using `//nolint`, `import \"unsafe\"`, or `import \"C\"`, while obeying `Read-Only Contract Files`. \
+                     If your `owned_files` ALREADY strictly satisfy every invariant in `Read-Only Contract Files` and the failure stems from an \
+                     invalid black-box test assumption, set `\"contract_compliant\": true` and `\"files\": []`. Respond ONLY with a single JSON object."
+                )
+            }
+        }
+        ModelRole::System4Architect => format!(
+            "You are Hadron-RS VSM System 4 Architect (Go Stagnation Pivot). Re-architect `contract_files` and `bunch_plan` \
+             (`package {pkg_ident}`, zero `unsafe`/`cgo`) to break the contract deadlock documented in the failure memories. \
+             Respond ONLY with a single JSON object."
+        ),
+        ModelRole::CoherenceCritic => {
+            "You are Hadron-RS CoherenceCritic. Score alignment with user intent.".to_string()
+        }
+    }
+}
+
+#[cfg(test)]
+mod go_prompt_tests {
+    use super::*;
+    use hadron_core::{CrateTargetKind, MorphogenState, RingKind};
+    use std::collections::BTreeMap;
+
+    fn base_go_ctx(role: ModelRole, polarity: Polarity) -> RfPromptContext {
+        RfPromptContext {
+            role,
+            model_id: "gemini-helium".to_string(),
+            temperature: 0.2,
+            diff_line_cap: 180,
+            task_goal: "Verify frame signer".to_string(),
+            module_name: "signer".to_string(),
+            ring: RingKind::Ps,
+            polarity,
+            contract_files: BTreeMap::new(),
+            owned_files: BTreeMap::new(),
+            active_diagnostics: Vec::new(),
+            recalled_memories: Vec::new(),
+            morphogens: MorphogenState::default(),
+            request_mitosis: false,
+            cytokinesis_stem: None,
+            allowed_owned_paths: Vec::new(),
+            mass_ceiling_loc: 350,
+            target_package: Some("example.com/transport".to_string()),
+            crate_rel_dir: PathBuf::new(),
+            language: LanguageKind::Go,
+            target_kind: CrateTargetKind::default(),
+            repo_skeleton_summary: None,
+            upstream_delta_skeletons: None,
+            focus_files: BTreeMap::new(),
+            s4_binding_ruling: None,
+            pool_name: None,
+            max_output_tokens_override: None,
+            reasoning_effort: None,
+            l5_it_context: None,
+            l5_pt_directives: None,
+        }
+    }
+
+    #[test]
+    fn go_antimatter_prompt_enforces_external_test_package_and_strips_non_test_go_bodies() {
+        let mut ctx = base_go_ctx(ModelRole::AntimatterFalsifier, Polarity::Antimatter);
+        ctx.contract_files.insert(
+            PathBuf::from("contract.go"),
+            "package transport\n\ntype Frame struct { Seq uint64 }\n".to_string(),
+        );
+        ctx.owned_files.insert(
+            PathBuf::from("signer.go"),
+            "package transport\n// SECRET MATTER IMPL\n".to_string(),
+        );
+        ctx.owned_files.insert(
+            PathBuf::from("signer_adversarial_test.go"),
+            "package transport_test\n".to_string(),
+        );
+        ctx.allowed_owned_paths = vec![PathBuf::from("signer_adversarial_test.go")];
+
+        let built = build_rf_cavity_prompt(&ctx);
+        assert!(built.system.contains("package transport_test"));
+        assert!(built.system.contains("\"example.com/transport\""));
+        assert!(
+            !built.user.contains("SECRET MATTER IMPL"),
+            "Layer-1 D3 prompt guard must strip non-*_test.go bodies from Go Antimatter prompts!"
+        );
+        assert!(built.user.contains("signer_adversarial_test.go"));
+    }
+
+    #[test]
+    fn go_matter_cytokinesis_scope_renders_flat_same_directory_prefix() {
+        let mut ctx = base_go_ctx(ModelRole::MatterCoder, Polarity::Matter);
+        ctx.target_package = Some("example.com/breaker".to_string());
+        ctx.allowed_owned_paths = vec![PathBuf::from("breaker.go"), PathBuf::from("breaker_")];
+
+        let built = build_rf_cavity_prompt(&ctx);
+        assert!(built.user.contains("breaker_<child>.go (*_test.go BANNED)"));
+    }
 }

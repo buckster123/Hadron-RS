@@ -557,14 +557,27 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
     match discover_cerebro_binary(cfg.cerebro.binary_path.as_deref()) {
         Some(bin) => {
             let cerebro_dir = cfg.effective_cerebro_data_dir();
-            match verify_cerebro_roundtrip(&bin, &cerebro_dir).await {
-                Ok(tools) => println!(
-                    "  {} {:<14} {} ({} MCP tools live)",
-                    "✓".green(),
-                    "cerebro-mcp",
-                    bin.display(),
-                    tools.len()
-                ),
+            match hadron_cerebro::probe_cerebro_doctor(&bin, &cerebro_dir).await {
+                Ok(probe) => {
+                    println!(
+                        "  {} {:<14} {} ({} MCP tools live | JEPA={} | D17-topology={})",
+                        "✓".green(),
+                        "cerebro-mcp",
+                        bin.display(),
+                        probe.tool_names.len(),
+                        if probe.jepa_enabled { "on" } else { "off" },
+                        if probe.topology_enabled { "on" } else { "off" }
+                    );
+                    let infer_note = if probe.infer_models_cached.is_empty() {
+                        "pure-Rust SIMD ready (models download on first embed)".to_string()
+                    } else {
+                        format!(
+                            "pure-Rust .safetensors cached [{}]",
+                            probe.infer_models_cached.join(", ")
+                        )
+                    };
+                    println!("  {} {:<14} {}", "✓".green(), "cerebro-infer", infer_note);
+                }
                 Err(e) => println!(
                     "  {} {:<14} {} (handshake error: {})",
                     "!".yellow(),
