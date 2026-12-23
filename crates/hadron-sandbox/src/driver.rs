@@ -705,8 +705,8 @@ async fn probe_go_doctor_row() -> LanguageDoctorRow {
     }
     LanguageDoctorRow {
         language: LanguageKind::Go,
-        ast_status: "go_ast (S44 pending)".to_string(),
-        ast_ready: false,
+        ast_status: "go_ast (pure Rust Go 1.18+ generics, active)".to_string(),
+        ast_ready: true,
         runtime_ready,
         runtime_status: parts.join(" | "),
     }
@@ -744,7 +744,10 @@ mod tests {
         assert!(rows[0].ast_ready);
         assert!(rows[0].runtime_ready);
         assert_eq!(rows[1].language, LanguageKind::TypeScript);
+        assert!(rows[1].ast_ready);
         assert_eq!(rows[2].language, LanguageKind::Python);
+        assert!(rows[2].ast_ready);
         assert_eq!(rows[3].language, LanguageKind::Go);
+        assert!(rows[3].ast_ready);
     }
 }
