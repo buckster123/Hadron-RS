@@ -81,10 +81,13 @@ pub async fn index_workspace(
     // 1. Explicit `--package <wanted>` targeting a TypeScript or Python package in a pure or mixed monorepo!
     if let Some(wanted) = target_package.map(str::trim).filter(|s| !s.is_empty()) {
         let wanted_norm = wanted.replace('_', "-");
-        if let Some(pkg) = non_rust_pkgs
-            .iter()
-            .find(|p| p.name == wanted || p.name.replace('_', "-") == wanted_norm)
-        {
+        if let Some(pkg) = non_rust_pkgs.iter().find(|p| {
+            let leaf = hadron_core::go_module_short_name(&p.name);
+            p.name == wanted
+                || p.name.replace('_', "-") == wanted_norm
+                || leaf == wanted
+                || leaf.replace('_', "-") == wanted_norm
+        }) {
             let is_multi = has_cargo || non_rust_pkgs.len() > 1;
             return Ok(build_non_rust_skeleton_from_meta(
                 &discovered_root,
@@ -736,7 +739,18 @@ pub(crate) fn discover_non_rust_packages(ws_root: &Path) -> Vec<WorkspacePackage
             candidate_dirs.push(rel.clone());
             if matches!(
                 name_str.as_str(),
-                "packages" | "apps" | "services" | "python" | "web" | "clients" | "workers"
+                "packages"
+                    | "apps"
+                    | "services"
+                    | "python"
+                    | "web"
+                    | "clients"
+                    | "workers"
+                    | "cmd"
+                    | "pkg"
+                    | "internal"
+                    | "go"
+                    | "modules"
             ) && let Ok(nested) = std::fs::read_dir(ws_root.join(&rel))
             {
                 let mut nested_dirs: Vec<PathBuf> = nested
@@ -757,6 +771,13 @@ pub(crate) fn discover_non_rust_packages(ws_root: &Path) -> Vec<WorkspacePackage
         }
     }
 
+    // Also harvest explicit `use (...)` directories from `go.work` at `ws_root` (`D23.1`).
+    for use_rel in parse_go_work_use_dirs(ws_root) {
+        if !candidate_dirs.contains(&use_rel) {
+            candidate_dirs.push(use_rel);
+        }
+    }
+
     let mut raw_pkgs: Vec<(WorkspacePackageMeta, Vec<String>)> = Vec::new();
     for rel_dir in candidate_dirs {
         let abs_dir = if rel_dir.as_os_str().is_empty() {
@@ -770,14 +791,20 @@ pub(crate) fn discover_non_rust_packages(ws_root: &Path) -> Vec<WorkspacePackage
         if let Some((py_meta, py_deps)) = try_build_py_package_meta(ws_root, &rel_dir, &abs_dir) {
             raw_pkgs.push((py_meta, py_deps));
         }
+        if let Some((go_meta, go_deps)) = try_build_go_package_meta(ws_root, &rel_dir, &abs_dir) {
+            raw_pkgs.push((go_meta, go_deps));
+        }
     }
 
     let known_names: BTreeMap<String, String> = raw_pkgs
         .iter()
         .flat_map(|(m, _)| {
+            let leaf = hadron_core::go_module_short_name(&m.name).to_string();
             [
                 (m.name.clone(), m.name.clone()),
                 (m.name.replace('_', "-"), m.name.clone()),
+                (leaf.clone(), m.name.clone()),
+                (leaf.replace('_', "-"), m.name.clone()),
             ]
         })
         .collect();
@@ -1132,6 +1159,214 @@ fn extract_leading_py_docstring(src: &str) -> Option<String> {
     None
 }
 
+fn parse_go_work_use_dirs(ws_root: &Path) -> Vec<PathBuf> {
+    let Ok(raw) = std::fs::read_to_string(ws_root.join("go.work")) else {
+        return Vec::new();
+    };
+    let mut dirs = Vec::new();
+    let mut in_use_block = false;
+    for line in raw.lines() {
+        let clean = line.split("//").next().unwrap_or("").trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.starts_with("use (") || clean == "use(" {
+            in_use_block = true;
+            continue;
+        }
+        if in_use_block && clean == ")" {
+            in_use_block = false;
+            continue;
+        }
+        let dir_tok = if in_use_block {
+            Some(clean)
+        } else {
+            clean.strip_prefix("use ").map(str::trim)
+        };
+        if let Some(tok) = dir_tok {
+            let unquoted = tok.trim_matches('"').trim_start_matches("./").trim();
+            if unquoted.is_empty() || unquoted == "." {
+                dirs.push(PathBuf::new());
+            } else {
+                let rel = PathBuf::from(unquoted);
+                if ws_root.join(&rel).is_dir() {
+                    dirs.push(rel);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+fn try_build_go_package_meta(
+    ws_root: &Path,
+    crate_rel_dir: &Path,
+    abs_dir: &Path,
+) -> Option<(WorkspacePackageMeta, Vec<String>)> {
+    let go_mod_path = abs_dir.join("go.mod");
+    if !go_mod_path.is_file() {
+        return None;
+    }
+    let raw_mod = std::fs::read_to_string(&go_mod_path).ok()?;
+    let mut module_path: Option<String> = None;
+    let mut declared_deps = Vec::new();
+    let mut in_require_block = false;
+
+    for line in raw_mod.lines() {
+        let clean = line.split("//").next().unwrap_or("").trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some(rest) = clean.strip_prefix("module ") {
+            let m = rest.trim().trim_matches('"');
+            if !m.is_empty() {
+                module_path = Some(m.to_string());
+            }
+            continue;
+        }
+        if clean.starts_with("require (") || clean == "require(" {
+            in_require_block = true;
+            continue;
+        }
+        if in_require_block && clean == ")" {
+            in_require_block = false;
+            continue;
+        }
+        let req_line = if in_require_block {
+            Some(clean)
+        } else {
+            clean.strip_prefix("require ").map(str::trim)
+        };
+        if let Some(rline) = req_line
+            && let Some(dep_mod) = rline.split_whitespace().next()
+        {
+            declared_deps.push(dep_mod.trim_matches('"').to_string());
+        }
+    }
+
+    let fallback_name = crate_rel_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("go-module");
+    let name = module_path.unwrap_or_else(|| fallback_name.to_string());
+    let short_leaf = hadron_core::go_module_short_name(&name).replace('-', "_");
+
+    let mut dir_go_files: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(abs_dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file()
+                && p.extension().and_then(|x| x.to_str()) == Some("go")
+                && !LanguageKind::is_go_test_path(&p)
+            {
+                let rel = if crate_rel_dir.as_os_str().is_empty() {
+                    PathBuf::from(e.file_name())
+                } else {
+                    crate_rel_dir.join(e.file_name())
+                };
+                dir_go_files.push(rel);
+            }
+        }
+    }
+    dir_go_files.sort();
+
+    let contract_cand = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("contract.go")
+    } else {
+        crate_rel_dir.join("contract.go")
+    };
+    let leaf_cand = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from(format!("{short_leaf}.go"))
+    } else {
+        crate_rel_dir.join(format!("{short_leaf}.go"))
+    };
+    let entry_rel_path = if dir_go_files.contains(&contract_cand) {
+        contract_cand
+    } else if dir_go_files.contains(&leaf_cand) {
+        leaf_cand
+    } else if let Some(non_main) = dir_go_files
+        .iter()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) != Some("main.go"))
+    {
+        non_main.clone()
+    } else if let Some(first) = dir_go_files.first() {
+        first.clone()
+    } else {
+        contract_cand
+    };
+
+    let manifest_rel_path = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("go.mod")
+    } else {
+        crate_rel_dir.join("go.mod")
+    };
+
+    let mut all_go_files = Vec::new();
+    collect_ext_files_recursive(ws_root, crate_rel_dir, &["go"], &mut all_go_files);
+    all_go_files.sort();
+    all_go_files.dedup();
+
+    let mut exported_symbols = Vec::new();
+    let mut module_stems = Vec::new();
+    let mut crate_doc = None;
+    let mut entry_signature_stub = None;
+
+    for rel in &all_go_files {
+        if LanguageKind::is_go_test_path(rel) {
+            continue;
+        }
+        if let Some(stem) = rel.file_stem().and_then(|s| s.to_str())
+            && !matches!(stem, "contract" | "doc" | "main")
+        {
+            module_stems.push(stem.to_string());
+        }
+        let Ok(src) = std::fs::read_to_string(ws_root.join(rel)) else {
+            continue;
+        };
+        let base = crate::go_ast::extract_go_head_baseline(&src, rel);
+        if *rel == entry_rel_path {
+            entry_signature_stub = Some(base.signature_stub.clone());
+            let doc_lines: Vec<&str> = src
+                .lines()
+                .take(15)
+                .map(str::trim)
+                .filter(|l| l.starts_with("//"))
+                .map(|l| l.trim_start_matches('/').trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            if !doc_lines.is_empty() {
+                crate_doc = Some(doc_lines.join(" "));
+            }
+        }
+        for sym in base.pub_symbols {
+            let ident = sym.split_whitespace().last().unwrap_or(&sym);
+            exported_symbols.push(ident.to_string());
+        }
+    }
+    exported_symbols.sort();
+    exported_symbols.dedup();
+    module_stems.sort();
+    module_stems.dedup();
+
+    Some((
+        WorkspacePackageMeta {
+            name,
+            language: LanguageKind::Go,
+            manifest_rel_path,
+            crate_rel_dir: crate_rel_dir.to_path_buf(),
+            entry_rel_path,
+            target_kind: CrateTargetKind::default(),
+            description: crate_doc.clone(),
+            workspace_deps: Vec::new(),
+            exported_symbols,
+            module_stems,
+            crate_doc,
+            entry_signature_stub,
+        },
+        declared_deps,
+    ))
+}
+
 fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths: &[PathBuf]) {
     let src_root = skel.src_root();
     let tests_root = skel.tests_root();
@@ -1184,6 +1419,30 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
             let base = crate::py_driver::extract_py_head_baseline(&src, &rel);
             skel.head_files.insert(rel, base);
         }
+    } else if skel.language == LanguageKind::Go {
+        let mut go_files = Vec::new();
+        collect_ext_files_recursive(
+            &skel.workspace_root,
+            &skel.crate_rel_dir,
+            &["go"],
+            &mut go_files,
+        );
+        go_files.sort();
+        go_files.dedup();
+        for rel in go_files {
+            if let Some(parent) = rel.parent()
+                && parent != skel.crate_rel_dir
+                && skel.workspace_root.join(parent).join("go.mod").is_file()
+            {
+                continue;
+            }
+            let full = skel.workspace_root.join(&rel);
+            let Ok(src) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            let base = crate::go_ast::extract_go_head_baseline(&src, &rel);
+            skel.head_files.insert(rel, base);
+        }
     } else {
         let mut rs_files = Vec::new();
         collect_rs_files_recursive(&skel.workspace_root, &src_root, &mut rs_files);
@@ -1202,20 +1461,38 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
         }
     }
 
+    let is_src_head_file = |k: &Path| -> bool {
+        if skel.language == LanguageKind::Go {
+            (skel.crate_rel_dir.as_os_str().is_empty() || k.starts_with(&skel.crate_rel_dir))
+                && k.extension().and_then(|e| e.to_str()) == Some("go")
+                && !LanguageKind::is_go_test_path(k)
+        } else {
+            k.starts_with(&src_root)
+        }
+    };
+    let is_test_head_file = |k: &Path| -> bool {
+        if skel.language == LanguageKind::Go {
+            (skel.crate_rel_dir.as_os_str().is_empty() || k.starts_with(&skel.crate_rel_dir))
+                && LanguageKind::is_go_test_path(k)
+        } else {
+            k.starts_with(&tests_root)
+        }
+    };
+
     let src_file_count = skel
         .head_files
         .keys()
-        .filter(|k| k.starts_with(&src_root))
+        .filter(|k| is_src_head_file(k))
         .count();
     let test_file_count = skel
         .head_files
         .keys()
-        .filter(|k| k.starts_with(&tests_root))
+        .filter(|k| is_test_head_file(k))
         .count();
     let total_src_loc: usize = skel
         .head_files
         .iter()
-        .filter(|(k, _)| k.starts_with(&src_root))
+        .filter(|(k, _)| is_src_head_file(k))
         .map(|(_, b)| b.loc)
         .sum();
     let non_placeholder_syms = skel
@@ -1255,7 +1532,7 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
             .head_files
             .iter()
             .filter(|(rel, _)| {
-                rel.starts_with(&src_root) && **rel != skel.entry_rel_path && !chosen.contains(*rel)
+                is_src_head_file(rel) && **rel != skel.entry_rel_path && !chosen.contains(*rel)
             })
             .map(|(rel, base)| (score_file_relevance(rel, base, &query_terms), rel.clone()))
             .collect();
@@ -1430,7 +1707,13 @@ fn render_skeleton_markdown(skel: &RepoSkeleton, total_src_loc: usize) -> String
     };
     out.push_str("\nPublic / Crate Signatures (`HEAD` `RepoSkeleton`):\n");
     for (rel, base) in &skel.head_files {
-        if !rel.starts_with(skel.src_root()) || base.signature_stub.trim().is_empty() {
+        let is_src = if skel.language == LanguageKind::Go {
+            rel.extension().and_then(|e| e.to_str()) == Some("go")
+                && !LanguageKind::is_go_test_path(rel)
+        } else {
+            rel.starts_with(skel.src_root())
+        };
+        if !is_src || base.signature_stub.trim().is_empty() {
             continue;
         }
         let block = format!(

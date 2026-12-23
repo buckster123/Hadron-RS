@@ -110,7 +110,43 @@ impl LanguageKind {
             .and_then(|n| n.to_str())
             .is_some_and(|name| name.ends_with("_test.go"))
     }
+}
 
+/// Extracts the short package/module leaf from a Go module path (`example.com/acme/wire/v2` -> `wire`).
+pub fn go_module_short_name(module_path: &str) -> &str {
+    let trimmed = module_path.trim().trim_end_matches('/');
+    let mut parts = trimmed.rsplit('/');
+    let Some(last) = parts.next() else {
+        return trimmed;
+    };
+    if last.len() >= 2
+        && last.starts_with('v')
+        && last[1..].chars().all(|c| c.is_ascii_digit())
+        && let Some(prev) = parts.next()
+        && !prev.is_empty()
+    {
+        return prev;
+    }
+    last
+}
+
+/// Matches a workspace-relative path against a directory root (`src`, `crates/foo/src`) or a
+/// Go polarity-filtered managed-root sentinel (`go_src:<rel_dir>` / `go_tests:<rel_dir>`, `D23.1`).
+pub fn path_matches_managed_token(path: &Path, managed_token: &str) -> bool {
+    if let Some(dir_rel) = managed_token.strip_prefix("go_src:") {
+        let in_dir = dir_rel.is_empty() || path.starts_with(dir_rel);
+        return in_dir
+            && path.extension().and_then(|e| e.to_str()) == Some("go")
+            && !LanguageKind::is_go_test_path(path);
+    }
+    if let Some(dir_rel) = managed_token.strip_prefix("go_tests:") {
+        let in_dir = dir_rel.is_empty() || path.starts_with(dir_rel);
+        return in_dir && LanguageKind::is_go_test_path(path);
+    }
+    path.starts_with(managed_token)
+}
+
+impl LanguageKind {
     /// Computes `(subtree_or_prefix_sentinel, stem)` for Stage-1 Cytokinesis (`D11` / `D23` / `D23.1`):
     /// - `Rust`: `[<pkg>/]src/<stem>.rs` -> `([<pkg>/]src/<stem>, <stem>)` (`<stem>` not in `lib|main|mod`)
     /// - `TypeScript`: `[<pkg>/]src/<stem>.ts` -> `([<pkg>/]src/<stem>, <stem>)` (`<stem>` not in `index|main`)
@@ -836,6 +872,9 @@ pub struct RepoSkeleton {
 
 impl RepoSkeleton {
     pub fn src_root(&self) -> PathBuf {
+        if self.language == LanguageKind::Go {
+            return self.crate_rel_dir.clone();
+        }
         if self.crate_rel_dir.as_os_str().is_empty() {
             PathBuf::from("src")
         } else {
@@ -844,6 +883,9 @@ impl RepoSkeleton {
     }
 
     pub fn tests_root(&self) -> PathBuf {
+        if self.language == LanguageKind::Go {
+            return self.crate_rel_dir.clone();
+        }
         if self.crate_rel_dir.as_os_str().is_empty() {
             PathBuf::from("tests")
         } else {
@@ -851,14 +893,36 @@ impl RepoSkeleton {
         }
     }
 
-    /// Normalizes a model-emitted crate-relative path (`src/foo.rs`, `tests/foo_adv.rs`) into a
-    /// workspace-relative path (`crates/<pkg>/src/foo.rs`) when `crate_rel_dir` is non-empty.
+    /// Managed snapshot/overlay token for source implementation files (`src` or `go_src:<dir>`, `D23.1`).
+    pub fn managed_src_token(&self) -> String {
+        if self.language == LanguageKind::Go {
+            format!("go_src:{}", self.crate_rel_dir.display())
+        } else {
+            self.src_root().to_string_lossy().into_owned()
+        }
+    }
+
+    /// Managed snapshot/overlay token for test files (`tests` or `go_tests:<dir>`, `D23.1`).
+    pub fn managed_tests_token(&self) -> String {
+        if self.language == LanguageKind::Go {
+            format!("go_tests:{}", self.crate_rel_dir.display())
+        } else {
+            self.tests_root().to_string_lossy().into_owned()
+        }
+    }
+
+    /// Normalizes a model-emitted crate-relative path (`src/foo.rs`, `tests/foo_adv.rs`, `signer.go`)
+    /// into a workspace-relative path (`crates/<pkg>/src/foo.rs`, `services/<pkg>/signer.go`) when
+    /// `crate_rel_dir` is non-empty.
     pub fn normalize_crate_rel_path(&self, candidate: &Path) -> PathBuf {
         if self.crate_rel_dir.as_os_str().is_empty() || candidate.starts_with(&self.crate_rel_dir) {
             candidate.to_path_buf()
         } else if candidate.starts_with("src")
             || candidate.starts_with("tests")
             || candidate == Path::new("Cargo.toml")
+            || (self.language == LanguageKind::Go
+                && (candidate == Path::new("go.mod")
+                    || candidate.extension().and_then(|e| e.to_str()) == Some("go")))
         {
             self.crate_rel_dir.join(candidate)
         } else {

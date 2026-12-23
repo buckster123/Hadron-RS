@@ -557,12 +557,14 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
                 .filter(|s| !s.is_empty())
                 .map(|d| format!("{d}/"))
                 .unwrap_or_default();
-            let go_pkg_name = ctx
-                .target_package
-                .as_deref()
-                .and_then(|s| s.rsplit('/').next())
-                .unwrap_or("core")
-                .replace('-', "_");
+            let go_pkg_name = extract_go_pkg_ident_from_contracts(&ctx.contract_files)
+                .unwrap_or_else(|| {
+                    ctx.target_package
+                        .as_deref()
+                        .map(hadron_core::go_module_short_name)
+                        .unwrap_or("core")
+                        .replace('-', "_")
+                });
             user.push_str(&format!(
                 r#"
 ## Required JSON Output Schema
@@ -1528,6 +1530,30 @@ pub fn parse_cross_crate_system4_verdict(
     })
 }
 
+fn extract_go_pkg_ident_from_contracts(
+    contracts: &std::collections::BTreeMap<PathBuf, String>,
+) -> Option<String> {
+    for (p, src) in contracts {
+        if p.extension().and_then(|e| e.to_str()) != Some("go") {
+            continue;
+        }
+        for line in src.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("package ") {
+                let ident = rest
+                    .split(|c: char| c.is_whitespace() || c == '/' || c == ';')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !ident.is_empty() {
+                    return Some(ident.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn build_go_system_prompt(ctx: &RfPromptContext) -> String {
     let go_entry = ctx
         .contract_files
@@ -1548,11 +1574,8 @@ fn build_go_system_prompt(ctx: &RfPromptContext) -> String {
         .map(|d| format!("{d}/"))
         .unwrap_or_default();
     let mod_import = ctx.target_package.as_deref().unwrap_or("example.com/app");
-    let pkg_ident = mod_import
-        .rsplit('/')
-        .next()
-        .unwrap_or("app")
-        .replace('-', "_");
+    let pkg_ident = extract_go_pkg_ident_from_contracts(&ctx.contract_files)
+        .unwrap_or_else(|| hadron_core::go_module_short_name(mod_import).replace('-', "_"));
 
     match ctx.role {
         ModelRole::SpecArchitect => {

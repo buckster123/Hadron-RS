@@ -96,6 +96,60 @@ pub fn sync_collider_sync(
 fn copy_selected_paths(src_root: &Path, dst_root: &Path, rel_paths: &[PathBuf]) -> Result<()> {
     for rel in rel_paths {
         let norm = normalize_rel(rel);
+        // Handle Go flat same-directory Stage-1 cytokinesis sentinel `[<pkg_dir>/]<stem>_` (`D23.1`)
+        if norm.extension().is_none()
+            && let Some(prefix) = norm.file_name().and_then(|n| n.to_str())
+            && prefix.ends_with('_')
+            && prefix.len() > 1
+        {
+            let parent_rel = norm.parent().unwrap_or_else(|| Path::new(""));
+            let src_dir = if parent_rel.as_os_str().is_empty() {
+                src_root.to_path_buf()
+            } else {
+                src_root.join(parent_rel)
+            };
+            let dst_dir = if parent_rel.as_os_str().is_empty() {
+                dst_root.to_path_buf()
+            } else {
+                dst_root.join(parent_rel)
+            };
+            if dst_dir.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&dst_dir)
+            {
+                for e in entries.flatten() {
+                    let cand_rel = if parent_rel.as_os_str().is_empty() {
+                        PathBuf::from(e.file_name())
+                    } else {
+                        parent_rel.join(e.file_name())
+                    };
+                    if hadron_core::LanguageKind::Go
+                        .is_valid_cytokinesis_child_path(&cand_rel, &norm)
+                    {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            if src_dir.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&src_dir)
+            {
+                std::fs::create_dir_all(&dst_dir)?;
+                for e in entries.flatten() {
+                    let cand_rel = if parent_rel.as_os_str().is_empty() {
+                        PathBuf::from(e.file_name())
+                    } else {
+                        parent_rel.join(e.file_name())
+                    };
+                    if e.file_type().is_ok_and(|t| t.is_file())
+                        && hadron_core::LanguageKind::Go
+                            .is_valid_cytokinesis_child_path(&cand_rel, &norm)
+                    {
+                        std::fs::copy(e.path(), dst_root.join(&cand_rel))?;
+                    }
+                }
+            }
+            continue;
+        }
+
         let src = src_root.join(&norm);
         let dst = dst_root.join(&norm);
         if src.is_file() {

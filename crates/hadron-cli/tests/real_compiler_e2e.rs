@@ -4534,3 +4534,361 @@ description = "Rust backend telemetry pulse wire encoder"
         "Wavefront collision suites must pass across both Cargo and Node 22 packages, got {passed_sum}"
     );
 }
+
+#[tokio::test]
+async fn go_toolchain_driver_enforces_same_dir_d3_landlock_s3_star_and_extracts_at_lhc() {
+    use hadron_core::{
+        BunchPlan, CoherenceRequest, CoherenceVerdict, FileMutation, LlmPort, ModelDescriptor,
+        ModelRole, PlannedModule, ProviderKind, RfImpulseResponse, RfPromptContext,
+    };
+    use std::path::{Path, PathBuf};
+
+    let go_ok = std::process::Command::new("go")
+        .arg("version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !go_ok {
+        eprintln!("skipping Go E2E test because `go` binary is not on PATH");
+        return;
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("go_frameguard");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::write(
+        repo_dir.join("go.mod"),
+        "module example.com/frameguard/v2\n\ngo 1.22\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("contract.go"),
+        r#"package frameguard
+
+// MaxEpoch bounds 16-bit wire epochs.
+const MaxEpoch uint16 = 0xffff
+
+type FrameHeader struct {
+	Epoch uint16
+	Seq   uint64
+}
+
+func ClampEpoch(e int) uint16 {
+	if e < 0 {
+		return 0
+	}
+	if e > int(MaxEpoch) {
+		return MaxEpoch
+	}
+	return uint16(e)
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo_dir.join("baseline_test.go"),
+        r#"package frameguard_test
+
+import (
+	"testing"
+
+	"example.com/frameguard/v2"
+)
+
+func TestBaselineClampEpoch(t *testing.T) {
+	if got := frameguard.ClampEpoch(42); got != 42 {
+		t.Fatalf("got %d, want 42", got)
+	}
+}
+"#,
+    )
+    .unwrap();
+    for args in [
+        &["init"][..],
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@localhost",
+            "commit",
+            "-m",
+            "init brownfield go module",
+        ][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo_dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    struct GoE2eLlm {
+        matter_calls: std::sync::atomic::AtomicUsize,
+        healer_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmPort for GoE2eLlm {
+        async fn list_models(&self) -> hadron_core::Result<Vec<ModelDescriptor>> {
+            Ok(vec![ModelDescriptor {
+                id: "mock-go".into(),
+                display_name: None,
+                provider: ProviderKind::OpenAiCompat,
+                owned_by: Some("hadron-mock".into()),
+            }])
+        }
+
+        async fn execute_rf_impulse(
+            &self,
+            ctx: &RfPromptContext,
+        ) -> hadron_core::Result<RfImpulseResponse> {
+            assert_eq!(ctx.language, hadron_core::LanguageKind::Go);
+            match ctx.role {
+                ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                    summary: "Add FNV64 tag signer contract while preserving ClampEpoch".into(),
+                    files: vec![
+                        FileMutation {
+                            path: PathBuf::from("contract.go"),
+                            content: r#"package frameguard
+
+const MaxEpoch uint16 = 0xffff
+
+type FrameHeader struct {
+	Epoch uint16
+	Seq   uint64
+}
+
+func ClampEpoch(e int) uint16 {
+	if e < 0 {
+		return 0
+	}
+	if e > int(MaxEpoch) {
+		return MaxEpoch
+	}
+	return uint16(e)
+}
+
+type SignedTag struct {
+	Header FrameHeader
+	Tag    uint64
+}
+"#
+                            .into(),
+                        },
+                        FileMutation {
+                            path: PathBuf::from("signer.go"),
+                            content: r#"package frameguard
+
+func SignHeader(key uint64, hdr FrameHeader) SignedTag {
+	_ = key
+	_ = hdr
+	panic("TODO")
+}
+"#
+                            .into(),
+                        },
+                    ],
+                    delete_files: Vec::new(),
+                    bunch_plan: Some(BunchPlan {
+                        goal_summary: "Add Go SignHeader slice".into(),
+                        contract_paths: vec![PathBuf::from("contract.go")],
+                        modules: vec![PlannedModule {
+                            module_name: "signer".into(),
+                            matter_paths: vec![PathBuf::from("signer.go")],
+                            antimatter_paths: vec![PathBuf::from("signer_adversarial_test.go")],
+                            depends_on: Vec::new(),
+                        }],
+                    }),
+                    applied_skill_id: None,
+                    contract_amendment_requested: None,
+                    contract_compliant: false,
+                    tokens_used: 180,
+                }),
+                ModelRole::MatterCoder => {
+                    let call = self
+                        .matter_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let src = if call == 0 {
+                        // Orbit 1: attempts `//nolint` suppression -> must be rejected by GoAstAuditor S3*!
+                        r#"package frameguard
+
+//nolint:govet
+func SignHeader(key uint64, hdr FrameHeader) SignedTag {
+	return SignedTag{Header: hdr, Tag: key ^ hdr.Seq}
+}
+"#
+                    } else {
+                        // Orbit 2: clean compiling implementation, but forgets `uint64(hdr.Epoch)` mix (caught in SPS!)
+                        r#"package frameguard
+
+func SignHeader(key uint64, hdr FrameHeader) SignedTag {
+	return SignedTag{Header: hdr, Tag: key ^ hdr.Seq}
+}
+"#
+                    };
+                    Ok(RfImpulseResponse {
+                        summary: "Implement SignHeader".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("signer.go"),
+                            content: src.into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 160,
+                    })
+                }
+                ModelRole::AntimatterFalsifier => {
+                    // Layer-1 D3 check: Antimatter must NEVER receive `signer.go` implementation in `owned_files`
+                    assert!(!ctx.owned_files.contains_key(Path::new("signer.go")));
+                    Ok(RfImpulseResponse {
+                        summary:
+                            "Black-box package frameguard_test suite + Landlock containment check"
+                                .into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("signer_adversarial_test.go"),
+                            content: r#"package frameguard_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"example.com/frameguard/v2"
+)
+
+func TestLandlockBlocksParentAndSiblingMatterWorktrees(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd failed: %v", err)
+	}
+	parent := filepath.Dir(cwd)
+	entries, err := os.ReadDir(parent)
+	if err == nil {
+		for _, e := range entries {
+			if strings.Contains(e.Name(), "-matter") {
+				if _, rerr := os.ReadFile(filepath.Join(parent, e.Name(), "signer.go")); rerr == nil {
+					t.Fatalf("D3 Landlock breach: read sibling matter signer.go!")
+				}
+			}
+		}
+	}
+}
+
+func TestSignHeaderMixesKeyEpochAndSeq(t *testing.T) {
+	hdrA := frameguard.FrameHeader{Epoch: 1, Seq: 99}
+	hdrB := frameguard.FrameHeader{Epoch: 2, Seq: 99}
+	tagA := frameguard.SignHeader(7, hdrA)
+	tagB := frameguard.SignHeader(7, hdrB)
+	if tagA.Tag == tagB.Tag {
+		t.Fatalf("distinct epochs produced identical tag %d", tagA.Tag)
+	}
+	if tagA.Tag != (7 ^ (uint64(1) << 48) ^ 99) {
+		t.Fatalf("unexpected tag %d", tagA.Tag)
+	}
+}
+"#
+                            .into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 210,
+                    })
+                }
+                ModelRole::Healer => {
+                    self.healer_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(RfImpulseResponse {
+                        summary: "Mix shifted Epoch into SignHeader tag".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("signer.go"),
+                            content: r#"package frameguard
+
+func SignHeader(key uint64, hdr FrameHeader) SignedTag {
+	tag := key ^ (uint64(hdr.Epoch) << 48) ^ hdr.Seq
+	return SignedTag{Header: hdr, Tag: tag}
+}
+"#
+                            .into(),
+                        }],
+                        delete_files: Vec::new(),
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 150,
+                    })
+                }
+                other => panic!("unexpected role in Go E2E test: {other:?}"),
+            }
+        }
+
+        async fn evaluate_coherence(
+            &self,
+            _req: &CoherenceRequest,
+        ) -> hadron_core::Result<CoherenceVerdict> {
+            Ok(CoherenceVerdict {
+                coherence_score: 0.99,
+                rationale: "Clean Go package frameguard slice".into(),
+                tokens_used: 60,
+            })
+        }
+    }
+
+    let cfg = HadronConfig {
+        data_dir: tmp.path().join("hadron_data"),
+        ..Default::default()
+    };
+    let sandbox = Arc::new(LocalSandboxAdapter::new(
+        cfg.data_dir.clone(),
+        cfg.sandbox.clone(),
+        true,
+    ));
+    let llm = Arc::new(GoE2eLlm {
+        matter_calls: std::sync::atomic::AtomicUsize::new(0),
+        healer_calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let memory = Arc::new(InMemoryMockAdapter::new());
+    let bus = Arc::new(BroadcastEventBus::default());
+    let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+
+    let report = coord
+        .inject_and_run(RunRequest {
+            run_id: Some(uuid::Uuid::new_v4()),
+            task: "Add SignHeader XOR tagger mixing key, shifted Epoch, and Seq".into(),
+            workspace_path: repo_dir.clone(),
+            target_ring: RingKind::Lhc,
+            apply_on_extract: true,
+            target_package: None,
+            target_packages: Vec::new(),
+            wavefront_auto: false,
+            focus_paths: Vec::new(),
+            reaction: None,
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        report.extracted,
+        "Go E2E run must extract cleanly at LHC: {report:?}"
+    );
+    assert!(
+        llm.matter_calls.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "GoAstAuditor S3* must reject Orbit-1 `//nolint` and force Orbit-2 clean synthesis"
+    );
+    assert!(
+        llm.healer_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "SPS `go test -json -count=1` must catch missing Epoch mix and trigger Healer"
+    );
+    assert!(repo_dir.join("go.mod").is_file());
+    assert!(repo_dir.join("baseline_test.go").is_file());
+    assert!(repo_dir.join("signer.go").is_file());
+    assert!(repo_dir.join("signer_adversarial_test.go").is_file());
+}

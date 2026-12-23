@@ -1161,6 +1161,33 @@ fn copy_base_tree_for_overlay(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+fn remove_go_polarity_files_recursive(dir: &Path, remove_tests: bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if matches!(
+            name.to_str(),
+            Some(".git" | ".hadron" | "target" | "vendor" | "node_modules" | ".venv")
+        ) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            remove_go_polarity_files_recursive(&path, remove_tests);
+        } else if ft.is_file() && path.extension().and_then(|e| e.to_str()) == Some("go") {
+            let is_test = LanguageKind::is_go_test_path(&path);
+            if is_test == remove_tests {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 pub fn materialize_lkg_overlay_default(
     base_worktree: &Path,
     overlay_dir: &Path,
@@ -1172,9 +1199,25 @@ pub fn materialize_lkg_overlay_default(
     }
     copy_base_tree_for_overlay(base_worktree, overlay_dir)?;
     for root in managed_roots {
-        let target = overlay_dir.join(root);
-        if target.exists() {
-            let _ = std::fs::remove_dir_all(&target);
+        if let Some(dir_rel) = root.strip_prefix("go_src:") {
+            let target = if dir_rel.is_empty() {
+                overlay_dir.to_path_buf()
+            } else {
+                overlay_dir.join(dir_rel)
+            };
+            remove_go_polarity_files_recursive(&target, false);
+        } else if let Some(dir_rel) = root.strip_prefix("go_tests:") {
+            let target = if dir_rel.is_empty() {
+                overlay_dir.to_path_buf()
+            } else {
+                overlay_dir.join(dir_rel)
+            };
+            remove_go_polarity_files_recursive(&target, true);
+        } else {
+            let target = overlay_dir.join(root);
+            if target.exists() {
+                let _ = std::fs::remove_dir_all(&target);
+            }
         }
     }
     for (rel, bytes) in lkg_files {
