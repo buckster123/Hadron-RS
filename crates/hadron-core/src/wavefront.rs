@@ -111,7 +111,15 @@ impl WorkspaceDag {
             .iter()
             .filter(|p| {
                 let leaf = go_module_short_name(&p.name);
-                leaf == wanted || leaf.replace('_', "-") == wanted_norm
+                let dir_leaf = p
+                    .crate_rel_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("");
+                leaf == wanted
+                    || leaf.replace('_', "-") == wanted_norm
+                    || (!dir_leaf.is_empty()
+                        && (dir_leaf == wanted || dir_leaf.replace('_', "-") == wanted_norm))
             })
             .collect();
         if leaf_matches.len() == 1 {
@@ -463,11 +471,13 @@ pub fn select_wavefront_packages_bm25(
     // and naming `hadron-mcp` doesn't leak `"mcp"` into `hadron-cerebro`'s `McpStdioAdapter` symbols!
     let mut scrubbed_task = task.to_string();
     for pkg in &dag.packages {
-        let hy = pkg.name.to_ascii_lowercase();
-        let un = hy.replace('-', "_");
-        scrubbed_task = strip_case_insensitive_bounded(&scrubbed_task, &hy);
-        if un != hy {
-            scrubbed_task = strip_case_insensitive_bounded(&scrubbed_task, &un);
+        for alias in package_mention_aliases(pkg, &dag.packages) {
+            let hy = alias.to_ascii_lowercase();
+            let un = hy.replace('-', "_");
+            scrubbed_task = strip_case_insensitive_bounded(&scrubbed_task, &hy);
+            if un != hy {
+                scrubbed_task = strip_case_insensitive_bounded(&scrubbed_task, &un);
+            }
         }
     }
     let raw_content_tokens = tokenize_bm25_query(&scrubbed_task);
@@ -477,12 +487,26 @@ pub fn select_wavefront_packages_bm25(
     // yields `max_score == 0.0` rather than scoring every crate identically.
     let mut pkg_name_seg_df: BTreeMap<String, usize> = BTreeMap::new();
     for pkg in &dag.packages {
-        let segs: BTreeSet<String> = pkg
+        let mut segs: BTreeSet<String> = pkg
             .name
-            .split(['-', '_'])
+            .split(['-', '_', '/', '.', '@'])
             .map(|s| s.to_ascii_lowercase())
-            .filter(|s| s.len() >= 2)
+            .filter(|s| {
+                s.len() >= 2
+                    && !matches!(
+                        s.as_str(),
+                        "com" | "org" | "net" | "io" | "dev" | "example" | "github"
+                    )
+            })
             .collect();
+        if let Some(dir_name) = pkg.crate_rel_dir.file_name().and_then(|n| n.to_str()) {
+            for s in dir_name.split(['-', '_']) {
+                let low = s.to_ascii_lowercase();
+                if low.len() >= 2 {
+                    segs.insert(low);
+                }
+            }
+        }
         for s in segs {
             *pkg_name_seg_df.entry(s).or_insert(0) += 1;
         }
@@ -511,10 +535,24 @@ pub fn select_wavefront_packages_bm25(
 
     for pkg in &dag.packages {
         let mut slugs: BTreeMap<String, usize> = BTreeMap::new();
-        for seg in pkg.name.split(['-', '_']) {
+        for seg in pkg.name.split(['-', '_', '/', '.', '@']) {
             let low = seg.to_ascii_lowercase();
-            if low.len() >= 2 && !universal_prefixes.contains(&low) {
+            if low.len() >= 2
+                && !matches!(
+                    low.as_str(),
+                    "com" | "org" | "net" | "io" | "dev" | "example" | "github"
+                )
+                && !universal_prefixes.contains(&low)
+            {
                 *slugs.entry(low).or_insert(0) += 1;
+            }
+        }
+        if let Some(dir_name) = pkg.crate_rel_dir.file_name().and_then(|n| n.to_str()) {
+            for seg in dir_name.split(['-', '_']) {
+                let low = seg.to_ascii_lowercase();
+                if low.len() >= 2 && !universal_prefixes.contains(&low) {
+                    *slugs.entry(low).or_insert(0) += 1;
+                }
             }
         }
         for bin in pkg.target_kind.bin_names() {
@@ -570,7 +608,9 @@ pub fn select_wavefront_packages_bm25(
     let mut max_score = 0.0f64;
 
     for (idx, pkg) in dag.packages.iter().enumerate() {
-        let is_mentioned = contains_exact_package_mention(&task_lower, &pkg.name);
+        let is_mentioned = package_mention_aliases(pkg, &dag.packages)
+            .iter()
+            .any(|alias| contains_exact_package_mention(&task_lower, alias));
         if is_mentioned {
             explicit_mentions.insert(pkg.name.clone());
         }
@@ -854,6 +894,63 @@ fn detect_focus_pinned_packages(dag: &WorkspaceDag, focus_paths: &[PathBuf]) -> 
         }
     }
     pinned
+}
+
+fn package_mention_aliases(
+    pkg: &WorkspacePackageMeta,
+    all_pkgs: &[WorkspacePackageMeta],
+) -> Vec<String> {
+    let mut aliases = vec![pkg.name.clone()];
+    if !pkg.crate_rel_dir.as_os_str().is_empty() {
+        let rel_s = pkg.crate_rel_dir.to_string_lossy().into_owned();
+        if !aliases.contains(&rel_s) {
+            aliases.push(rel_s);
+        }
+        if let Some(dir_leaf) = pkg.crate_rel_dir.file_name().and_then(|n| n.to_str())
+            && dir_leaf.len() >= 3
+            && !matches!(
+                dir_leaf,
+                "src"
+                    | "pkg"
+                    | "cmd"
+                    | "app"
+                    | "lib"
+                    | "web"
+                    | "internal"
+                    | "services"
+                    | "packages"
+            )
+            && all_pkgs
+                .iter()
+                .filter(|other| {
+                    other.crate_rel_dir.file_name().and_then(|n| n.to_str()) == Some(dir_leaf)
+                })
+                .count()
+                == 1
+        {
+            let dl = dir_leaf.to_string();
+            if !aliases.contains(&dl) {
+                aliases.push(dl);
+            }
+        }
+    }
+    if pkg.name.contains('/') {
+        let leaf = go_module_short_name(&pkg.name);
+        if leaf.len() >= 4
+            && !matches!(leaf, "core" | "wire" | "main" | "common" | "util" | "types")
+            && all_pkgs
+                .iter()
+                .filter(|other| go_module_short_name(&other.name) == leaf)
+                .count()
+                == 1
+        {
+            let lf = leaf.to_string();
+            if !aliases.contains(&lf) {
+                aliases.push(lf);
+            }
+        }
+    }
+    aliases
 }
 
 fn contains_exact_package_mention(task_lower: &str, pkg_name: &str) -> bool {
@@ -1490,6 +1587,42 @@ mod tests {
                 "api-bin".to_string(),
                 "db-core".to_string(),
                 "service-mid".to_string()
+            ]
+        );
+
+        // 6. Go URL module path (`example.com/pulse/wire` in `services/pulse-wire`) + TypeScript SDK
+        //    (`pulse-sdk` in `packages/pulse-sdk`) matched by directory alias `pulse-wire`, skipping decoy!
+        let mut go_wire = pkg("example.com/pulse/wire", false, &[]);
+        go_wire.language = LanguageKind::Go;
+        go_wire.crate_rel_dir = PathBuf::from("services/pulse-wire");
+        go_wire.exported_symbols = vec!["WireMagic".into(), "WireVersion".into()];
+
+        let mut ts_sdk = pkg("pulse-sdk", false, &[]);
+        ts_sdk.language = LanguageKind::TypeScript;
+        ts_sdk.crate_rel_dir = PathBuf::from("packages/pulse-sdk");
+        ts_sdk.exported_symbols = vec!["WIRE_MAGIC".into()];
+
+        let mut go_decoy = pkg("example.com/billing/decoy", false, &[]);
+        go_decoy.language = LanguageKind::Go;
+        go_decoy.crate_rel_dir = PathBuf::from("services/billing-decoy");
+        go_decoy.exported_symbols = vec!["FormatCents".into()];
+
+        let mixed_dag = WorkspaceDag {
+            workspace_root: PathBuf::from("/ws"),
+            packages: vec![go_decoy, go_wire, ts_sdk],
+        };
+        let mixed_sel = select_wavefront_packages_bm25(
+            &mixed_dag,
+            "Across pulse-wire (Go backend wire codec in services/pulse-wire) and pulse-sdk (Node 22 client SDK), implement binary PulseEnvelope codec",
+            &[],
+            4,
+        );
+        assert!(!mixed_sel.requires_llm_fallback);
+        assert_eq!(
+            mixed_sel.selected_packages,
+            vec![
+                "example.com/pulse/wire".to_string(),
+                "pulse-sdk".to_string()
             ]
         );
     }
