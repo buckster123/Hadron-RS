@@ -4,6 +4,7 @@
 pub mod ast_audit;
 pub mod collimator;
 pub mod driver;
+pub mod go_ast;
 pub mod py_driver;
 pub mod rfq;
 pub mod runner;
@@ -14,6 +15,7 @@ pub use driver::{
     LanguageAstAuditor, RustAstAuditor, RustToolchainDriver, ToolchainDriver,
     probe_polyglot_toolchains,
 };
+pub use go_ast::GoAstAuditor;
 pub use py_driver::{PythonAstAuditor, PythonToolchainDriver};
 pub use ts_driver::{OxcTsAstAuditor, TypeScriptToolchainDriver};
 
@@ -106,6 +108,17 @@ impl LocalSandboxAdapter {
     }
 
     pub fn ast_auditor_for(&self, lang: LanguageKind) -> Result<&dyn LanguageAstAuditor> {
+        static GO_AST_AUDITOR_STRICT: std::sync::LazyLock<GoAstAuditor> =
+            std::sync::LazyLock::new(|| GoAstAuditor::new(true));
+        static GO_AST_AUDITOR_PERMISSIVE: std::sync::LazyLock<GoAstAuditor> =
+            std::sync::LazyLock::new(|| GoAstAuditor::new(false));
+        if lang == LanguageKind::Go {
+            return Ok(if self.forbid_unsafe {
+                &*GO_AST_AUDITOR_STRICT
+            } else {
+                &*GO_AST_AUDITOR_PERMISSIVE
+            });
+        }
         Ok(self.driver_for(lang)?.ast_auditor())
     }
 
