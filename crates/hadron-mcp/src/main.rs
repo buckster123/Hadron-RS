@@ -761,7 +761,13 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
                 "module_name": p.module_name,
                 "polarity": p.polarity,
                 "ring": p.ring,
+                "octant": p.octant,
                 "station_badge": p.station_badge,
+                "phase_locked": p.phase_locked,
+                "quarantined": p.quarantined,
+                "extracted": p.extracted,
+                "apoptosed": p.apoptosed,
+                "fissioned": p.fissioned,
                 "orbit": p.orbit,
                 "energy": p.energy,
                 "composite": p.composite,
@@ -769,10 +775,17 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
                 "loc": p.loc,
                 "max_file_loc": p.max_file_loc,
                 "cytokinesis_subtree": p.cytokinesis_subtree,
+                "element_tier": p.element_tier,
+                "coulomb_active": p.coulomb_active,
+                "last_pool_name": p.last_pool_name,
+                "last_locality": p.last_locality,
                 "last_diagnostic": p.last_diagnostic,
+                "last_detail": p.last_detail,
             })
         })
         .collect();
+
+    let feed_tail: Vec<&hadron_core::HudFeedEntry> = hud.feed.iter().rev().take(32).rev().collect();
 
     let (report_val, terminal_error, extracted_diff) = match terminal_result {
         Some(Ok(rep)) => {
@@ -809,7 +822,10 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
         json!({
             "run_id": run_id,
             "bunch_id": run_id,
+            "task": hud.task,
             "workspace_path": hud.workspace_path.or(job_ws_opt),
+            "reaction": hud.reaction,
+            "coulomb_ignitions": hud.coulomb_ignitions,
             "status": status,
             "phase": hud.phase,
             "current_ring": hud.current_ring,
@@ -820,10 +836,15 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
             "has_more_events": has_more_events,
             "total_orbits": hud.total_orbits,
             "total_tokens": hud.total_tokens,
+            "cloud_tokens": hud.cloud_tokens,
+            "local_tokens": hud.local_tokens,
             "wavefronts": hud.wavefronts,
             "active_wavefront_idx": hud.active_wavefront_idx,
             "cross_crate_backtracks": hud.cross_crate_backtracks,
             "extracted_branch": hud.extracted_branch,
+            "active_neutral": hud.active_neutral,
+            "active_matter": hud.active_matter,
+            "active_antimatter": hud.active_antimatter,
             "energy_summary": {
                 "mean_energy": mean_energy,
                 "min_composite": min_composite,
@@ -840,7 +861,25 @@ async fn handle_poll(state: &ServerState, id: &Value, args: &Value) -> Value {
                 "permits": hud.s3_permits,
                 "max_permits": hud.s3_max_permits,
                 "diff_cap": hud.s3_diff_cap,
+                "green_waves": hud.s3_green_waves,
+                "s3_ema_sparkline": hud.s3_ema_sparkline,
             },
+            "s3_ema_sparkline": hud.s3_ema_sparkline,
+            "cognitive": {
+                "l5_it_tokens": hud.l5_it_tokens,
+                "l5_pt_tokens": hud.l5_pt_tokens,
+                "l5_apical_active": hud.l5_apical_active,
+                "schemas_matched": hud.schemas_matched,
+                "schemas_minted": hud.schemas_minted,
+                "btsp_plateaus": hud.btsp_plateaus,
+                "rpe_alerts": hud.rpe_alerts,
+                "peak_surprise_z": hud.peak_surprise_z,
+                "jepa_steps": hud.jepa_steps,
+                "cerebellum_steps": hud.cerebellum_steps,
+                "jepa_maturity_gamma": hud.jepa_maturity_gamma,
+                "micro_dreams": hud.micro_dreams,
+            },
+            "feed": feed_tail,
             "particles": particles_summary,
             "events": new_events,
             "extracted_diff": extracted_diff,
@@ -946,6 +985,38 @@ fn handle_status(state: &ServerState, id: &Value, args: &Value) -> Value {
 
     if args["leaderboard"].as_bool().unwrap_or(false) {
         return leaderboard_tool::handle_leaderboard_status(&state.config.data_dir, id, args);
+    }
+
+    if args["dossier"].as_bool().unwrap_or(false) {
+        let ws_opt = args["workspace_path"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Path::new);
+        let run_opt = args["run_id"]
+            .as_str()
+            .or_else(|| args["bunch_id"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let ev_path = match resolve_flight_jsonl_path(&state.config.data_dir, ws_opt, run_opt) {
+            Ok(p) => p,
+            Err(e) => return tool_err(id, format!("failed to resolve flight log: {e}")),
+        };
+        let mut reader = FlightTailReader::new(ev_path);
+        let envelopes = match reader.poll_next_batch() {
+            Ok(envs) => envs,
+            Err(e) => return tool_err(id, format!("failed to read flight log: {e}")),
+        };
+        let dossier = hadron_core::RunDossier::from_envelopes(&envelopes);
+        let markdown = dossier.to_markdown();
+        return tool_ok(
+            id,
+            json!({
+                "run_id": dossier.run_id,
+                "dossier": dossier,
+                "markdown": markdown,
+            }),
+        );
     }
 
     if let Some(run_str) = args["run_id"]
@@ -1210,6 +1281,7 @@ fn advertised_tools() -> Value {
                 "type": "object",
                 "properties": {
                     "run_id": { "type": "string", "description": "Optional UUID of specific run" },
+                    "dossier": { "type": "boolean", "description": "When true, fold events.jsonl into a full deterministic RunDossier (JSON + Markdown)" },
                     "leaderboard": { "type": "boolean", "description": "When true, return deterministic multi-run leaderboard across recorded flight logs" },
                     "digest": { "type": "boolean", "description": "When true, return deterministic multi-run fleet and isotope digest across recorded flight logs" },
                     "limit": { "type": "integer", "description": "Optional top-N row truncation limit when leaderboard is true" },
