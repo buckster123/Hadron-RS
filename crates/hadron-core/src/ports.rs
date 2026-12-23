@@ -450,7 +450,7 @@ pub struct JepaModelSummary {
     pub var_surprise: f32,
 }
 
-/// Snapshot of `CerebroCortex-RS` cognitive, Micro-JEPA, and Layer-5 counters (`D24`).
+/// Snapshot of `CerebroCortex-RS` cognitive, Micro-JEPA, Layer-5, and `D17` flag-complex topology counters (`D24`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CortexStatsSnapshot {
     pub total_memories: u64,
@@ -462,6 +462,14 @@ pub struct CortexStatsSnapshot {
     pub rpe_alerts: u64,
     pub nascent_spines: u64,
     pub mature_rem_spines: u64,
+    #[serde(default)]
+    pub topology_simplices: Vec<u64>,
+    #[serde(default)]
+    pub topology_3_cycles: u64,
+    #[serde(default)]
+    pub topology_unconed_cavities: u64,
+    #[serde(default)]
+    pub topology_euler_char: i64,
 }
 
 /// Exact mirror of `CerebroCortex-RS` `jepa::maturity_gamma(step_count, ema_loss, eff_batch_size)` (`[0.0, 0.85]`)
@@ -514,6 +522,11 @@ impl CortexStatsSnapshot {
             });
 
         let l5 = &val["l5"];
+        let topo = &val["topology"];
+        let topology_simplices = topo["simplex_counts"]
+            .as_array()
+            .map(|arr| arr.iter().filter_map(|v| v.as_u64()).collect())
+            .unwrap_or_default();
         Self {
             total_memories,
             total_links,
@@ -524,6 +537,10 @@ impl CortexStatsSnapshot {
             rpe_alerts: l5["rpe_alerts"].as_u64().unwrap_or(0),
             nascent_spines: l5["nascent_spines"].as_u64().unwrap_or(0),
             mature_rem_spines: l5["mature_rem_spines"].as_u64().unwrap_or(0),
+            topology_simplices,
+            topology_3_cycles: topo["directed_3_cycles"].as_u64().unwrap_or(0),
+            topology_unconed_cavities: topo["unconed_cavities"].as_u64().unwrap_or(0),
+            topology_euler_char: topo["euler_char"].as_i64().unwrap_or(0),
         }
     }
 

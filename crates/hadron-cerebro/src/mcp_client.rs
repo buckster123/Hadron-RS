@@ -7,6 +7,19 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
+enum SendRecvError {
+    Transport(HadronError),
+    JsonRpcApp(HadronError),
+}
+
+impl SendRecvError {
+    fn into_hadron_error(self) -> HadronError {
+        match self {
+            Self::Transport(e) | Self::JsonRpcApp(e) => e,
+        }
+    }
+}
+
 struct LiveChild {
     child: Child,
     stdin: ChildStdin,
@@ -103,14 +116,19 @@ impl McpStdioClient {
 
         match first_attempt {
             Ok(val) => Ok(val),
-            Err(e) => {
+            // Valid JSON-RPC application error: stdio framing is intact, so NEVER kill/respawn
+            // `cerebro-mcp` (which would drop in-RAM `TrajectoryBuffer`) or retry an invalid call!
+            Err(SendRecvError::JsonRpcApp(e)) => Err(e),
+            Err(SendRecvError::Transport(e)) => {
                 tracing::warn!(error = %e, "cerebro-mcp connection dropped; attempting reconnect");
                 if let Some(mut stale) = guard.take() {
                     let _ = stale.child.kill().await;
                 }
                 let mut fresh = self.spawn_and_handshake().await?;
                 let retry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                let out = Self::send_and_recv(&mut fresh, retry_id, method, &params).await;
+                let out = Self::send_and_recv(&mut fresh, retry_id, method, &params)
+                    .await
+                    .map_err(SendRecvError::into_hadron_error);
                 *guard = Some(fresh);
                 out
             }
@@ -186,7 +204,8 @@ impl McpStdioClient {
                 }
             }),
         )
-        .await?;
+        .await
+        .map_err(SendRecvError::into_hadron_error)?;
 
         // Fire-and-forget initialized notification
         let notif = serde_json::to_string(&json!({
@@ -208,38 +227,49 @@ impl McpStdioClient {
         id: u64,
         method: &str,
         params: &Value,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, SendRecvError> {
         let frame = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
         }))
-        .map_err(|e| HadronError::Memory(e.to_string()))?;
+        .map_err(|e| SendRecvError::JsonRpcApp(HadronError::Memory(e.to_string())))?;
 
         live.stdin
             .write_all(format!("{frame}\n").as_bytes())
             .await
-            .map_err(|e| HadronError::Memory(format!("failed writing to cerebro-mcp: {e}")))?;
-        live.stdin.flush().await?;
+            .map_err(|e| {
+                SendRecvError::Transport(HadronError::Memory(format!(
+                    "failed writing to cerebro-mcp: {e}"
+                )))
+            })?;
+        live.stdin
+            .flush()
+            .await
+            .map_err(|e| SendRecvError::Transport(HadronError::Io(e)))?;
 
         let mut line = String::new();
         loop {
             line.clear();
             let n = live.stdout.read_line(&mut line).await.map_err(|e| {
-                HadronError::Memory(format!("failed reading cerebro-mcp stdout: {e}"))
+                SendRecvError::Transport(HadronError::Memory(format!(
+                    "failed reading cerebro-mcp stdout: {e}"
+                )))
             })?;
             if n == 0 {
-                return Err(HadronError::Memory(
+                return Err(SendRecvError::Transport(HadronError::Memory(
                     "cerebro-mcp closed stdout unexpectedly (EOF)".into(),
-                ));
+                )));
             }
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             let msg: Value = serde_json::from_str(trimmed).map_err(|e| {
-                HadronError::Memory(format!("invalid JSON-RPC frame from cerebro-mcp: {e}"))
+                SendRecvError::Transport(HadronError::Memory(format!(
+                    "invalid JSON-RPC frame from cerebro-mcp: {e}"
+                )))
             })?;
 
             // Skip server notifications while awaiting our matching request ID
@@ -252,11 +282,68 @@ impl McpStdioClient {
             if let Some(err) = msg.get("error")
                 && !err.is_null()
             {
-                return Err(HadronError::Memory(format!(
+                return Err(SendRecvError::JsonRpcApp(HadronError::Memory(format!(
                     "cerebro-mcp JSON-RPC error on '{method}': {err}"
-                )));
+                ))));
             }
             return Ok(msg["result"].clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn jsonrpc_application_error_does_not_respawn_child_process() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("fake_cerebro_mcp.py");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, os, sys
+pid = os.getpid()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    if mid is None:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}
+    elif method == "app_fail":
+        out = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "self-loop refused"}}
+    else:
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"pid": pid}}
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+        }
+
+        let client = McpStdioClient::new(script, tmp.path().join("data"));
+        let r1 = client.request("ping", json!({})).await.unwrap();
+        let pid1 = r1["pid"].as_u64().unwrap();
+
+        let err = client.request("app_fail", json!({})).await.unwrap_err();
+        assert!(err.to_string().contains("self-loop refused"));
+
+        let r2 = client.request("ping", json!({})).await.unwrap();
+        let pid2 = r2["pid"].as_u64().unwrap();
+        assert_eq!(
+            pid1, pid2,
+            "JSON-RPC application error must preserve the running cerebro-mcp child process!"
+        );
     }
 }

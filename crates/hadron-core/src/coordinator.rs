@@ -6750,7 +6750,9 @@ impl OrganismCoordinator {
             .await
             .ok()?;
 
-        if let (Some(prev_id), Some((ltype, weight))) = (&cortex.last_step_mem_id, link_type) {
+        if let (Some(prev_id), Some((ltype, weight))) = (&cortex.last_step_mem_id, link_type)
+            && prev_id != &outcome.id
+        {
             let _ = self
                 .memory
                 .associate_memories(prev_id, &outcome.id, ltype, weight, HADRON_CORTEX_AGENT_ID)
