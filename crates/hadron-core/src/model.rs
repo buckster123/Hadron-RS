@@ -977,6 +977,39 @@ pub enum HadronEvent {
         has_champion: bool,
         detail: String,
     },
+    /// Structured `D24` Micro-JEPA, Cortical Layer-5 `IT`/`PT`, BTSP, & Procedural RPE telemetry.
+    CognitiveTelemetry {
+        run_id: Uuid,
+        #[serde(default)]
+        l5_it_tokens: usize,
+        #[serde(default)]
+        l5_pt_tokens: usize,
+        #[serde(default)]
+        schemas_matched: usize,
+        #[serde(default)]
+        schemas_minted: u64,
+        #[serde(default)]
+        apical_active: bool,
+        #[serde(default)]
+        btsp_plateau: bool,
+        #[serde(default)]
+        rpe_alert: bool,
+        #[serde(default)]
+        jepa_surprise_z: Option<f32>,
+        #[serde(default)]
+        jepa_steps: Option<u64>,
+        #[serde(default)]
+        cerebellum_steps: Option<u64>,
+        #[serde(default)]
+        maturity_gamma: Option<f32>,
+        #[serde(default)]
+        btsp_total: Option<u64>,
+        #[serde(default)]
+        rpe_total: Option<u64>,
+        #[serde(default)]
+        micro_dream: bool,
+        detail: String,
+    },
     RingTransition {
         run_id: Uuid,
         bunch_id: Uuid,
@@ -1125,6 +1158,7 @@ impl HadronEvent {
             | Self::CollimatorCompleted { run_id, .. }
             | Self::DetectorCompleted { run_id, .. }
             | Self::CerebroActivity { run_id, .. }
+            | Self::CognitiveTelemetry { run_id, .. }
             | Self::RingTransition { run_id, .. }
             | Self::OrbitCompleted { run_id, .. }
             | Self::ParticleFission { run_id, .. }

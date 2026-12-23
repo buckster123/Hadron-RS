@@ -179,6 +179,32 @@ pub struct HudState {
     pub local_tokens: u64,
     pub extracted_branch: Option<String>,
 
+    // Cortical Layer-5 (`IT`/`PT`), BTSP, Procedural RPE & Micro-JEPA telemetry (`D24`)
+    #[serde(default)]
+    pub l5_it_tokens: usize,
+    #[serde(default)]
+    pub l5_pt_tokens: usize,
+    #[serde(default)]
+    pub l5_apical_active: bool,
+    #[serde(default)]
+    pub schemas_matched: usize,
+    #[serde(default)]
+    pub schemas_minted: u64,
+    #[serde(default)]
+    pub btsp_plateaus: u64,
+    #[serde(default)]
+    pub rpe_alerts: u64,
+    #[serde(default)]
+    pub peak_surprise_z: Option<f32>,
+    #[serde(default)]
+    pub jepa_steps: u64,
+    #[serde(default)]
+    pub cerebellum_steps: u64,
+    #[serde(default)]
+    pub jepa_maturity_gamma: f32,
+    #[serde(default)]
+    pub micro_dreams: u64,
+
     // Dual-beam live station indicators (ready for 2D TUI & 3D GPU ring angle mapping!)
     pub active_neutral: Option<ActiveBeamStation>,
     pub active_matter: Option<ActiveBeamStation>,
@@ -243,6 +269,18 @@ impl HudState {
             cloud_tokens: 0,
             local_tokens: 0,
             extracted_branch: None,
+            l5_it_tokens: 0,
+            l5_pt_tokens: 0,
+            l5_apical_active: false,
+            schemas_matched: 0,
+            schemas_minted: 0,
+            btsp_plateaus: 0,
+            rpe_alerts: 0,
+            peak_surprise_z: None,
+            jepa_steps: 0,
+            cerebellum_steps: 0,
+            jepa_maturity_gamma: 0.0,
+            micro_dreams: 0,
             active_neutral: None,
             active_matter: None,
             active_antimatter: None,
@@ -774,16 +812,84 @@ impl HudState {
                 detail,
                 ..
             } => {
-                let crown = if *has_champion { " ★" } else { "" };
+                let badge = match op.as_str() {
+                    "btsp_plateau" => "[BTSP ★] ",
+                    "immune_loss" => "[RPE !] ",
+                    "bootstrap_l5" => "[L5 IT/PT] ",
+                    "micro_dream" => "[JEPA ★] ",
+                    "create_schema" => "[SCHEMA ★] ",
+                    _ => "",
+                };
+                let crown = if *has_champion && badge.is_empty() {
+                    " ★"
+                } else {
+                    ""
+                };
                 self.push_feed(
                     env,
                     HudFeedKind::Cerebro,
-                    true,
+                    op != "immune_loss",
                     format!(
-                        "[{op}{crown} · {scope_label}] {}",
+                        "{badge}[{op}{crown} · {scope_label}] {}",
                         truncate_one_line(detail, 76)
                     ),
                 );
+            }
+            HadronEvent::CognitiveTelemetry {
+                l5_it_tokens,
+                l5_pt_tokens,
+                schemas_matched,
+                schemas_minted,
+                apical_active,
+                btsp_plateau,
+                rpe_alert,
+                jepa_surprise_z,
+                jepa_steps,
+                cerebellum_steps,
+                maturity_gamma,
+                btsp_total,
+                rpe_total,
+                micro_dream,
+                ..
+            } => {
+                self.l5_it_tokens = self.l5_it_tokens.saturating_add(*l5_it_tokens);
+                self.l5_pt_tokens = self.l5_pt_tokens.saturating_add(*l5_pt_tokens);
+                self.schemas_matched = self.schemas_matched.saturating_add(*schemas_matched);
+                self.schemas_minted = self.schemas_minted.saturating_add(*schemas_minted);
+                if *apical_active {
+                    self.l5_apical_active = true;
+                }
+                if *btsp_plateau {
+                    self.btsp_plateaus = self.btsp_plateaus.saturating_add(1);
+                }
+                if *rpe_alert {
+                    self.rpe_alerts = self.rpe_alerts.saturating_add(1);
+                }
+                if let Some(z) = jepa_surprise_z
+                    && z.is_finite()
+                {
+                    self.peak_surprise_z = Some(self.peak_surprise_z.map_or(*z, |cur| cur.max(*z)));
+                }
+                if let Some(js) = jepa_steps {
+                    self.jepa_steps = self.jepa_steps.max(*js);
+                }
+                if let Some(cs) = cerebellum_steps {
+                    self.cerebellum_steps = self.cerebellum_steps.max(*cs);
+                }
+                if let Some(gamma) = maturity_gamma
+                    && gamma.is_finite()
+                {
+                    self.jepa_maturity_gamma = self.jepa_maturity_gamma.max(*gamma);
+                }
+                if let Some(bt) = btsp_total {
+                    self.btsp_plateaus = self.btsp_plateaus.max(*bt);
+                }
+                if let Some(rt) = rpe_total {
+                    self.rpe_alerts = self.rpe_alerts.max(*rt);
+                }
+                if *micro_dream {
+                    self.micro_dreams = self.micro_dreams.saturating_add(1);
+                }
             }
             HadronEvent::RingTransition {
                 bunch_id, from, to, ..

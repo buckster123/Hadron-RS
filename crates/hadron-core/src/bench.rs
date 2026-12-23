@@ -13,11 +13,11 @@ use crate::dossier::RunDossier;
 use crate::error::{HadronError, Result};
 use crate::flight::{publish_external_latest_pointer, read_flight_events_since};
 use crate::model::RingKind;
-use crate::ports::{BroadcastEventBus, LlmPort, MemoryPort, SandboxPort};
+use crate::ports::{BroadcastEventBus, HADRON_DREAM_AGENT_ID, LlmPort, MemoryPort, SandboxPort};
 use crate::topology::reachable_reaction_pools;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,6 +90,18 @@ pub struct BenchMatrixCell {
     pub allow_tier_downshift: Option<bool>,
     #[serde(default = "default_repeats")]
     pub repeats: usize,
+    /// When `true`, executes `tasks[0..N]` sequentially as an `Ep1 -> ... -> EpN` learning chain
+    /// within each repeat `r`, sharing an isolated chain SQLite store (`<out_dir>/chains/<cell>_r<r>/cerebro`)
+    /// and a single live `Arc<dyn MemoryPort>` (`TrajectoryBuffer` + `fastembed` kept warm in RAM, `D24`).
+    #[serde(default)]
+    pub episode_chain: bool,
+    /// When `true` (with `episode_chain = true`), runs `$0` `trigger_dream_with_budget(Some("hadron:dream"), 0)`
+    /// after each episode before launching the next episode (`D24`).
+    #[serde(default)]
+    pub dream_between_episodes: bool,
+    /// Optional `CEREBRO_JEPA_MIN_STEPS` override for chain trials (defaults to `3` when `episode_chain == true`).
+    #[serde(default)]
+    pub jepa_min_steps: Option<u64>,
 }
 
 /// Concrete validated trial planned by [`BenchSuiteSpec::plan_trials`].
@@ -107,6 +119,14 @@ pub struct PlannedBenchTrial {
     pub task: BenchTaskSpec,
     pub config: HadronConfig,
     pub reachable_pools: Vec<String>,
+    #[serde(default)]
+    pub chain_key: Option<String>,
+    #[serde(default)]
+    pub episode_index: Option<usize>,
+    #[serde(default)]
+    pub dream_after_episode: bool,
+    #[serde(default)]
+    pub cerebro_data_dir: Option<PathBuf>,
 }
 
 /// Dry-run validation & expansion summary (`hadron bench <suite.toml> --dry-run`).
@@ -130,6 +150,14 @@ pub struct BenchDryRunEntry {
     pub repeat: usize,
     pub scratch_workspace_dir: PathBuf,
     pub reachable_pools: Vec<String>,
+    #[serde(default)]
+    pub chain_key: Option<String>,
+    #[serde(default)]
+    pub episode_index: Option<usize>,
+    #[serde(default)]
+    pub dream_after_episode: bool,
+    #[serde(default)]
+    pub cerebro_data_dir: Option<PathBuf>,
 }
 
 /// Recorded outcome of a single `(cell, task, repeat)` trial.
@@ -141,6 +169,10 @@ pub struct BenchTrialOutcome {
     pub reaction: String,
     pub task_id: String,
     pub repeat: usize,
+    #[serde(default)]
+    pub episode_index: Option<usize>,
+    #[serde(default)]
+    pub episode_chain: bool,
     pub run_id: Option<Uuid>,
     pub extracted: bool,
     pub final_ring: RingKind,
@@ -154,6 +186,16 @@ pub struct BenchTrialOutcome {
     pub coulomb_ignitions: u64,
     pub cross_crate_backtracks: u64,
     pub mean_active_composite: f32,
+    #[serde(default)]
+    pub jepa_steps: u64,
+    #[serde(default)]
+    pub cerebellum_steps: u64,
+    #[serde(default)]
+    pub maturity_gamma: f32,
+    #[serde(default)]
+    pub btsp_memories: u64,
+    #[serde(default)]
+    pub rpe_alerts: u64,
     pub archive_dir: PathBuf,
     pub error: Option<String>,
 }
@@ -387,48 +429,111 @@ impl BenchSuiteSpec {
                 .map(|p| p.unwrap_or_else(|| "default".to_string()))
                 .collect();
 
-            for task in &self.tasks {
+            if cell.episode_chain {
                 for r in 1..=cell.repeats {
-                    trial_index += 1;
-                    let trial_id = format!(
-                        "{}_{}_r{}",
-                        sanitize_bench_slug(&cell.label),
-                        sanitize_bench_slug(&task.id),
-                        r
-                    );
-                    let scratch_workspace_dir = scratch_root.join(&trial_id);
-                    let archive_dir = abs_out_dir.join("trials").join(&trial_id);
+                    let chain_slug = format!("{}_r{}", sanitize_bench_slug(&cell.label), r);
+                    let chain_cerebro_dir =
+                        abs_out_dir.join("chains").join(&chain_slug).join("cerebro");
+                    for (ep_zero, task) in self.tasks.iter().enumerate() {
+                        trial_index += 1;
+                        let ep_num = ep_zero + 1;
+                        let trial_id = format!(
+                            "{}_ep{}_{}_r{}",
+                            sanitize_bench_slug(&cell.label),
+                            ep_num,
+                            sanitize_bench_slug(&task.id),
+                            r
+                        );
+                        let scratch_workspace_dir = scratch_root.join(&trial_id);
+                        let archive_dir = abs_out_dir.join("trials").join(&trial_id);
 
-                    let mut trial_cfg = cell_cfg.clone();
-                    // Share warmed `target_cache` across cells while giving each trial an isolated
-                    // Cerebro SQLite directory (`McpStdio`) so minted repair skills never pollute
-                    // the live `:8765` daemon or cross-contaminate A/B cells!
-                    trial_cfg.data_dir = shared_bench_data_dir.clone();
-                    trial_cfg.cerebro.data_dir = Some(archive_dir.join("cerebro"));
-                    if matches!(
-                        trial_cfg.cerebro.mode,
-                        crate::config::CerebroMode::Auto | crate::config::CerebroMode::Http
-                    ) {
-                        trial_cfg.cerebro.mode = crate::config::CerebroMode::McpStdio;
-                    }
-                    if let Some(ceil) = task.mass_ceiling_loc {
-                        trial_cfg.morphogens.mass_ceiling_loc = ceil.max(120);
-                    }
+                        let mut trial_cfg = cell_cfg.clone();
+                        trial_cfg.data_dir = shared_bench_data_dir.clone();
+                        trial_cfg.cerebro.data_dir = Some(chain_cerebro_dir.clone());
+                        trial_cfg.cerebro.jepa_min_steps = Some(cell.jepa_min_steps.unwrap_or(3));
+                        trial_cfg.cerebro.auto_micro_dream = cell.dream_between_episodes;
+                        if matches!(
+                            trial_cfg.cerebro.mode,
+                            crate::config::CerebroMode::Auto | crate::config::CerebroMode::Http
+                        ) {
+                            trial_cfg.cerebro.mode = crate::config::CerebroMode::McpStdio;
+                        }
+                        if let Some(ceil) = task.mass_ceiling_loc {
+                            trial_cfg.morphogens.mass_ceiling_loc = ceil.max(120);
+                        }
 
-                    planned.push(PlannedBenchTrial {
-                        trial_index,
-                        trial_id,
-                        cell_label: cell.label.clone(),
-                        reaction: cell.reaction.clone(),
-                        task_id: task.id.clone(),
-                        repeat: r,
-                        total_repeats: cell.repeats,
-                        scratch_workspace_dir,
-                        archive_dir,
-                        task: task.clone(),
-                        config: trial_cfg,
-                        reachable_pools: pool_labels.clone(),
-                    });
+                        planned.push(PlannedBenchTrial {
+                            trial_index,
+                            trial_id,
+                            cell_label: cell.label.clone(),
+                            reaction: cell.reaction.clone(),
+                            task_id: task.id.clone(),
+                            repeat: r,
+                            total_repeats: cell.repeats,
+                            scratch_workspace_dir,
+                            archive_dir,
+                            task: task.clone(),
+                            config: trial_cfg,
+                            reachable_pools: pool_labels.clone(),
+                            chain_key: Some(chain_slug.clone()),
+                            episode_index: Some(ep_num),
+                            dream_after_episode: cell.dream_between_episodes,
+                            cerebro_data_dir: Some(chain_cerebro_dir.clone()),
+                        });
+                    }
+                }
+            } else {
+                for task in &self.tasks {
+                    for r in 1..=cell.repeats {
+                        trial_index += 1;
+                        let trial_id = format!(
+                            "{}_{}_r{}",
+                            sanitize_bench_slug(&cell.label),
+                            sanitize_bench_slug(&task.id),
+                            r
+                        );
+                        let scratch_workspace_dir = scratch_root.join(&trial_id);
+                        let archive_dir = abs_out_dir.join("trials").join(&trial_id);
+                        let isolated_cerebro_dir = archive_dir.join("cerebro");
+
+                        let mut trial_cfg = cell_cfg.clone();
+                        // Share warmed `target_cache` across cells while giving each trial an isolated
+                        // Cerebro SQLite directory (`McpStdio`) so minted repair skills never pollute
+                        // the live `:8765` daemon or cross-contaminate A/B cells!
+                        trial_cfg.data_dir = shared_bench_data_dir.clone();
+                        trial_cfg.cerebro.data_dir = Some(isolated_cerebro_dir.clone());
+                        if let Some(jm) = cell.jepa_min_steps {
+                            trial_cfg.cerebro.jepa_min_steps = Some(jm);
+                        }
+                        if matches!(
+                            trial_cfg.cerebro.mode,
+                            crate::config::CerebroMode::Auto | crate::config::CerebroMode::Http
+                        ) {
+                            trial_cfg.cerebro.mode = crate::config::CerebroMode::McpStdio;
+                        }
+                        if let Some(ceil) = task.mass_ceiling_loc {
+                            trial_cfg.morphogens.mass_ceiling_loc = ceil.max(120);
+                        }
+
+                        planned.push(PlannedBenchTrial {
+                            trial_index,
+                            trial_id,
+                            cell_label: cell.label.clone(),
+                            reaction: cell.reaction.clone(),
+                            task_id: task.id.clone(),
+                            repeat: r,
+                            total_repeats: cell.repeats,
+                            scratch_workspace_dir,
+                            archive_dir,
+                            task: task.clone(),
+                            config: trial_cfg,
+                            reachable_pools: pool_labels.clone(),
+                            chain_key: None,
+                            episode_index: None,
+                            dream_after_episode: false,
+                            cerebro_data_dir: Some(isolated_cerebro_dir),
+                        });
+                    }
                 }
             }
         }
@@ -454,6 +559,10 @@ impl BenchSuiteSpec {
                 repeat: p.repeat,
                 scratch_workspace_dir: p.scratch_workspace_dir,
                 reachable_pools: p.reachable_pools,
+                chain_key: p.chain_key,
+                episode_index: p.episode_index,
+                dream_after_episode: p.dream_after_episode,
+                cerebro_data_dir: p.cerebro_data_dir,
             })
             .collect::<Vec<_>>();
         Ok(BenchDryRunPlan {
@@ -487,21 +596,36 @@ impl BenchDryRunPlan {
         );
         let _ = writeln!(
             out,
-            "| # | Trial ID | Cell | Reaction | Task | Repeat | Reachable Pools | Scratch Path |"
+            "| # | Trial ID | Cell | Reaction | Ep | Task | Repeat | Dream | Reachable Pools | Scratch Path | Cerebro Store |"
         );
-        let _ = writeln!(out, "| ---: | --- | --- | --- | --- | ---: | --- | --- |");
+        let _ = writeln!(
+            out,
+            "| ---: | --- | --- | --- | ---: | --- | ---: | :---: | --- | --- | --- |"
+        );
         for t in &self.trials {
+            let ep_label = t
+                .episode_index
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let cerebro_disp = t
+                .cerebro_data_dir
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "-".to_string());
             let _ = writeln!(
                 out,
-                "| {} | `{}` | `{}` | `{}` | `{}` | {} | `{}` | `{}` |",
+                "| {} | `{}` | `{}` | `{}` | {} | `{}` | {} | {} | `{}` | `{}` | `{}` |",
                 t.trial_index,
                 t.trial_id,
                 t.cell_label,
                 t.reaction,
+                ep_label,
                 t.task_id,
                 t.repeat,
+                if t.dream_after_episode { "$0" } else { "-" },
                 t.reachable_pools.join(", "),
-                t.scratch_workspace_dir.display()
+                t.scratch_workspace_dir.display(),
+                cerebro_disp
             );
         }
         out
@@ -670,9 +794,15 @@ where
     std::fs::create_dir_all(&abs_out_dir)?;
     let (scratch_root, planned_trials) = spec.plan_trials(base_cfg, &abs_out_dir, scratch_base)?;
     let mut outcomes = Vec::with_capacity(planned_trials.len());
+    // Cache one live `(MemoryPort, SandboxPort, LlmPort)` per `(cell, repeat)` chain (`D24`)
+    // so `McpStdioAdapter` keeps `TrajectoryBuffer` & `fastembed` live across `Ep1 -> ... -> EpN`!
+    let mut chain_ports_cache: HashMap<String, BenchAdapterPorts> = HashMap::new();
 
     for trial in planned_trials {
         std::fs::create_dir_all(&trial.archive_dir)?;
+        if let Some(cdir) = &trial.cerebro_data_dir {
+            std::fs::create_dir_all(cdir)?;
+        }
         materialize_bench_scratch_workspace(&trial.task, &trial.scratch_workspace_dir)?;
 
         let run_id = Uuid::new_v4();
@@ -704,7 +834,18 @@ where
         }
 
         let started_wall = std::time::Instant::now();
-        let (memory, sandbox, llm) = build_ports(&trial.config)?;
+        let (memory, sandbox, llm) = if let Some(ck) = &trial.chain_key {
+            if let Some(cached) = chain_ports_cache.get(ck) {
+                cached.clone()
+            } else {
+                let built = build_ports(&trial.config)?;
+                chain_ports_cache.insert(ck.clone(), built.clone());
+                built
+            }
+        } else {
+            build_ports(&trial.config)?
+        };
+        let memory_for_stats = memory.clone();
         let bus = Arc::new(BroadcastEventBus::default());
         let coord = OrganismCoordinator::new(trial.config.clone(), memory, sandbox, llm, bus);
 
@@ -732,6 +873,16 @@ where
             })
             .await;
         let wall_ms = started_wall.elapsed().as_millis() as u64;
+        let run_extracted = run_res.as_ref().is_ok_and(|r| r.extracted);
+        if trial.dream_after_episode && !run_extracted {
+            // When `run_extracted == true`, `finalize_run` already ran `$0` `auto_micro_dream` inside
+            // the flight recording; run fallback `$0` dream on non-extracted chain episodes so BTSP/RPE
+            // trauma still consolidates before `Ep k+1` (`D24`)!
+            let _ = memory_for_stats
+                .trigger_dream_with_budget(Some(HADRON_DREAM_AGENT_ID), 0)
+                .await;
+        }
+        let cortex_snap = memory_for_stats.cortex_stats().await.unwrap_or_default();
 
         // Locate recorded `events.jsonl` from scratch workspace or bench_data
         let scratch_events = trial
@@ -818,6 +969,8 @@ where
                     reaction: trial.reaction,
                     task_id: trial.task_id,
                     repeat: trial.repeat,
+                    episode_index: trial.episode_index,
+                    episode_chain: trial.chain_key.is_some(),
                     run_id: Some(rep.run_id),
                     extracted: rep.extracted,
                     final_ring: rep.final_ring,
@@ -831,6 +984,21 @@ where
                     coulomb_ignitions: coulomb,
                     cross_crate_backtracks: backtracks,
                     mean_active_composite: mean_comp,
+                    jepa_steps: cortex_snap
+                        .associative_steps()
+                        .max(dossier.as_ref().map_or(0, |d| d.cognitive.jepa_steps)),
+                    cerebellum_steps: cortex_snap
+                        .cerebellum_steps()
+                        .max(dossier.as_ref().map_or(0, |d| d.cognitive.cerebellum_steps)),
+                    maturity_gamma: cortex_snap
+                        .maturity_gamma
+                        .max(dossier.as_ref().map_or(0.0, |d| d.cognitive.maturity_gamma)),
+                    btsp_memories: cortex_snap
+                        .btsp_memories
+                        .max(dossier.as_ref().map_or(0, |d| d.cognitive.btsp_plateaus)),
+                    rpe_alerts: cortex_snap
+                        .rpe_alerts
+                        .max(dossier.as_ref().map_or(0, |d| d.cognitive.rpe_alerts)),
                     archive_dir: trial.archive_dir,
                     error: None,
                 }
@@ -858,6 +1026,8 @@ where
                     reaction: trial.reaction,
                     task_id: trial.task_id,
                     repeat: trial.repeat,
+                    episode_index: trial.episode_index,
+                    episode_chain: trial.chain_key.is_some(),
                     run_id: Some(run_id),
                     extracted: false,
                     final_ring: RingKind::Linac,
@@ -871,6 +1041,11 @@ where
                     coulomb_ignitions: coulomb,
                     cross_crate_backtracks: bt,
                     mean_active_composite: 0.0,
+                    jepa_steps: cortex_snap.associative_steps(),
+                    cerebellum_steps: cortex_snap.cerebellum_steps(),
+                    maturity_gamma: cortex_snap.maturity_gamma,
+                    btsp_memories: cortex_snap.btsp_memories,
+                    rpe_alerts: cortex_snap.rpe_alerts,
                     archive_dir: trial.archive_dir,
                     error: Some(err.to_string()),
                 }
@@ -1034,10 +1209,11 @@ impl BenchSuiteReport {
 
     pub fn to_csv(&self) -> String {
         let mut out = String::from(
-            "trial_index,trial_id,cell_label,reaction,task_id,repeat,run_id,extracted,final_ring,total_orbits,wall_ms,total_tokens,cloud_tokens,local_tokens,local_offload_pct,first_pass_sps_collision,coulomb_ignitions,cross_crate_backtracks,mean_active_composite,error\n",
+            "trial_index,trial_id,cell_label,reaction,episode_index,episode_chain,task_id,repeat,run_id,extracted,final_ring,total_orbits,wall_ms,total_tokens,cloud_tokens,local_tokens,local_offload_pct,first_pass_sps_collision,coulomb_ignitions,cross_crate_backtracks,mean_active_composite,jepa_steps,cerebellum_steps,maturity_gamma,btsp_memories,rpe_alerts,error\n",
         );
         for t in &self.trials {
             let run_str = t.run_id.map(|u| u.to_string()).unwrap_or_default();
+            let ep_str = t.episode_index.map(|e| e.to_string()).unwrap_or_default();
             let sps_str = match t.first_pass_sps_collision {
                 Some(true) => "true",
                 Some(false) => "false",
@@ -1046,11 +1222,13 @@ impl BenchSuiteReport {
             let err_str = t.error.as_deref().unwrap_or("");
             let _ = writeln!(
                 out,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{},{},{:.4},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{},{},{},{:.4},{},{},{:.4},{},{},{}",
                 t.trial_index,
                 csv_escape(&t.trial_id),
                 csv_escape(&t.cell_label),
                 csv_escape(&t.reaction),
+                ep_str,
+                t.episode_chain,
                 csv_escape(&t.task_id),
                 t.repeat,
                 run_str,
@@ -1066,6 +1244,11 @@ impl BenchSuiteReport {
                 t.coulomb_ignitions,
                 t.cross_crate_backtracks,
                 t.mean_active_composite,
+                t.jepa_steps,
+                t.cerebellum_steps,
+                t.maturity_gamma,
+                t.btsp_memories,
+                t.rpe_alerts,
                 csv_escape(err_str),
             );
         }
@@ -1133,6 +1316,84 @@ impl BenchSuiteReport {
                 c.total_coulomb_ignitions,
                 c.extracted_mean_composite,
             );
+        }
+
+        let has_cognitive_lift = self.trials.iter().any(|t| {
+            t.episode_chain
+                || t.episode_index.is_some()
+                || t.jepa_steps > 0
+                || t.btsp_memories > 0
+                || t.rpe_alerts > 0
+        });
+        if has_cognitive_lift {
+            let _ = writeln!(
+                out,
+                "\n## Episode-1 -> Episode-N Cognitive Learning Lift (D24)\n"
+            );
+            let _ = writeln!(
+                out,
+                "| Cell | Mode | Rep | Ep # | Task | Extracted | Orbits | Wall (s) | Tokens | 1st-Pass SPS | BTSP ★ | RPE ! | JEPA (assoc/cereb) | γ_mat | Δ Orbits vs Ep1 | Δ Tokens vs Ep1 |"
+            );
+            let _ = writeln!(
+                out,
+                "| :--- | :--- | ---: | ---: | :--- | :---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+            );
+
+            // Track Episode-1 baseline `(cell_label, repeat) -> (orbits, tokens)` for sequential lift deltas!
+            let mut ep1_baselines: HashMap<(String, usize), (u32, u64)> = HashMap::new();
+            for t in &self.trials {
+                let key = (t.cell_label.clone(), t.repeat);
+                ep1_baselines
+                    .entry(key.clone())
+                    .or_insert((t.total_orbits, t.total_tokens));
+            }
+            for t in &self.trials {
+                let (base_orb, base_tok) = ep1_baselines
+                    .get(&(t.cell_label.clone(), t.repeat))
+                    .copied()
+                    .unwrap_or((t.total_orbits, t.total_tokens));
+                let delta_orb = i64::from(t.total_orbits) - i64::from(base_orb);
+                let delta_tok_pct = if base_tok > 0 {
+                    ((t.total_tokens as f64 - base_tok as f64) / base_tok as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let mode = if t.episode_chain {
+                    "warm-chain"
+                } else {
+                    "cold-iso"
+                };
+                let ep_disp = t
+                    .episode_index
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let sps_badge = match t.first_pass_sps_collision {
+                    Some(true) => "pass",
+                    Some(false) => "heal",
+                    None => "n/a",
+                };
+                let _ = writeln!(
+                    out,
+                    "| `{}` | `{}` | {} | {} | `{}` | {} | {} | {:.1}s | {} | {} | {} | {} | {}/{} | {:.3} | {:+} | {:+.1}% |",
+                    t.cell_label.replace('|', "\\|"),
+                    mode,
+                    t.repeat,
+                    ep_disp,
+                    t.task_id.replace('|', "\\|"),
+                    if t.extracted { "yes" } else { "no" },
+                    t.total_orbits,
+                    t.wall_ms as f64 / 1000.0,
+                    t.total_tokens,
+                    sps_badge,
+                    t.btsp_memories,
+                    t.rpe_alerts,
+                    t.jepa_steps,
+                    t.cerebellum_steps,
+                    t.maturity_gamma,
+                    delta_orb,
+                    delta_tok_pct,
+                );
+            }
         }
 
         let _ = writeln!(out, "\n## Per-Trial Ledger\n");
@@ -1538,5 +1799,168 @@ mod tests {
             std::fs::read_to_string(fixture_repo.join("src/lib.rs")).unwrap(),
             orig_lib
         );
+    }
+
+    #[tokio::test]
+    async fn episode_chain_reuses_persistent_memory_port_isolates_cold_cells_and_renders_lift_table()
+     {
+        use crate::ports::CortexStatsSnapshot;
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        struct ChainCountingMemory {
+            instance_id: usize,
+            dreams: AtomicU64,
+            episodes: AtomicU64,
+        }
+        #[async_trait]
+        impl MemoryPort for ChainCountingMemory {
+            async fn bootstrap_session(&self, _: &str, _: &str) -> Result<String> {
+                Ok("## Skills\n- Warm chain skill\n".into())
+            }
+            async fn remember(&self, _: RememberRequest) -> Result<String> {
+                Ok("m_chain".into())
+            }
+            async fn recall(&self, _: RecallQuery) -> Result<Vec<RecalledMemory>> {
+                Ok(Vec::new())
+            }
+            async fn store_repair_skill(&self, _: StoreSkillRequest) -> Result<String> {
+                Ok("s_chain".into())
+            }
+            async fn record_skill_outcome(&self, _: &str, _: bool) -> Result<()> {
+                Ok(())
+            }
+            async fn ingest_reference_file(&self, _: &Path, _: Vec<String>) -> Result<usize> {
+                Ok(0)
+            }
+            async fn episode_start(&self, _: &str, _: &str) -> Result<String> {
+                self.episodes.fetch_add(1, Ordering::SeqCst);
+                Ok("ep_chain".into())
+            }
+            async fn trigger_dream(&self, agent_id: Option<&str>) -> Result<DreamReport> {
+                assert_eq!(agent_id, Some(HADRON_DREAM_AGENT_ID));
+                let n = self.dreams.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(DreamReport {
+                    summary: format!("inst={} dream={n}", self.instance_id),
+                    consolidated_count: 2,
+                    jepa_steps: n * 3,
+                    jepa_pairs_trained: 9,
+                    jepa_loss: Some(1.2),
+                    cerebellum_steps: n,
+                })
+            }
+            async fn cortex_stats(&self) -> Result<CortexStatsSnapshot> {
+                let d = self.dreams.load(Ordering::SeqCst);
+                let eps = self.episodes.load(Ordering::SeqCst);
+                Ok(CortexStatsSnapshot {
+                    total_memories: eps * 9,
+                    total_links: eps * 8,
+                    procedure_outcomes: eps,
+                    jepa_models: vec![
+                        crate::ports::JepaModelSummary {
+                            model_key: "associative_v1".into(),
+                            step_count: d * 3,
+                            ema_loss: 1.2,
+                            ema_surprise: 0.3,
+                            var_surprise: 0.1,
+                        },
+                        crate::ports::JepaModelSummary {
+                            model_key: "cerebellum_v1".into(),
+                            step_count: d,
+                            ema_loss: 0.5,
+                            ema_surprise: 0.0,
+                            var_surprise: 0.0,
+                        },
+                    ],
+                    maturity_gamma: (d as f32) * 0.012,
+                    btsp_memories: eps,
+                    rpe_alerts: 0,
+                    nascent_spines: d,
+                    mature_rem_spines: 0,
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let suite_toml = r#"
+            suite_id = "unit-d24-chain"
+            description = "Cold vs Warm episode_chain benchmark verification"
+
+            [[tasks]]
+            id = "ep1-alpha"
+            prompt = "Build alpha"
+
+            [[tasks]]
+            id = "ep2-beta"
+            prompt = "Build beta"
+
+            [[matrix]]
+            label = "cold-isolated"
+            reaction = "triple_alpha"
+            episode_chain = false
+            repeats = 1
+
+            [[matrix]]
+            label = "warm-jepa-l5"
+            reaction = "triple_alpha"
+            episode_chain = true
+            dream_between_episodes = true
+            jepa_min_steps = 3
+            repeats = 1
+        "#;
+        let spec = BenchSuiteSpec::from_toml_str(suite_toml, Some(tmp.path())).unwrap();
+        let out_dir = tmp.path().join("chain_out");
+        let scratch_base = tmp.path().join("chain_scratch");
+        let mut base_cfg = HadronConfig::default();
+        base_cfg.cerebro.auto_micro_dream = false;
+
+        let dry = spec
+            .dry_run_plan(&base_cfg, &out_dir, &scratch_base)
+            .unwrap();
+        assert_eq!(dry.total_trials, 4);
+        assert_eq!(dry.trials[0].episode_index, None);
+        assert_eq!(dry.trials[2].episode_index, Some(1));
+        assert_eq!(dry.trials[3].episode_index, Some(2));
+        assert_eq!(
+            dry.trials[2].cerebro_data_dir,
+            dry.trials[3].cerebro_data_dir
+        );
+        assert_ne!(
+            dry.trials[0].cerebro_data_dir,
+            dry.trials[1].cerebro_data_dir
+        );
+
+        let build_calls = Arc::new(AtomicUsize::new(0));
+        let build_calls_ref = build_calls.clone();
+        let report = execute_bench_suite(&spec, &base_cfg, &out_dir, &scratch_base, move |_cfg| {
+            let inst = build_calls_ref.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok((
+                Arc::new(ChainCountingMemory {
+                    instance_id: inst,
+                    dreams: AtomicU64::new(0),
+                    episodes: AtomicU64::new(0),
+                }),
+                Arc::new(MockBenchSandbox),
+                Arc::new(MockBenchLlm),
+            ))
+        })
+        .await
+        .unwrap();
+
+        // 2 isolated cold trials + 1 shared persistent warm chain = 3 `build_ports` invocations!
+        assert_eq!(
+            build_calls.load(Ordering::SeqCst),
+            3,
+            "warm episode_chain must reuse one persistent MemoryPort across Ep1 -> Ep2!"
+        );
+        assert_eq!(report.trials[0].jepa_steps, 0);
+        assert_eq!(report.trials[1].jepa_steps, 0);
+        assert_eq!(report.trials[2].jepa_steps, 3);
+        assert_eq!(report.trials[3].jepa_steps, 6);
+        assert!(report.trials[3].maturity_gamma > report.trials[2].maturity_gamma);
+
+        let md = report.to_markdown();
+        assert!(md.contains("## Episode-1 -> Episode-N Cognitive Learning Lift (D24)"));
+        assert!(md.contains("`warm-chain`"));
+        assert!(md.contains("`cold-iso`"));
     }
 }

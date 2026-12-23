@@ -1,0 +1,87 @@
+# Hadron-RS v1.2.0 Controlled Cold-Brain vs. Warm-Brain Cognitive Lift Matrix (`D24`)
+#
+# Dry-run check (zero spend):
+#   hadron bench benchmarks/v1.2-cognitive-lift/suite.toml --out-dir .hadron/bench/v1.2-cognitive-lift --dry-run
+#
+# Live execution:
+#   hadron bench benchmarks/v1.2-cognitive-lift/suite.toml --out-dir .hadron/bench/v1.2-cognitive-lift
+
+suite_id = "v1.2-cognitive-lift"
+description = "Controlled 2-cell x 3-episode Cold-Brain (isolated per-trial SQLite) vs. Warm-Brain (persistent McpStdioAdapter + TrajectoryBuffer + $0 inter-episode Micro-JEPA / cerebellum_v1 / BTSP / Layer-5 IT-PT consolidation) benchmark across sequential brownfield Node 22 erasable-TypeScript 64-bit BigInt transport tasks."
+
+[[tasks]]
+id = "ep1-fnv64-frame-signer"
+fixture_path = "fixtures/ts-node22-u64"
+target_ring = "lhc"
+mass_ceiling_loc = 320
+prompt = """
+Inject a cohesive `signer` slice (`src/signer.ts` re-exported from `src/index.ts`, keeping all pre-existing `U64_MASK`, `FrameHeader`, and `clampU64` exports in `src/index.ts` 100% intact) under Node 22 erasable TypeScript (`import type` for type-only imports, explicit `.ts` relative specifiers, zero `any`, zero `enum`):
+
+1. **64-Bit FNV-1a Keyed Frame Tag & Hex Wire Codec (`signer`)**:
+   - Export `export interface SignedFrame { readonly header: FrameHeader; readonly payload: Uint8Array; readonly tagHex: string; }` in `src/index.ts`.
+   - Implement `fnv1a64(bytes: Uint8Array): bigint` using exact FNV-1a 64-bit constants (offset basis `0xcbf29ce484222325n`, prime `0x100000001b3n`), masking EVERY step with `& U64_MASK` so unbounded JS `BigInt` multiplication never overflows 64 unsigned bits (verify standard check vectors: `fnv1a64(new Uint8Array(0)) === 0xcbf29ce484222325n` and `fnv1a64(new TextEncoder().encode("foobar")) === 0x85944171f73967e8n`).
+   - Implement `signFrame(key64: bigint, header: FrameHeader, payload: Uint8Array): SignedFrame` and `verifyFrame(key64: bigint, frame: SignedFrame): boolean`:
+     * Reject negative or non-integer `header.epoch` (`< 0` or `> 0xffff` or `!Number.isInteger(header.epoch)`) and negative or `> U64_MASK` `header.seq` by throwing `RangeError`.
+     * Compute the 64-bit tag by feeding: 8 little-endian bytes of `clampU64(key64)`, 2 little-endian bytes of `header.epoch`, 8 little-endian bytes of `header.seq`, 4 little-endian bytes of `payload.byteLength`, and `payload` through `fnv1a64`, formatting `tagHex` as lowercase zero-padded 16-char hex (`tag.toString(16).padStart(16, "0")`).
+     * `verifyFrame` must return `false` (never throw on malformed `tagHex` length/casing — accept ONLY exact 16-char lowercase `[0-9a-f]{16}` matching the computed tag, while still throwing `RangeError` if `header` itself is out of range).
+"""
+
+[[tasks]]
+id = "ep2-u64-sliding-replay"
+fixture_path = "fixtures/ts-node22-u64"
+target_ring = "lhc"
+mass_ceiling_loc = 320
+prompt = """
+Inject a cohesive `replay` slice (`src/replay.ts` re-exported from `src/index.ts`, keeping all pre-existing `U64_MASK`, `FrameHeader`, and `clampU64` exports in `src/index.ts` 100% intact) under Node 22 erasable TypeScript (`import type` for type-only imports, explicit `.ts` relative specifiers, zero `any`, zero `enum`):
+
+1. **64-Slot `BigInt` Sliding-Window Anti-Replay Filter (`replay`)**:
+   - Export `export type ReplayVerdict = "accepted" | "duplicate" | "too_old" | "stale_epoch";` and `export interface ReplayStats { readonly accepted: number; readonly duplicates: number; readonly tooOld: number; readonly staleEpoch: number; readonly epochResets: number; }` in `src/index.ts`.
+   - Implement `export class ReplayWindow`:
+     * Validate `header.epoch` (`Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffff`) and `header.seq` (`seq >= 0n && seq <= U64_MASK`) in `observe(header: FrameHeader): ReplayVerdict`, throwing `RangeError` on out-of-bounds inputs.
+     * Track `(currentEpoch: number | null, highestSeq: bigint, bitmap64: bigint)` where `bitmap64` is ALWAYS masked to `& U64_MASK` (remember JS `BigInt` `<<` and `~` are unbounded signed two's-complement — NEVER leave shifted bits above bit 63 unmasked!).
+     * First valid frame sets `(currentEpoch = epoch, highestSeq = seq, bitmap64 = 1n)` and returns `"accepted"`.
+     * `epoch < currentEpoch` increments `staleEpoch` without mutating window state and returns `"stale_epoch"`.
+     * `epoch > currentEpoch` resets `(currentEpoch = epoch, highestSeq = seq, bitmap64 = 1n)`, increments `epochResets` and `accepted`, and returns `"accepted"`.
+     * Same epoch:
+       - If `seq > highestSeq`: let `delta = seq - highestSeq`; if `delta >= 64n`, `bitmap64 = 1n`, else `bitmap64 = ((bitmap64 << delta) & U64_MASK) | 1n`; update `highestSeq = seq`, increment `accepted`, return `"accepted"`.
+       - If `highestSeq - seq >= 64n`: increment `tooOld`, return `"too_old"`.
+       - Otherwise (`offset = highestSeq - seq` in `0n..63n`): if `((bitmap64 >> offset) & 1n) === 1n`, increment `duplicates` and return `"duplicate"`; else set bit `offset`, increment `accepted`, return `"accepted"`.
+     * Provide `occupancy(): number` (count of set bits in `bitmap64 & U64_MASK`, `0..64`) and `stats(): ReplayStats`.
+"""
+
+[[tasks]]
+id = "ep3-u64-leaky-quota-guard"
+fixture_path = "fixtures/ts-node22-u64"
+target_ring = "lhc"
+mass_ceiling_loc = 320
+prompt = """
+Inject a cohesive `quota` slice (`src/quota.ts` re-exported from `src/index.ts`, keeping all pre-existing `U64_MASK`, `FrameHeader`, and `clampU64` exports in `src/index.ts` 100% intact) under Node 22 erasable TypeScript (`import type` for type-only imports, explicit `.ts` relative specifiers, zero `any`, zero `enum`):
+
+1. **64-Bit Monotonic Nanosecond Token-Bucket & Epoch Circuit Guard (`quota`)**:
+   - Export `export interface QuotaConfig { readonly capacityTokens: bigint; readonly refillPerSec: bigint; readonly failureTripThreshold: number; readonly cooldownNs: bigint; }` and `export type AcquireOutcome = { readonly allowed: true; readonly remainingTokens: bigint } | { readonly allowed: false; readonly reason: "rate_limited" | "circuit_open" | "stale_clock" | "stale_epoch"; readonly retryAfterNs: bigint };` in `src/index.ts`.
+   - Implement `export class EpochQuotaGuard`:
+     * Constructor validates `capacityTokens > 0n && capacityTokens <= U64_MASK`, `refillPerSec > 0n && refillPerSec <= U64_MASK`, `Number.isInteger(failureTripThreshold) && failureTripThreshold >= 1`, and `cooldownNs > 0n && cooldownNs <= U64_MASK` (throwing `RangeError` otherwise). Start full (`tokens = capacityTokens`).
+     * `acquire(header: FrameHeader, nowNs: bigint, cost: bigint): AcquireOutcome`:
+       - Throw `RangeError` if `header.epoch` is not an integer in `0..=0xffff`, `header.seq < 0n || header.seq > U64_MASK`, `nowNs < 0n || nowNs > U64_MASK`, or `cost <= 0n || cost > capacityTokens`.
+       - If `nowNs < lastNowNs`, return `{ allowed: false, reason: "stale_clock", retryAfterNs: lastNowNs - nowNs }` without mutating state.
+       - If `currentEpoch !== null && header.epoch < currentEpoch`, return `{ allowed: false, reason: "stale_epoch", retryAfterNs: 0n }` without mutating tokens.
+       - Advance `lastNowNs = nowNs` (and `currentEpoch = header.epoch` if higher/initial); refill `added = ((elapsedNs * refillPerSec) / 1_000_000_000n)` capped at `capacityTokens` using exact `BigInt` integer math (preserving sub-token nanosecond remainder across calls so high-frequency 1ms ticks never starve!).
+       - If circuit is open (`openUntilNs !== null && nowNs < openUntilNs`), return `{ allowed: false, reason: "circuit_open", retryAfterNs: openUntilNs - nowNs }`; if `openUntilNs !== null && nowNs >= openUntilNs`, clear `openUntilNs = null` and `consecutiveFailures = 0`.
+       - If `tokens < cost`, compute exact ceiling `deficit = cost - tokens`, `retryAfterNs = (deficit * 1_000_000_000n + refillPerSec - 1n) / refillPerSec` (accounting for stored nanosecond remainder cleanly), and return `{ allowed: false, reason: "rate_limited", retryAfterNs }`.
+       - Otherwise deduct `cost` and return `{ allowed: true, remainingTokens: tokens }`.
+     * `recordFailure(nowNs: bigint): boolean` (increments `consecutiveFailures`; when `>= failureTripThreshold`, trips `openUntilNs = clampU64(nowNs + cooldownNs)` — saturating at `U64_MASK` if `nowNs + cooldownNs > U64_MASK`! — and returns `true`) and `recordSuccess(): void` (resets `consecutiveFailures = 0`).
+"""
+
+[[matrix]]
+label = "cold-isolated"
+reaction = "oxygen"
+episode_chain = false
+repeats = 1
+
+[[matrix]]
+label = "warm-jepa-l5"
+reaction = "oxygen"
+episode_chain = true
+dream_between_episodes = true
+jepa_min_steps = 3
+repeats = 1
