@@ -1230,6 +1230,12 @@ pub struct RfPromptContext {
     pub max_output_tokens_override: Option<u32>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Cortical Layer-5 `IT` World-Model Context & Schemas (`Linac`, `System 4`, `D24`).
+    #[serde(default)]
+    pub l5_it_context: Option<String>,
+    /// Language-firewalled Cortical Layer-5 `PT` Pyramidal-Tract Effector Directives (`PS`, `SPS`, `D24`).
+    #[serde(default)]
+    pub l5_pt_directives: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1259,6 +1265,9 @@ pub struct CoherenceRequest {
     pub task_goal: String,
     pub contract_files: BTreeMap<PathBuf, String>,
     pub final_diff_summary: String,
+    /// Cortical Layer-5 `IT` World-Model Context & Schemas (`LHC` / `Super-LHC`, `D24`).
+    #[serde(default)]
+    pub l5_it_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1294,6 +1303,9 @@ pub struct System4Request {
     pub target_package: Option<String>,
     #[serde(default)]
     pub crate_rel_dir: PathBuf,
+    /// Cortical Layer-5 `IT` World-Model Context & Schemas (`System 4`, `D24`).
+    #[serde(default)]
+    pub l5_it_context: Option<String>,
 }
 
 /// Request payload for `t = 0` `SuperBunchPlanner` (`--wavefront auto`, `D19`).
@@ -1351,6 +1363,9 @@ pub struct CrossCrateSystem4Request {
     pub downstream_contract_files: BTreeMap<PathBuf, String>,
     pub deterministic_diagnostic: String,
     pub petition: CrossCrateAmendmentPetition,
+    /// Cortical Layer-5 `IT` World-Model Context & Schemas (`Cross-Crate System 4`, `D24`).
+    #[serde(default)]
+    pub l5_it_context: Option<String>,
 }
 
 /// Strictly additive cross-crate `System 4` arbitration verdict (`D19` Section 3).

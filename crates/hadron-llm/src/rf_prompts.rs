@@ -290,7 +290,39 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         }
     }
 
-    // 0. Optional Brownfield RFQ Workspace Skeleton, Upstream Wavefront Deltas & Focus Files (`D16` / `D19`)
+    // 0a. Cortical Layer-5 Dual-Projection Routing (`IT` vs. `PT`, `D24`):
+    //     - `IT` World-Model Context & Schemas -> `SpecArchitect`, `System4Architect`, `CoherenceCritic`
+    //     - `PT` Pyramidal-Tract Effector Directives & Flashbulb Alerts -> `MatterCoder`, `AntimatterFalsifier`, `Healer`
+    if matches!(
+        ctx.role,
+        ModelRole::SpecArchitect | ModelRole::System4Architect | ModelRole::CoherenceCritic
+    ) {
+        if let Some(it_md) = ctx
+            .l5_it_context
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            user.push_str(
+                "\n## Cortical Layer-5 IT Architectural Context & Schemas (CerebroCortex-RS D24)\n",
+            );
+            user.push_str(it_md);
+            user.push('\n');
+        }
+    } else if let Some(pt_md) = ctx
+        .l5_pt_directives
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        user.push_str(
+            "\n## Cortical Layer-5 PT Effector Directives & Flashbulb Alerts (CerebroCortex-RS D24)\n",
+        );
+        user.push_str(pt_md);
+        user.push('\n');
+    }
+
+    // 0b. Optional Brownfield RFQ Workspace Skeleton, Upstream Wavefront Deltas & Focus Files (`D16` / `D19`)
     if let Some(up_md) = &ctx.upstream_delta_skeletons
         && !up_md.trim().is_empty()
     {
@@ -393,20 +425,32 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         }
     }
 
-    // 4. Top-3 recalled Cerebro memories
+    // 4. Top-4 recalled Cerebro memories (annotated with Skill Champion, BTSP Flashbulb, & RPE Alert badges — `D24`)
     if !ctx.recalled_memories.is_empty() {
         user.push_str("\n## Recalled CerebroCortex Memories\n");
-        for mem in ctx.recalled_memories.iter().take(3) {
+        for mem in ctx.recalled_memories.iter().take(4) {
             let crown = if mem.is_skill_champion {
                 " [SKILL_CHAMPION]"
             } else {
                 ""
             };
+            let btsp = if mem.btsp_plateau {
+                " [BTSP ★ FLASHBULB]"
+            } else {
+                ""
+            };
+            let rpe = if mem.rpe_alert {
+                " [RPE_ALERT — PRIOR FAILURE]"
+            } else {
+                ""
+            };
             user.push_str(&format!(
-                "- id=`{}` ({}{}): {}\n",
+                "- id=`{}` ({}{}{}{}): {}\n",
                 mem.id,
                 mem.memory_type.as_str(),
                 crown,
+                btsp,
+                rpe,
                 mem.content
             ));
         }
@@ -755,13 +799,26 @@ pub fn build_coherence_prompt(req: &CoherenceRequest) -> BuiltPrompt {
                   Respond ONLY with JSON: `{\"coherence_score\": 0.0..1.0, \"rationale\": \"...\"}`."
         .to_string();
 
-    let mut user = format!(
-        "## Original User Task\n{}\n\n## Verified Contract\n",
-        req.task_goal
-    );
+    let mut user = format!("## Original User Task\n{}\n", req.task_goal);
+    if let Some(it_md) = req
+        .l5_it_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        user.push_str(
+            "\n## Cortical Layer-5 IT Architectural Context & Schemas (CerebroCortex-RS D24)\n",
+        );
+        user.push_str(it_md);
+        user.push('\n');
+    }
+    user.push_str("\n## Verified Contract\n");
     for (p, content) in &req.contract_files {
+        let fence = LanguageKind::from_path(p)
+            .map(|l| PromptLanguageProfile::for_language(l).code_fence_tag)
+            .unwrap_or("rust");
         user.push_str(&format!(
-            "### `{}`\n```rust\n{}\n```\n",
+            "### `{}`\n```{fence}\n{}\n```\n",
             p.display(),
             content
         ));
@@ -1055,6 +1112,19 @@ pub fn build_system4_arbitrator_prompt(req: &System4Request) -> BuiltPrompt {
         req.task_goal, req.contract_epoch
     );
 
+    if let Some(it_md) = req
+        .l5_it_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        user.push_str(
+            "\n## Cortical Layer-5 IT Architectural Context & Schemas (CerebroCortex-RS D24)\n",
+        );
+        user.push_str(it_md);
+        user.push('\n');
+    }
+
     if let Some(skel) = &req.repo_skeleton_summary
         && !skel.trim().is_empty()
     {
@@ -1094,10 +1164,16 @@ pub fn build_system4_arbitrator_prompt(req: &System4Request) -> BuiltPrompt {
 
     if !req.recalled_memories.is_empty() {
         user.push_str("\n## Recalled Shared CerebroCortex Precedents\n");
-        for mem in req.recalled_memories.iter().take(3) {
+        for mem in req.recalled_memories.iter().take(4) {
+            let btsp = if mem.btsp_plateau {
+                " [BTSP ★ FLASHBULB]"
+            } else {
+                ""
+            };
             user.push_str(&format!(
-                "- ({}) {}\n",
+                "- ({}{}) {}\n",
                 mem.memory_type.as_str(),
+                btsp,
                 mem.content
             ));
         }
@@ -1302,6 +1378,18 @@ pub fn build_cross_crate_system4_prompt(req: &CrossCrateSystem4Request) -> Built
         "## User Task\n{}\n\n## Upstream Package: `{}` -> Downstream Package: `{}`\n",
         req.task_goal, req.upstream_package, req.downstream_package
     );
+    if let Some(it_md) = req
+        .l5_it_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        user.push_str(
+            "\n## Cortical Layer-5 IT Architectural Context & Schemas (CerebroCortex-RS D24)\n",
+        );
+        user.push_str(it_md);
+        user.push('\n');
+    }
     user.push_str("\n## Upstream Contract Files\n");
     for (p, body) in &req.upstream_contract_files {
         user.push_str(&format!("### `{}`\n```rust\n{}\n```\n", p.display(), body));

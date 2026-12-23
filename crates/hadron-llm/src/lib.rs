@@ -183,10 +183,23 @@ Here is the bounded RF mutation:
             pool_name: None,
             max_output_tokens_override: None,
             reasoning_effort: None,
+            l5_it_context: Some("IT_WORLD_CONTEXT_SHOULD_NOT_LEAK_TO_PS".into()),
+            l5_pt_directives: Some(
+                "## Critical alerts (BTSP / RPE)\n- [BTSP] Use wrapping_add".into(),
+            ),
         };
 
         let built = build_rf_cavity_prompt(&ctx);
         assert!(built.user.contains("VSM SYSTEM 4 BINDING RULING"));
+        assert!(
+            built
+                .user
+                .contains("Cortical Layer-5 PT Effector Directives")
+                && !built
+                    .user
+                    .contains("IT_WORLD_CONTEXT_SHOULD_NOT_LEAK_TO_PS"),
+            "PS effector roles must receive PT directives and never IT world-model blocks!"
+        );
         assert!(
             !built.user.contains("ACCIDENTAL_MATTER_SECRET_LEAK")
                 && !built
@@ -271,9 +284,18 @@ Here is the bounded RF mutation:
             recalled_memories: vec![],
             target_package: Some("vault".into()),
             crate_rel_dir: PathBuf::from("crates/vault"),
+            l5_it_context: Some(
+                "### Matching Architectural Schemas\n- Prefer owned String over borrowed &str"
+                    .into(),
+            ),
         };
 
         let built = build_system4_arbitrator_prompt(&req);
+        assert!(
+            built
+                .user
+                .contains("Cortical Layer-5 IT Architectural Context")
+        );
         assert!(built.user.contains("E0515"));
         assert!(built.user.contains("Vault::fetch"));
 
@@ -357,9 +379,20 @@ Here is the bounded RF mutation:
             pool_name: None,
             max_output_tokens_override: None,
             reasoning_effort: None,
+            l5_it_context: Some("## Skills\n- BinOnly crates dispatch via src/<slice>.rs".into()),
+            l5_pt_directives: Some("PT_TACTICAL_SHOULD_NOT_RENDER_IN_LINAC".into()),
         };
 
         let linac_prompt = build_rf_cavity_prompt(&ctx);
+        assert!(
+            linac_prompt
+                .user
+                .contains("Cortical Layer-5 IT Architectural Context")
+                && !linac_prompt
+                    .user
+                    .contains("PT_TACTICAL_SHOULD_NOT_RENDER_IN_LINAC"),
+            "Linac SpecArchitect must receive IT context and never raw PT tactical blocks!"
+        );
         assert!(linac_prompt.system.contains("BINARY-ONLY"));
         assert!(
             linac_prompt
@@ -487,6 +520,7 @@ Here is the bounded RF mutation:
                 compiler_code: Some("E0277".to_string()),
                 rationale: "Derive Clone on Entry".to_string(),
             },
+            l5_it_context: None,
         };
         let cc_prompt = build_cross_crate_system4_prompt(&cc_req);
         assert!(cc_prompt.system.contains("MONOTONICITY"));
@@ -653,6 +687,7 @@ Here is the bounded RF mutation:
                     task_goal: "test".into(),
                     contract_files: BTreeMap::new(),
                     final_diff_summary: "ok".into(),
+                    l5_it_context: None,
                 })
                 .await
                 .unwrap()
@@ -819,6 +854,7 @@ Here is the bounded RF mutation:
                 task_goal: "test1".into(),
                 contract_files: BTreeMap::new(),
                 final_diff_summary: "ok".into(),
+                l5_it_context: None,
             })
             .await
             .unwrap()
@@ -834,6 +870,7 @@ Here is the bounded RF mutation:
                 task_goal: "test2".into(),
                 contract_files: BTreeMap::new(),
                 final_diff_summary: "ok".into(),
+                l5_it_context: None,
             })
             .await
             .unwrap()
@@ -874,6 +911,7 @@ Here is the bounded RF mutation:
                 task_goal: "abort_test".into(),
                 contract_files: BTreeMap::new(),
                 final_diff_summary: "ok".into(),
+                l5_it_context: None,
             })
             .await
             .unwrap_err();

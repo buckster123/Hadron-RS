@@ -451,7 +451,7 @@ impl Particle {
     ) -> Self {
         let now = Utc::now();
         let cerebro_agent_scope = match polarity {
-            Polarity::Neutral => "hadron:spec".to_string(),
+            Polarity::Neutral => "hadron:cortex".to_string(),
             Polarity::Matter => format!("hadron:matter:{bunch_id}"),
             Polarity::Antimatter => format!("hadron:antimatter:{bunch_id}"),
         };
