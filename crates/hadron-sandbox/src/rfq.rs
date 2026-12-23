@@ -83,10 +83,17 @@ pub async fn index_workspace(
         let wanted_norm = wanted.replace('_', "-");
         if let Some(pkg) = non_rust_pkgs.iter().find(|p| {
             let leaf = hadron_core::go_module_short_name(&p.name);
+            let dir_leaf = p
+                .crate_rel_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
             p.name == wanted
                 || p.name.replace('_', "-") == wanted_norm
                 || leaf == wanted
                 || leaf.replace('_', "-") == wanted_norm
+                || (!dir_leaf.is_empty()
+                    && (dir_leaf == wanted || dir_leaf.replace('_', "-") == wanted_norm))
         }) {
             let is_multi = has_cargo || non_rust_pkgs.len() > 1;
             return Ok(build_non_rust_skeleton_from_meta(

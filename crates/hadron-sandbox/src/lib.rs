@@ -342,7 +342,7 @@ impl SandboxPort for LocalSandboxAdapter {
             });
         }
         if scope.language != LanguageKind::Rust || !worktree_dir.join("Cargo.toml").is_file() {
-            if !scope.crate_rel_dir.as_os_str().is_empty() || scope.language != LanguageKind::Rust {
+            if !scope.crate_rel_dir.as_os_str().is_empty() {
                 return self
                     .driver_for(scope.language)?
                     .run_collimator(
@@ -354,6 +354,69 @@ impl SandboxPort for LocalSandboxAdapter {
                         scope,
                     )
                     .await;
+            }
+            if scope.language != LanguageKind::Rust {
+                let matching_pkgs: Vec<_> = rfq::discover_non_rust_packages(worktree_dir)
+                    .into_iter()
+                    .filter(|p| p.language == scope.language)
+                    .collect();
+                if !matching_pkgs.is_empty() {
+                    let mut compiled = true;
+                    let mut error_count = 0u32;
+                    let mut warning_count = 0u32;
+                    let mut diagnostics = Vec::new();
+                    let mut ast_audit = AstAuditReport::default();
+                    for pkg in matching_pkgs {
+                        let pkg_head: BTreeMap<PathBuf, HeadFileBaseline> = scope
+                            .head_files
+                            .iter()
+                            .filter(|(p, _)| {
+                                LanguageKind::from_path(p) == Some(pkg.language)
+                                    && (pkg.crate_rel_dir.as_os_str().is_empty()
+                                        || p.starts_with(&pkg.crate_rel_dir))
+                            })
+                            .map(|(p, b)| (p.clone(), b.clone()))
+                            .collect();
+                        let pkg_scope = SandboxPackageScope {
+                            target_package: Some(pkg.name),
+                            crate_rel_dir: pkg.crate_rel_dir,
+                            language: pkg.language,
+                            target_kind: pkg.target_kind,
+                            is_brownfield: !pkg_head.is_empty(),
+                            is_multi_crate_workspace: true,
+                            head_files: pkg_head,
+                        };
+                        let sub = self
+                            .driver_for(pkg_scope.language)?
+                            .run_collimator(
+                                worktree_dir,
+                                shared_target_dir,
+                                &[],
+                                Polarity::Matter,
+                                0,
+                                &pkg_scope,
+                            )
+                            .await?;
+                        compiled &= sub.compiled;
+                        error_count += sub.error_count;
+                        warning_count += sub.warning_count;
+                        diagnostics.extend(sub.diagnostics);
+                        ast_audit.total_fn_count += sub.ast_audit.total_fn_count;
+                        ast_audit.stub_fn_count += sub.ast_audit.stub_fn_count;
+                        ast_audit.assertion_count += sub.ast_audit.assertion_count;
+                        ast_audit.loc += sub.ast_audit.loc;
+                        ast_audit.file_locs.extend(sub.ast_audit.file_locs);
+                        ast_audit.branch_nodes += sub.ast_audit.branch_nodes;
+                        ast_audit.betrayals.extend(sub.ast_audit.betrayals);
+                    }
+                    return Ok(CollimatorReport {
+                        compiled,
+                        error_count,
+                        warning_count,
+                        diagnostics,
+                        ast_audit,
+                    });
+                }
             }
             return Ok(CollimatorReport {
                 compiled: true,
@@ -662,10 +725,20 @@ impl SandboxPort for LocalSandboxAdapter {
                     continue;
                 }
                 let norm = clean.replace('_', "-");
-                if let Some(nr) = non_rust_pkgs
-                    .iter()
-                    .find(|p| p.name == clean || p.name.replace('_', "-") == norm)
-                {
+                if let Some(nr) = non_rust_pkgs.iter().find(|p| {
+                    let leaf = hadron_core::go_module_short_name(&p.name);
+                    let dir_leaf = p
+                        .crate_rel_dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("");
+                    p.name == clean
+                        || p.name.replace('_', "-") == norm
+                        || leaf == clean
+                        || leaf.replace('_', "-") == norm
+                        || (!dir_leaf.is_empty()
+                            && (dir_leaf == clean || dir_leaf.replace('_', "-") == norm))
+                }) {
                     selected_non_rust.push(nr.clone());
                 } else {
                     rust_packages.push(clean.to_string());
@@ -1951,5 +2024,58 @@ pub fn summarize(limit: u64) -> Report { todo!() }
         .unwrap();
         assert_eq!(mono_err.len(), 1);
         assert_eq!(mono_err[0].kind, BetrayalKind::AmbientSymbolDeletion);
+    }
+
+    #[tokio::test]
+    async fn verify_workspace_gate_aggregates_nested_go_modules_without_root_go_mod() {
+        let has_go = std::process::Command::new("go")
+            .arg("version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_go {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("polyglot-monorepo");
+        let svc = ws.join("services/pulse-wire");
+        let target = tmp.path().join("shared-target");
+        std::fs::create_dir_all(&svc).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(
+            svc.join("go.mod"),
+            "module example.com/pulse/wire\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::write(
+            svc.join("wire.go"),
+            "package wire\n\nconst WireMagic uint16 = 0x5057\n",
+        )
+        .unwrap();
+
+        let adapter = LocalSandboxAdapter::new(
+            tmp.path().join("data"),
+            SandboxConfig {
+                enable_landlock: false,
+                ..SandboxConfig::default()
+            },
+            true,
+        );
+        let scope = SandboxPackageScope {
+            target_package: None,
+            crate_rel_dir: PathBuf::new(),
+            language: LanguageKind::Go,
+            target_kind: hadron_core::wavefront::CrateTargetKind::default(),
+            is_brownfield: true,
+            is_multi_crate_workspace: true,
+            head_files: BTreeMap::new(),
+        };
+        let rep = adapter
+            .verify_workspace_gate(&ws, &target, &scope)
+            .await
+            .unwrap();
+        assert!(
+            rep.compiled && rep.error_count == 0,
+            "nested Go module workspace gate without root go.mod must compile cleanly: {rep:?}"
+        );
     }
 }

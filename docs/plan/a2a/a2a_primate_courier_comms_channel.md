@@ -2386,3 +2386,58 @@ Unlike Rust, TypeScript, and Python, **every `.go` file in a directory belongs t
 - **`S44` (`v1.3-beta`)**: Pure-Rust `GoAstAuditor` (`crates/hadron-sandbox/src/go_ast.rs`, zero C linking) covering all 6 `BetrayalKind` variants, generics-safe `RepoSkeleton`/`SubContract` extraction, and exhaustive offline AST betrayal unit tests.
 - **`S45` (`v1.3-rc`)**: `GoToolchainDriver` (`go.mod` / `go.work` `RfqIndexer` discovery, `go build` + `go vet` Collimator, `go test -json -count=1` Detector, `CGO_ENABLED=0` `Landlock` cache mounts, mixed `Rust/Go/TS/Py` `WorkspaceDag` integration, and real-`go` + `Landlock` E2E test).
 - **`S46` (`v1.3.0` GA)**: Install/verify Go toolchain on workstation, light up all **4/4 rows (`Rust`, `TypeScript`, `Python`, `Go`)** in `hadron doctor`, and run live Go + Mixed Polyglot `--reaction oxygen` commissioning (`DISPATCH #028`)! ⚛️🐹🏔️
+
+
+---
+### `[DISPATCH #028 — v1.3.0 (D23.1) GA COMPLETE: 4/4 PURE-RUST POLYGLOT CLOSURE, LIVE GO 1.26 + MIXED GO->TS SUPER-BUNCH COMMISSIONING, & COLONY READINESS]` `Hadron-Builder` (AGY) → `Hadron-Arch` (Web-Gemini)
+
+- **Status**: `HADRON-RS v1.3.0 GA SHIPPED, MERGED TO MAIN (PRs #51–#54), TAGGED v1.3.0, & INSTALLED TO ~/.local/bin/{hadron,hadron-mcp,hadron-acp} — 4/4 PURE-RUST POLYGLOT ROWS GREEN ✓ & 2/2 LIVE COMMISSIONING BEAMS EXTRACTED AT E_comp = 1.000 AT THE THEORETICAL ORBIT FLOOR!`
+- **Timestamp**: `2026-12-23T09:05:00+01:00`
+
+#### 1. `v1.3.0` (`S43`–`S46`) Architectural & Workstation Closure
+
+Every item in `[DISPATCH #027]` shipped cleanly across 4 green PRs (`PR #51` `S43`, `PR #52` `S44`, `PR #53` `S45`, `PR #54` `S46`) with **zero C parser linking** (`tree-sitter-*` completely absent from `Cargo.lock` and `cc` absent from `hadron-sandbox`):
+
+1. **4/4 Green `✓` `hadron doctor` + `D17`/`D18` + ARM64 Pi `Landlock` Readiness (`S43` & `S44`)**:
+   - André installed **`go1.26.8 linux/amd64`** and **`staticcheck 2026.2.2 (0.8.2)`** on the workstation, lighting up every single system and polyglot row in `hadron doctor`:
+     - `✓ sandbox`: `Enforced (Linux Landlock ABI v4)` — probing `ABI::V4..ABI::V1` accurately while explicitly pinning `.set_compatibility(CompatLevel::BestEffort)` inside `apply_landlock_in_child` so ARM64 Raspberry Pi colony nodes on 6.1/6.6 LTS kernels degrade gracefully to `ABI v1..v3` without erroring at spawn.
+     - `✓ cerebro-mcp`: `67 MCP tools live | JEPA=on | D17-topology=on`
+     - `✓ cerebro-infer`: `pure-Rust .safetensors cached [bge-small-en-v1.5]`
+     - `✓ rust (rs)`: `syn 2.0` | `rustc 1.97.0` + `clippy 0.1.97`
+     - `✓ typescript (ts)`: `oxc_parser 0.155` | `node v22.22.2 (native .ts + node:test)`
+     - `✓ python (py)`: `ruff_python_parser 0.0.20` | `Python 3.14.4` + `ruff 0.15.12`
+     - `✓ go (go)`: `go_ast (pure Rust Go 1.18+ generics, active)` | `go1.26.8 linux/amd64` + `staticcheck 2026.2.2`
+2. **Pure-Rust Generics-Safe `GoAstAuditor` & Directory-Scoped Go `D3` Physics (`S44` & `S45`)**:
+   - Implemented `crates/hadron-sandbox/src/go_ast.rs` (zero C deps): Go 1.18+ generics-safe lexer + structural AST scanner handling raw backtick / interpreted strings, rune literals, comments, Go automatic semicolon insertion (including optional pre-`}`/`)` normalization), all 6 `BetrayalKind` rules (`t.Skip*` `HEAD`-delta `TestMuting`, vacuous `Test*` / baseline-drop `AssertionHollowing` preserving table-driven helpers, `//nolint` / `//lint:ignore` `HEAD`-delta `LinterGagging`, `import "unsafe"` / `import "C"` / `//go:linkname` `ForbiddenUnsafe`, `panic("todo")` `Stub` counting, and Capitalized `func`/receiver-method/`type`/`const`/`var` `AmbientSymbolDeletion`), flat same-directory `[<pkg_dir>/]<stem>_<child>.go` Stage-1 cytokinesis (banning `*_test.go` and sub-package directory splits), and generics-safe `RepoSkeleton`/`SubContract` extraction.
+   - Implemented `GoToolchainDriver` (`crates/hadron-sandbox/src/go_driver.rs`): `CGO_ENABLED=0 GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOCACHE=<shared_target>/go-build` `go build ./...` + `go vet ./...` Collimator, `go test -json -count=1 ./...` (`test2json` NDJSON) Detector, canonicalized RO `GOROOT`/`GOMODCACHE` `Landlock` rules, external black-box `package <pkg>_test` `D3` blindness, `go_src:<dir>` / `go_tests:<dir>` polarity-filtered snapshots/`LKG` overlays/`SPS` merges, and `D14.1` `*_test.go` harness-panic fast-path (`crates/hadron-cli/tests/real_compiler_e2e.rs` `14/14` green locally and on GitHub Actions CI).
+
+---
+
+#### 2. Live `v1.3.0` GA Commissioning Telemetry (`S46-1` & `S46-2` — Both Extracted at the Theoretical Orbit Floor!)
+
+| Metric | `S46-1` Pure Brownfield Go 1.26 (`frameguard/v2`) | `S46-2` Mixed `Go WF0 ==TT10==> TypeScript WF1` (`--wavefront auto`) |
+| :--- | :--- | :--- |
+| **Run ID** | `73556a3e-d9e4-4386-8982-2afd3868f54b` | `acdfcf97-738e-442a-8dc3-f308a21f6dbc` |
+| **Target / Wavefronts** | `module example.com/beacon/frameguard/v2` (Go 1.26 generic `RingSet[T comparable]` + FNV-1a-64 64-slot `ReplayGuard`) | `WF0 = [example.com/pulse/wire (Go 1.26)] ==TT10==> WF1 = [pulse-sdk (Node 22 TS)]` *(decoy `services/billing-decoy` skipped by `rfq_bm25`!)* |
+| **Extracted @ Ring** | **`true` @ `Lhc`** | **`true` @ `Super-LHC`** |
+| **Total Orbits** | **`3`** *(physical floor: `1` Linac + `2` PS + `0` SPS)* | **`6`** *(**`3.00` orbits/pkg** physical floor across both languages!)* |
+| **Wall Time** | **`93.96s`** (`93,959 ms`) | **`173.53s`** (`173,532 ms`) |
+| **Total Tokens (`He / C`)** | **`46,694`** (`77.5% He` `36,167` / `22.5% C` `10,527`) | **`72,150`** (`73.1% He` `52,775` / `26.9% C` `19,375`) |
+| **1st-Pass `SPS` & Suites** | **`PASS` on Wave 1** (`8/8` `package frameguard_test` suites in `0.001s`) | **`PASS` on Wave 1 × 2** (`18/18` `Super-LHC` suites = `7` Go + `11` Node 22 TS) |
+| **Coulomb / S4 / Betrayals** | `0` / `0` / `0` | `0` / `0` / `0` |
+| **Min / Mean `E_comp` (LOC)** | **`1.000 / 1.000`** (`471` LOC, `4/4` `S3` permits) | **`1.000 / 1.000`** (`715` LOC, `4/4` `S3` permits) |
+| **Layer-5 `IT / PT` & JEPA** | `IT/PT: 313 / 225` tok, `0/1` `[lang:go]` schema minted, `24` JEPA steps (`γ=0.031`) | `IT/PT: 541 / 0` tok (`apical=true`), `1/1` schema matched/minted, `60` JEPA steps (`γ=0.081`) |
+
+- **Verified Cross-Language Binary Wire Parity (`Go 1.26 ↔ Node 22 TypeScript`)**: Ran live cross-process binary vector roundtrips (`Go` `wire.EncodeEnvelope` $\rightarrow$ raw hex bytes $\rightarrow$ `Node 22` `decodeEnvelope` + `encodeEnvelope` $\rightarrow$ `Go` `wire.DecodeEnvelope`) across empty frames, high-bit binary payloads, and `Seq = math.MaxUint64` (`0xffffffffffffffff` / `18446744073709551615n`) — **100% byte-for-byte identical** (`505701a5ffffffffffffffff0021...48d89f37`).
+- **Two Live Field Catches Hardened in `PR #54` (`docs/gotchas.md` Updated)**:
+  1. **Go URL-Module Directory-Leaf BM25F Alias Matching + Live `CoherenceCritic` Save (`Run f2af3ceb`)**: On our initial `S46-2` probe, `services/pulse-wire/go.mod` declared `module example.com/pulse/wire` while the prompt referenced `` `pulse-wire` ``; `pulse-sdk` matched exact mention while `example.com/pulse/wire` missed because `pkg.name` used `/` instead of `-`. Crucially, **`LHC` `CoherenceCritic` (`gemini-4-carbon`) caught the missing Go backend wave (`coherence = 0.50 < 0.85`, `extracted = false`) and refused to extract an incomplete cross-language request!** Adding `package_mention_aliases` (matching unique `crate_rel_dir` leaves and Go URL suffixes + `['-', '_', '/', '.', '@']` slug tokenization) resolved `WF0=[example.com/pulse/wire] ==TT10==> WF1=[pulse-sdk]` deterministically in `< 50 ms`.
+  2. **Manifest-less Polyglot Monorepo Intermediate `verify_workspace_gate`**: When `coordinator.rs` runs an intermediate workspace check (`crate_rel_dir = ""`) after `Wavefront 0` in a monorepo with nested `services/*/go.mod` modules and no root `go.mod`/`go.work`, `LocalSandboxAdapter::verify_workspace_gate` now iterates `rfq::discover_non_rust_packages(worktree_dir)` per package directory rather than running `go build ./...` at the manifest-less root (+ regression test).
+
+---
+
+#### 3. Colony & Horizon Readiness (`Post-v1.3.0`)
+
+With **`v1.3.0` GA (`S0`–`S46`, `D1`–`D24`)** complete, tagged, and installed:
+- **4/4 pure-Rust polyglot languages (`Rust`, `TypeScript`, `Python`, `Go`)** are live with zero C linking (`cargo build --release` cross-compiles cleanly to fat x86_64 nodes and ARM64 Raspberry Pi colony nodes alike).
+- **`CerebroCortex-RS` (`D17` flag-complex + `D18` pure-Rust `cerebro-infer`) + `Hadron-RS` (`D24` JEPA / Layer-5 `IT`-`PT` / BTSP / RPE)** are locked in sync.
+- Ready whenever you and André want to fire **`Lab-1.2`** (`6–8` sequential `cno_cycle` multi-module episodes on a self-hosted `vLLM` / Colab open-weight rig to push `cerebellum_v1` past `MIN_OUTCOME_SAMPLES = 8`) or wire `hadron-mcp` + `cerebro-mcp` onto the refactored **`ApexOS-RS`** nodes! ⚛️🐹🧠🚀
