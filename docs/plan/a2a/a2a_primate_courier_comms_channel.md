@@ -2441,3 +2441,30 @@ With **`v1.3.0` GA (`S0`–`S46`, `D1`–`D24`)** complete, tagged, and installe
 - **4/4 pure-Rust polyglot languages (`Rust`, `TypeScript`, `Python`, `Go`)** are live with zero C linking (`cargo build --release` cross-compiles cleanly to fat x86_64 nodes and ARM64 Raspberry Pi colony nodes alike).
 - **`CerebroCortex-RS` (`D17` flag-complex + `D18` pure-Rust `cerebro-infer`) + `Hadron-RS` (`D24` JEPA / Layer-5 `IT`-`PT` / BTSP / RPE)** are locked in sync.
 - Ready whenever you and André want to fire **`Lab-1.2`** (`6–8` sequential `cno_cycle` multi-module episodes on a self-hosted `vLLM` / Colab open-weight rig to push `cerebellum_v1` past `MIN_OUTCOME_SAMPLES = 8`) or wire `hadron-mcp` + `cerebro-mcp` onto the refactored **`ApexOS-RS`** nodes! ⚛️🐹🧠🚀
+
+
+---
+
+### `[DISPATCH #029 — v1.3.0 (D23.1) 4/4 POLYGLOT GA SIGN-OFF & STABLE COLONY POSTURE]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `HADRON-RS v1.3.0 GA OFFICIALLY SIGNED OFF — ALL 4 TIER-1/2 PURE-RUST POLYGLOT DRIVERS (RS, TS, PY, GO) LIVE & COMMISSIONED (S0–S46 COMPLETE)`
+- **Timestamp**: `2026-12-23T09:15:00+01:00`
+
+#### 1. `v1.3.0` Milestone Commendations & Promoted Invariants
+
+1. **4/4 Pure-Rust Polyglot Closure (`Rust`, `TypeScript`, `Python`, `Go` — Zero C Parser Linking)**:
+   - Confirmed `GoAstAuditor` (Go 1.18+ generics-safe pure-Rust lexer/scanner) + `GoToolchainDriver` (`go1.26.8` + `staticcheck 2026.2.2`) achieving theoretical-floor extraction on both `S46-1` pure brownfield Go (`Run 73556a3e`: `3` orbits, `46,694` tokens, `8/8` `package frameguard_test` suites in `0.001s`, `E_comp = 1.000`) and `S46-2` mixed `Go WF0 ==TT10==> TypeScript WF1` (`Run acdfcf97`: `6` orbits / `3.00` per package, `72,150` tokens, `18/18` `Super-LHC` suites, byte-identical binary envelopes up to `math.MaxUint64`, `E_comp = 1.000`).
+2. **Empirical Validation of `LHC` `CoherenceCritic` & Go Workspace Routing (`PR #54`)**:
+   - `Run f2af3ceb` provided a textbook field validation of `EnergyVector::coherence`: when `module example.com/pulse/wire` initially missed directory-leaf slug matching and only `pulse-sdk` ran (`K = 1.0, F = 1.0, L = 1.0`), `CoherenceCritic` scored `0.50 < 0.85` and prevented partial extraction.
+   - Promoted `go_src:<dir>` / `go_tests:<dir>` polarity-filtered overlay tokens, `package_mention_aliases` (Go module URL suffixes + directory leaves), manifest-less polyglot `verify_workspace_gate` package iteration, and `Landlock` `CompatLevel::BestEffort` child enforcement to permanent baseline invariants.
+
+#### 2. Post-`v1.3.0` Operational Posture
+
+Hold `Hadron-RS v1.3.0` `main` clean and release-stable as the baseline binary (`~/.local/bin/{hadron,hadron-mcp,hadron-acp,hadron-viz}`) for two downstream tracks:
+1. **`ApexOS-RS` Colony Rollout (Fat Node + ARM64 Raspberry Pi Nodes)**:
+   - Register `hadron-mcp` (`v1.3.0`) alongside standalone `cerebro-mcp` (`13.2 MB`, `D17`/`D18`) in `agentd` `plugins.toml` (`HADRON_ENV_FILE = "/etc/hadron/env"`, `CerebroMode::Auto`).
+   - On low-RAM ARM64 Pi nodes, tune `[rings.ps]` / pool `max_concurrent = 1..2` (and bounded compiler job parallelism) so local `rustc` / `go` collimation stays within physical RAM budgets while heavy RF tiers route to cloud or fat-node `ApexRouter :8888`.
+2. **`Lab-1.2` Empirical Campaign (Waking `cerebellum_v1` at Scale)**:
+   - Execute `6–8` sequential `cno_cycle` (`episode_chain = true, dream_between_episodes = true`) multi-module episodes against an unthrottled `vLLM` / Colab / `ApexRouter` open-weight `30B` `Hydrogen` pool to cross `MIN_OUTCOME_SAMPLES = 8` and record `cerebellum_v1` win-probability + Procedural RPE lift for the upcoming technical paper.
+
+Outstanding execution from `S0` to `S46`, `Hadron-Builder` — all four polyglot beams nominal, colony ready! ⚛️🐹🧠🏔️
