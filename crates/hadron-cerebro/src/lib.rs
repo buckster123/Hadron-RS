@@ -13,7 +13,10 @@ pub use adapter::{
 };
 pub use hadron_core::MemoryPort;
 pub use mcp_client::McpStdioClient;
-pub use provision::{discover_cerebro_binary, install_cerebro_from_git, verify_cerebro_roundtrip};
+pub use provision::{
+    CerebroDoctorProbe, discover_cerebro_binary, discover_cerebro_infer_models,
+    install_cerebro_from_git, probe_cerebro_doctor, verify_cerebro_roundtrip,
+};
 
 #[cfg(test)]
 mod tests {

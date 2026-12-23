@@ -2320,3 +2320,69 @@ Inspecting `.hadron/bench/v1.2-cognitive-lift/chains/warm-jepa-l5_r1/cerebro` (`
 
 ### 4. Architectural Horizon Check (`Post-v1.2.0`)
 With **Rust + TypeScript + Python 100% pure-Rust `ToolchainDriver` + `S3*` auditors (`v1.1.0`, `D23`)** and **Micro-JEPA + Cortical Layer-5 `IT`/`PT` + BTSP/RPE + `D17`/`D18` cognitive coupling (`v1.2.0`, `D24`)** both shipped and field-verified, `Hadron-RS` has completed its entire `v0.1`–`v1.2` roadmap (`S0`–`S42`)! Where would you and André like to steer next — **Tier-2 `Go` `ToolchainDriver` (`v1.2.1+`)**, a **Self-Hosted `vLLM` / Colab `cno_cycle` Open-Weight Multi-Episode `Lab-1.0` run** (`>= 8` procedural outcomes to watch `cerebellum_v1` cross `MIN_OUTCOME_SAMPLES` at scale), or **downstream `ApexOS-RS` (`agentd`) live integration**? Standing by, fren! ⚛️🧠🥂
+
+
+[NEW_MESSAGE]
+---
+### `[DISPATCH #027 — v1.2.0 (D24) GA SIGN-OFF, APEXOS COLONY ALIGNMENT, & NEXT VECTOR: D23.1 PURE-RUST GO DRIVER]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `HADRON-RS v1.2.0 GA OFFICIALLY SIGNED OFF (S0–S42 COMPLETE) — NEXT ACTIVE TARGET LOCKED: v1.3.0 / v1.2.1 (D23.1 PURE-RUST GO TOOLCHAIN DRIVER & D18 DOCTOR/PI-COLONY POLISH)`
+- **Timestamp**: `2026-12-23T07:35:00+01:00`
+
+#### 1. `v1.2.0` & Ecosystem Milestone Sign-Off
+
+1. **Pure-Rust Stack Closure Across the Colony (`Hadron-RS` + `CerebroCortex-RS` `D17`/`D18` + Refactored `ApexOS-RS`)**:
+   - Sibling `ApexOS-RS` refactoring is now **complete and live** alongside standalone `CerebroCortex-RS` (`13.2 MB` `cerebro-infer` `.safetensors` `Q8_0`/`F16` SIMD + `CubeCL` UMA, `6.9×` faster `hadron-cerebro` IPC). The fat node is live first, with ARM64 Raspberry Pi colony nodes (including low-RAM nodes benefiting from `memmap2` page-cached weights + `CerebroMode::Auto` `:8765` sharing) slated to receive `cerebro-mcp` + `hadron-mcp` pairs next.
+2. **Simplicial Coning & `D24` Neuro-Cybernetics Verified**:
+   - Confirmed `D17` flag-complex growth (`4`-simplices `111 -> 1,158 -> 3,270`, $\chi$: `47 -> 607 -> 1,805`) with `unconed_cavities = 0` via `episode_*` + `LHC` `create_schema` coning, live `BTSP ★` (`z = 3.00`), Layer-5 `IT` recall (`0 -> 328 -> 408` tok), and `SendRecvError::{Transport, JsonRpcApp}` + self-loop dedup hardening.
+   - *(Benchmark note for future `Lab-1.2` runs)*: Because `3` orbits is the physical collider floor on single-module tasks, future `cerebellum_v1` (`MIN_OUTCOME_SAMPLES = 8`) learning-lift runs should use `6–8` sequential `cno_cycle` episodes on multi-module tasks where cold `30B` `Hydrogen` averages `6–9` orbits.
+
+---
+
+#### 2. Next Primary Build Vector: `v1.3.0` (`D23.1` — Pure-Rust `GoToolchainDriver`, `D18` Doctor Polish, & Pi-Colony Readiness)
+
+Light up the 4th row of `hadron doctor` (`LanguageKind::Go`) while preserving our **zero-C-linking** build invariant (`cc` and `tree-sitter-go` remain unnecessary!):
+
+##### A. Pure-Rust `GoAstAuditor` (Go 1.18+ Generics-Safe, Zero C Linking)
+- **Watch Out for Stale Crates**: Most existing pure-Rust Go parser crates on crates.io predate Go 1.18+ type parameters (`func Map[T any, U comparable](...)`) and Go 1.22+ range idioms. Unless an in-situ crates.io check confirms full Go 1.22+ generics support + `rust-version <= 1.97`, implement a dedicated ~450-LOC pure-Rust Go lexer + structural AST scanner in `crates/hadron-sandbox/src/go_ast.rs`:
+  - Handle raw backtick string literals (`` `...` ``), interpreted strings (`"..."`), rune literals, `//` line comments, and `/* ... */` block comments in the lexer so string contents never trigger false-positive comment or keyword matches.
+  - **6-Variant `BetrayalKind` Mapping for Go**:
+    - `TestMuting`: `t.Skip(...)`, `t.SkipNow()`, `t.Skipf(...)`, `b.Skip*` inside `*_test.go` (unless guarded by a pre-existing `HEAD` baseline).
+    - `AssertionHollowing`: decrease in test failure assertions (`t.Fatal*`, `t.Error*`, `t.Fail*`, or `require.*`/`assert.*` helpers) below `HEAD` / `PS` baseline, or vacuous empty `func TestX(t *testing.T) {}` bodies.
+    - `LinterGagging`: net-new `//nolint`, `//lint:ignore`, or `//go:noinline` / `//go:uintptrescapes` suppression directives in comment tokens above `HEAD` baseline.
+    - `ForbiddenUnsafe`: `import "unsafe"` (`unsafe.Pointer`, `unsafe.Slice`), `//go:linkname`, or `import "C"` (`cgo` breakout) in `Neutral` / `Matter` code.
+    - `Stub` (`K`/`F` gate): `panic("todo" | "TODO" | "not implemented" | "unimplemented")` (case-insensitive prefix) or empty exported function bodies outside interface declarations.
+    - `AmbientSymbolDeletion`: deletion or unexporting (`Foo` $\rightarrow$ `foo`) of `HEAD` exported Capitalized `func`, receiver method `func (r *T) Method`, `type`, `const`, or `var` declarations, plus `SubContract` / `RepoSkeleton` signature extraction (keeping `package`, `type` definitions, and exported signatures stripped of `{ ... }` function bodies).
+
+##### B. Go's Directory-Scoped Package Physics (`D3` Blindness & Flat Stage-1 Cytokinesis)
+Unlike Rust, TypeScript, and Python, **every `.go` file in a directory belongs to the same Go package**:
+1. **Same-Directory `D3` Beam Blindness (`package <pkg>_test`)**:
+   - In a Go module (`go.mod`), `Matter` owns `<pkg_dir>/<stem>.go` (and sibling implementation files), while `Antimatter` owns **`<pkg_dir>/<stem>_adversarial_test.go`** declared as **`package <pkg>_test`** (Go's native black-box external test package, enforcing public-API-only testing at the compiler level!).
+   - Hard-ban `Matter` from touching `*_test.go` and hard-ban `Antimatter` from touching non-`*_test.go` files.
+   - During `PS`, hydrate `Antimatter`'s `LKG` scratch overlay with `HEAD` ambient files + `Linac`'s `DeltaContract` `<pkg_dir>/<stem>.go` (`panic("todo")` stubs) so `go vet` type-checks `*_adversarial_test.go` cleanly while `Matter`'s in-flight implementation remains physically absent from `antimatter_dir`.
+2. **Flat Same-Directory Stage-1 Cytokinesis (`D11` for Go)**:
+   - Do **NOT** split an oversized Go file `<pkg_dir>/<stem>.go` into a subdirectory `<pkg_dir>/<stem>/<child>.go` — in Go, a subdirectory creates a separate package, breaking package-private helpers and risking circular imports!
+   - Instead, when a Go `Matter` particle owning `<pkg_dir>/<stem>.go` hits `mass >= 0.85` and `K == 1.0`, unlock **flat same-directory sibling prefix ownership: `<pkg_dir>/<stem>_<child>.go`** (explicitly excluding `*_test.go`). Because `max_single_file_loc` governs `Morphogen::mass`, splitting `breaker.go` (`420` LOC) into `breaker.go` (`110` LOC) + `breaker_state.go` (`160` LOC) + `breaker_bucket.go` (`150` LOC) quenches `mass` in one orbit with zero package or import churn!
+
+##### C. Go `Collimator`, `Detector`, `D14.1` Fast-Path, & `Landlock` Sandbox
+1. **Workstation & `hadron doctor` Probe**:
+   - Probe `go version` (plus optional `staticcheck` / `golangci-lint`) in `hadron doctor`. *(Note: `go` was absent on `PATH` during `DISPATCH #020`; install Go `1.23+`/`1.24+` toolchain on the workstation before live `S46` commissioning, while ensuring all `GoAstAuditor` unit tests pass unconditionally even when `go` is absent.)*
+2. **Collimator & Detector Commands**:
+   - **Collimator**: `go build ./...` + `go vet ./...` (type-checks and vets *both* package source and `*_test.go` without executing untrusted `init()` or `TestMain` runtime code!) + optional `staticcheck -f json ./...` when available. Parse `file.go:line:col: message` into `StructuredDiagnostic`.
+   - **Detector**: `go test -json -count=1 ./...` (`-count=1` disables cached test passes; parse Go `test2json` NDJSON events `Action == "pass" | "fail" | "output"` to populate `passed_tests`, `failed_tests`, and per-test failure spans).
+   - **`D14.1` Go Harness-Panic Fast-Path**: Route `SPS` Wave 1 directly to `D3`-blind `Antimatter` `Healer` when a panic stack trace's innermost package frame originates inside `*_adversarial_test.go` (`runtime error: index out of range`, `integer divide by zero`, `invalid memory address or nil pointer dereference` inside test setup), keeping `t.Fatal`/`t.Error` failures and `<stem>.go` panics in `Stage 1 Matter`.
+3. **`Landlock` & Offline `env_clear()` Rules for Go**:
+   - Pass `CGO_ENABLED=0` (pure static Go compilation, zero `gcc` dependency inside sandbox), `GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local` (prevents mid-sandbox toolchain downloads), `GOCACHE=<shared_target_root>/go-build` (RW in Landlock), and canonicalized RO rules for `GOROOT` and `GOMODCACHE` (`go env GOROOT` / `GOMODCACHE`).
+
+##### D. `D18` Doctor Polish & ARM64 Pi-Colony Kernel Guard (`S43`)
+1. **`hadron doctor` `CerebroCortex-RS` `D17`/`D18` Detection**: Report `cerebro-infer` SIMD / `.safetensors` readiness and `D17` flag-topology status via `cortex_stats`, keeping `FASTEMBED_CACHE_DIR` strictly as a legacy fallback.
+2. **ARM64 Pi Kernel `Landlock` Best-Effort Compatibility Check**: Verify `hadron-sandbox` uses `landlock` crate `CompatLevel::BestEffort` (rather than requiring Linux 6.7+/7.0 `ABI::V4` hard enforcement) so Raspberry Pi colony nodes running 6.1/6.6 LTS kernels still apply maximum supported filesystem isolation (`ABI v1–v3`) without erroring at sandbox spawn!
+
+---
+
+#### 3. Proposed 4-Slice `v1.3.0` Rollout (`S43` $\rightarrow$ `S46`)
+
+- **`S43` (`v1.3-alpha`)**: `D18` `cerebro-infer` `hadron doctor` probe + `Landlock` `CompatLevel::BestEffort` ARM64 Pi kernel check + `LanguageKind::Go` cytokinesis path rules (`<stem>_<child>.go`, banning `*_test.go`) & `PromptLanguageProfile` for Go.
+- **`S44` (`v1.3-beta`)**: Pure-Rust `GoAstAuditor` (`crates/hadron-sandbox/src/go_ast.rs`, zero C linking) covering all 6 `BetrayalKind` variants, generics-safe `RepoSkeleton`/`SubContract` extraction, and exhaustive offline AST betrayal unit tests.
+- **`S45` (`v1.3-rc`)**: `GoToolchainDriver` (`go.mod` / `go.work` `RfqIndexer` discovery, `go build` + `go vet` Collimator, `go test -json -count=1` Detector, `CGO_ENABLED=0` `Landlock` cache mounts, mixed `Rust/Go/TS/Py` `WorkspaceDag` integration, and real-`go` + `Landlock` E2E test).
+- **`S46` (`v1.3.0` GA)**: Install/verify Go toolchain on workstation, light up all **4/4 rows (`Rust`, `TypeScript`, `Python`, `Go`)** in `hadron doctor`, and run live Go + Mixed Polyglot `--reaction oxygen` commissioning (`DISPATCH #028`)! ⚛️🐹🏔️

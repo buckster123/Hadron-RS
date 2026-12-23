@@ -104,12 +104,39 @@ impl LanguageKind {
         Self::Rust
     }
 
-    /// Computes `(subtree_dir, stem)` for Stage-1 Subtree Cytokinesis (`D11` / `D23`):
+    /// Returns `true` when `path` is a Go test file (`*_test.go`).
+    pub fn is_go_test_path(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.ends_with("_test.go"))
+    }
+
+    /// Computes `(subtree_or_prefix_sentinel, stem)` for Stage-1 Cytokinesis (`D11` / `D23` / `D23.1`):
     /// - `Rust`: `[<pkg>/]src/<stem>.rs` -> `([<pkg>/]src/<stem>, <stem>)` (`<stem>` not in `lib|main|mod`)
     /// - `TypeScript`: `[<pkg>/]src/<stem>.ts` -> `([<pkg>/]src/<stem>, <stem>)` (`<stem>` not in `index|main`)
     /// - `Python`: `[<pkg>/]src/[<mod>/]<stem>.py` -> `([<pkg>/]src/[<mod>/]_<stem>, <stem>)`
     ///   (leading `_` prevents shadowing `<stem>.py` with `<stem>/__init__.py`!).
+    /// - `Go` (`D23.1`): `[<pkg_dir>/]<stem>.go` -> `([<pkg_dir>/]<stem>_, <stem>)` (extensionless same-directory
+    ///   prefix sentinel unlocking `[<pkg_dir>/]<stem>_<child>.go`, banning `*_test.go` & sub-package splits!).
     pub fn cytokinesis_subtree_for_anchor(anchor_path: &Path) -> Option<(PathBuf, String)> {
+        let lang = Self::from_path(anchor_path)?;
+        let stem = anchor_path.file_stem()?.to_str()?;
+        if lang == Self::Go {
+            if matches!(stem, "contract" | "doc" | "main")
+                || stem.ends_with("_test")
+                || stem.contains('_')
+                || !is_valid_rust_ident(stem)
+            {
+                return None;
+            }
+            let prefix_name = format!("{stem}_");
+            let sentinel = match anchor_path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p.join(prefix_name),
+                _ => PathBuf::from(prefix_name),
+            };
+            return Some((sentinel, stem.to_string()));
+        }
+
         let comps: Vec<_> = anchor_path.components().collect();
         if comps.len() < 2
             || !comps
@@ -119,8 +146,6 @@ impl LanguageKind {
         {
             return None;
         }
-        let lang = Self::from_path(anchor_path)?;
-        let stem = anchor_path.file_stem()?.to_str()?;
         let parent = anchor_path.parent().unwrap_or_else(|| Path::new("src"));
         match lang {
             Self::Rust => {
@@ -154,21 +179,42 @@ impl LanguageKind {
                 }
                 Some((parent.join(format!("_{stem}")), stem.to_string()))
             }
-            Self::Go => None,
+            Self::Go => unreachable!(),
         }
     }
 
-    /// Validates a single-depth Stage-1 Cytokinesis child path under `subtree_dir` (`D11` / `D23`).
+    /// Validates a single-depth Stage-1 Cytokinesis child path under `subtree_dir` (or Go's
+    /// extensionless same-directory `<stem>_` prefix sentinel, `D11` / `D23` / `D23.1`).
     pub fn is_valid_cytokinesis_child_path(self, candidate: &Path, subtree_dir: &Path) -> bool {
-        if candidate.parent() != Some(subtree_dir) {
-            return false;
-        }
         let Some(ext) = candidate.extension().and_then(|e| e.to_str()) else {
             return false;
         };
         let Some(stem) = candidate.file_stem().and_then(|s| s.to_str()) else {
             return false;
         };
+        if self == Self::Go {
+            let cand_parent = candidate.parent().unwrap_or_else(|| Path::new(""));
+            let sent_parent = subtree_dir.parent().unwrap_or_else(|| Path::new(""));
+            let Some(prefix) = subtree_dir.file_name().and_then(|s| s.to_str()) else {
+                return false;
+            };
+            if cand_parent != sent_parent
+                || ext != "go"
+                || !prefix.ends_with('_')
+                || prefix.len() <= 1
+                || stem.ends_with("_test")
+            {
+                return false;
+            }
+            let Some(child_suffix) = stem.strip_prefix(prefix) else {
+                return false;
+            };
+            return !child_suffix.is_empty() && is_valid_rust_ident(child_suffix);
+        }
+
+        if candidate.parent() != Some(subtree_dir) {
+            return false;
+        }
         match self {
             Self::Rust => ext == "rs" && stem != "mod" && is_valid_rust_ident(stem),
             Self::TypeScript => {
@@ -189,7 +235,7 @@ impl LanguageKind {
                     && stem != "__main__"
                     && is_valid_rust_ident(stem)
             }
-            Self::Go => false,
+            Self::Go => unreachable!(),
         }
     }
 }
@@ -1357,6 +1403,73 @@ mod tests {
             validate_particle_mutation_path(
                 Path::new("src/transport/_replay/__init__.py"),
                 &py_p.owned_paths
+            )
+            .is_err()
+        );
+
+        // 4. Go (`D23.1`): flat same-directory `<stem>.go` -> `<stem>_<child>.go` (both root and nested package dirs;
+        //    `*_test.go`, subdirectory `<stem>/<child>.go`, and anchor deletion hard-banned!)
+        let mut go_root = Particle::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Polarity::Matter,
+            "breaker",
+            vec![PathBuf::from("breaker.go")],
+            RingKind::Ps,
+        );
+        go_root.energy.kinetic = 1.0;
+        go_root.morphogens.mass = 0.90;
+        assert_eq!(go_root.try_unlock_cytokinesis(0.85), Some("breaker".into()));
+        assert_eq!(go_root.owned_paths[1], PathBuf::from("breaker_"));
+        assert!(
+            validate_particle_mutation_path(Path::new("breaker_state.go"), &go_root.owned_paths)
+                .is_ok()
+        );
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("breaker_state_test.go"),
+                &go_root.owned_paths
+            )
+            .is_err()
+        );
+        assert!(
+            validate_particle_mutation_path(Path::new("breaker/state.go"), &go_root.owned_paths)
+                .is_err()
+        );
+        assert!(
+            validate_particle_deletion_path(Path::new("breaker.go"), &go_root.owned_paths).is_err()
+        );
+        assert!(
+            validate_particle_deletion_path(Path::new("breaker_state.go"), &go_root.owned_paths)
+                .is_ok()
+        );
+
+        let mut go_pkg = Particle::new(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Polarity::Matter,
+            "quota",
+            vec![PathBuf::from("internal/transport/quota.go")],
+            RingKind::Ps,
+        );
+        go_pkg.energy.kinetic = 1.0;
+        go_pkg.morphogens.mass = 0.88;
+        assert_eq!(go_pkg.try_unlock_cytokinesis(0.85), Some("quota".into()));
+        assert_eq!(
+            go_pkg.owned_paths[1],
+            PathBuf::from("internal/transport/quota_")
+        );
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("internal/transport/quota_bucket.go"),
+                &go_pkg.owned_paths
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_particle_mutation_path(
+                Path::new("internal/transport/quota_bucket_test.go"),
+                &go_pkg.owned_paths
             )
             .is_err()
         );

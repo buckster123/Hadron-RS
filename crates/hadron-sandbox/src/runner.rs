@@ -27,20 +27,31 @@ pub struct SandboxCommandSpec {
     pub enable_landlock: bool,
 }
 
-/// Probes whether the host Linux kernel supports Landlock filesystem enforcement.
+/// Probes whether the host Linux kernel supports Landlock filesystem enforcement, reporting the
+/// highest active kernel ABI (`v1`–`v4`, ARM64 Raspberry Pi 6.1/6.6 LTS safe, `D23.1`).
 pub fn detect_landlock_status(enable_landlock: bool) -> LandlockStatus {
     if !enable_landlock {
         return LandlockStatus::DisabledByConfig;
     }
     #[cfg(target_os = "linux")]
     {
-        use landlock::{ABI, Access, AccessFs, Ruleset, RulesetAttr};
-        let abi = ABI::V4;
+        use landlock::{ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr};
+        for (abi, ver) in [(ABI::V4, 4i32), (ABI::V3, 3), (ABI::V2, 2), (ABI::V1, 1)] {
+            if Ruleset::default()
+                .set_compatibility(CompatLevel::HardRequirement)
+                .handle_access(AccessFs::from_all(abi))
+                .and_then(|r| r.create())
+                .is_ok()
+            {
+                return LandlockStatus::Enforced { abi_version: ver };
+            }
+        }
         match Ruleset::default()
-            .handle_access(AccessFs::from_all(abi))
+            .set_compatibility(CompatLevel::BestEffort)
+            .handle_access(AccessFs::from_all(ABI::V4))
             .and_then(|r| r.create())
         {
-            Ok(_) => LandlockStatus::Enforced { abi_version: 4 },
+            Ok(_) => LandlockStatus::Enforced { abi_version: 1 },
             Err(e) => LandlockStatus::Unsupported {
                 reason: e.to_string(),
             },
@@ -317,11 +328,15 @@ fn build_readwrite_paths(
 #[cfg(target_os = "linux")]
 fn apply_landlock_in_child(ro_paths: &[PathBuf], rw_paths: &[PathBuf]) -> std::io::Result<()> {
     use landlock::{
-        ABI, Access, AccessFs, Ruleset, RulesetAttr, RulesetCreatedAttr, path_beneath_rules,
+        ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
+        path_beneath_rules,
     };
 
     let abi = ABI::V4;
+    // Pin `CompatLevel::BestEffort` explicitly (`D23.1` ARM64 Pi 6.1/6.6 LTS kernel compatibility)
+    // so kernels implementing `ABI v1..v3` enforce maximum supported filesystem isolation cleanly.
     let ruleset = match Ruleset::default()
+        .set_compatibility(CompatLevel::BestEffort)
         .handle_access(AccessFs::from_all(abi))
         .and_then(|r| r.create())
     {
