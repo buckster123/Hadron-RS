@@ -337,6 +337,9 @@ async fn mcp_stdio_handles_discover_lists_nine_tools_verifies_and_drives_async_s
         serde_json::from_str(final_poll["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(final_body["status"], "aborted");
     assert_eq!(final_body["phase"], "beam_dumped");
+    assert!(final_body["s3_ema_sparkline"].is_array());
+    assert!(final_body["feed"].is_array());
+    assert!(final_body["cognitive"].is_object());
     assert!(final_body["next_seq"].as_u64().unwrap() > seq_cursor);
     let tail_events = final_body["events"].as_array().unwrap();
     assert!(
@@ -344,5 +347,38 @@ async fn mcp_stdio_handles_discover_lists_nine_tools_verifies_and_drives_async_s
             .iter()
             .any(|e| e["event"]["type"] == "run_completed" && e["event"]["extracted"] == false),
         "expected terminal run_completed(extracted=false) event in tail: {tail_events:?}"
+    );
+
+    // `hadron_status` with `dossier: true` folds `events.jsonl` into `RunDossier` JSON + Markdown!
+    let dossier_resp = rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc":"2.0",
+            "id":11,
+            "method":"tools/call",
+            "params":{
+                "name":"hadron_status",
+                "arguments":{
+                    "run_id": run_id,
+                    "dossier": true
+                }
+            }
+        }),
+    )
+    .await;
+    let dossier_body: Value = serde_json::from_str(
+        dossier_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(dossier_body["run_id"].as_str().unwrap(), run_id);
+    assert!(dossier_body["dossier"].is_object());
+    assert!(
+        dossier_body["markdown"]
+            .as_str()
+            .unwrap()
+            .contains(&run_id.to_string())
     );
 }

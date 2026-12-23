@@ -216,15 +216,52 @@ pub async fn run_sandboxed_command(spec: &SandboxCommandSpec) -> Result<CommandO
 
 #[cfg(target_os = "linux")]
 fn is_forbidden_secret_dir(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if s == "/etc"
+        || s.starts_with("/etc/hadron")
+        || s.starts_with("/etc/agentd")
+        || s.starts_with("/etc/sonus")
+        || s.starts_with("/etc/aditus")
+        || s.starts_with("/etc/imaginarium")
+        || s.starts_with("/etc/shadow")
+        || s.starts_with("/etc/gshadow")
+    {
+        return true;
+    }
     p.components().any(|c| {
         matches!(
             c.as_os_str().to_str(),
             Some(".ssh" | ".gnupg" | ".aws" | "hadron")
         )
-    }) && p.to_string_lossy().contains(".config/hadron")
+    }) && s.contains(".config/hadron")
         || p.components()
             .any(|c| matches!(c.as_os_str().to_str(), Some(".ssh" | ".gnupg" | ".aws")))
 }
+
+/// Explicit non-secret `/etc` runtime/linker/TLS/DNS allowlist (`UB-22`) so
+/// `User=agentd` `Antimatter` / `build.rs` test children never inherit Landlock
+/// read access to `/etc/hadron/env`, `/etc/agentd/*`, `/etc/sonus/env`, or `/etc/aditus/*`.
+#[cfg(target_os = "linux")]
+const ETC_SAFE_RO_ENTRIES: &[&str] = &[
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/ca-certificates.conf",
+    "/etc/pki",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/hostname",
+    "/etc/nsswitch.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/localtime",
+    "/etc/timezone",
+    "/etc/alternatives",
+    "/etc/locale.conf",
+    "/etc/default/locale",
+];
 
 #[cfg(target_os = "linux")]
 fn resolve_program_readonly_roots(program: &str, path_env: &str) -> Vec<PathBuf> {
@@ -273,10 +310,24 @@ fn build_readonly_paths(
         PathBuf::from("/lib"),
         PathBuf::from("/lib32"),
         PathBuf::from("/lib64"),
-        PathBuf::from("/etc"),
         PathBuf::from("/proc"),
         PathBuf::from("/sys"),
     ];
+    for entry in ETC_SAFE_RO_ENTRIES {
+        let ep = Path::new(entry);
+        if ep.exists() && !is_forbidden_secret_dir(ep) {
+            let pbuf = ep.to_path_buf();
+            if !paths.contains(&pbuf) {
+                paths.push(pbuf);
+            }
+            if let Ok(canon) = std::fs::canonicalize(ep)
+                && !is_forbidden_secret_dir(&canon)
+                && !paths.contains(&canon)
+            {
+                paths.push(canon);
+            }
+        }
+    }
     if let Some(rh) = rustup_home
         && rh.exists()
     {
@@ -356,5 +407,42 @@ fn apply_landlock_in_child(ro_paths: &[PathBuf], rw_paths: &[PathBuf]) -> std::i
             std::io::ErrorKind::PermissionDenied,
             format!("landlock restrict_self failed: {e}"),
         )),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landlock_ro_paths_exclude_blanket_etc_and_colony_secret_dirs() {
+        let extra = vec![
+            PathBuf::from("/etc"),
+            PathBuf::from("/etc/hadron"),
+            PathBuf::from("/etc/agentd"),
+            PathBuf::from("/etc/sonus"),
+            PathBuf::from("/etc/aditus"),
+        ];
+        let paths = build_readonly_paths("cargo", "/usr/bin:/bin", None, &extra);
+        assert!(
+            !paths.contains(&PathBuf::from("/etc")),
+            "blanket /etc must never be mounted into Landlock ro_paths: {paths:?}"
+        );
+        for forbidden in [
+            "/etc/hadron",
+            "/etc/hadron/env",
+            "/etc/agentd",
+            "/etc/sonus",
+            "/etc/aditus",
+            "/etc/shadow",
+        ] {
+            assert!(
+                !paths.contains(&PathBuf::from(forbidden)),
+                "forbidden secret path leaked into ro_paths: {forbidden}"
+            );
+        }
+        if Path::new("/etc/ld.so.cache").exists() {
+            assert!(paths.contains(&PathBuf::from("/etc/ld.so.cache")));
+        }
     }
 }
