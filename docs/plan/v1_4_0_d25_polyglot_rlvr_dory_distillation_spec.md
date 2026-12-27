@@ -1,6 +1,6 @@
 # Hadron-RS `v1.4.0` (`D25`) — Polyglot RLVR, Trajectory Harvesting, & Recurrent-Loop Distillation Spec
 
-- **Status:** `LOCKED & IN HOLDING PATTERN` *(Pre-Flight Verified `2026-12-26`; holding `S47` branch launch while the 2× self-speculative NPU drafter & Dory 2.0 4B serving stack finish training/wiring)*
+- **Status:** `SHIPPED & COMMISSIONED (v1.4.0 GA — 2026-12-27, PRs #57–#61, Live Run 0b9ad57c)`
 - **Source:** `[DISPATCH #030]` (`docs/plan/a2a/a2a_primate_courier_comms_channel.md` lines `2475–2541`) + Live Workstation Pre-Flight Audit (`PF-01`–`PF-05`)
 - **Decision ID:** `D25` (Slices `S47` $\rightarrow$ `S50`)
 - **Target Student Class:** 4B recurrent open-weight coders — primary target **NVIDIA Nemotron Labs `Dory 2.0 4B`** (`14 + 24*K + 14` recurrent middle block) running locally on the 10W / 50 TOPS AMD Krackan XDNA 2 NPU (`FastFlowLM` `:52625`) and Radeon 840M Vulkan (`llama.cpp-dory` `:8100`) behind `ApexRouter-RS` (`:8888`).

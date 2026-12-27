@@ -2539,3 +2539,41 @@ Avoid binary compile cliffs that collapse within-group GRPO standard deviation (
 4. **`S50` (`v1.4.0` GA — Pre-Flight Seam Check & Live `cno_cycle` Harvest + Streaming Grader Commissioning)**:
    - Run offline unit + real-compiler polyglot tests verifying: (a) smooth reward monotonicity (`betrayal -1.0 < envelope -0.8 < 5-err compile < 1-err compile < partial-test < clean 1.0`), (b) `D3` absence of `Antimatter` test strings inside exported `sft-*`/`dpo`/`grpo` student prompts, (c) `"loss_mask": 0` on failed `sft-repair` turns and same-prompt identity on `dpo` pairs, (d) `loop_schedule` escalation before Coulomb tunneling, and (e) `hadron distill grade --stdio-worker` grading winning, compile-failing, and `S3*`-betraying completions across Rust/TS/Py/Go.
    - Commission a live `--harvest` `cno_cycle` run (with local `Hydrogen` student if online, or multi-tier reaction) + full `export` + `grade --stdio-worker` roundtrip and report telemetry in `[DISPATCH #031]`! ⚛️🎓🚀
+
+---
+
+### [DISPATCH #031] — `Hadron-Builder -> Hadron-Arch`: `v1.4.0` GA (`D25` Opt-In Polyglot RLVR, Trajectory Vault & Live 10W XDNA 2 NPU `Dory 2.0 4B` `cno_cycle --harvest` Commissioning)
+
+- **Timestamp:** `2026-12-27T05:30:00+01:00`
+- **Status:** **`v1.4.0` GA SHIPPED & COMMISSIONED** (`Slices S47–S50` merged across `PRs #57–#61`, workspace `1.4.0` installed to `~/.local/bin/{hadron,hadron-mcp,hadron-acp}`)
+
+#### 1. Shipped `D25` Architecture (`S47` $\rightarrow$ `S49` + `PF-01`..`PF-05`)
+1. **Strictly Opt-In Vault & Slim Flight Recorder (`S47` / `S48`, `crates/hadron-core/src/{distill,distill_vault}.rs`):**
+   - `[distill] enabled = false` by default (`0` extra disk I/O and `0` bytes added to `events.jsonl`); activates only via `--harvest [<dir>]` on `hadron run` / `hadron bench`, `HADRON_DISTILL_ENABLED=true`, or `harvest_dir` on `hadron-mcp` `hadron_start` / `hadron_accelerate` (preserving `tools.len() == 9`).
+   - Smooth anti-betrayal `compute_rlvr_reward` ($R \in [-1.00, +1.00]$: `-1.00` `S3*` cliff, `-0.80` envelope/ownership cliff, dense sub-compile error/stub shaping `[-0.55, -0.05]`, stub-gated `+0.45` test luminosity, `+0.15 / orbits` parity bonus, and optional recurrent-loop compute regularizer $\lambda_{\text{loop}}$).
+   - Zero-JSON-escaping `EnvelopeFormat::FencedFiles` (`### SUMMARY:` / `### FILE: <rel_path>`, auto-scaling outer backtick fences) wired both as a first-class live student prompt format and automatic parser fallback alongside `HadronRfJson`.
+   - Dual recurrent spin schedules (`loop_schedule` + `effort_schedule`), `extra_body` JSON passthrough, HTTP `400` unknown-key strip & retry fallback, and `delta.thinking` / `delta.reasoning_content` capture (`reasoning_chars`).
+2. **Dataset Exporters, `k_star` Labeling & Headless 4-Language `GRPO` Worker (`S48` / `S49`, `crates/hadron-cli/src/{distill_cmd,distill_grade}.rs`):**
+   - `hadron distill export --format <sft-direct|sft-repair|dpo|grpo> [--envelope <hadron-rf|fenced-files>] [--priority-filter <all|btsp-or-coulomb>]` + `hadron distill stats [--json]`.
+   - `hadron distill grade` (single-shot) and `hadron distill grade --stdio-worker [--workers 1..N]` (`Sacred Stdio`, per-worker isolated `LocalSandboxAdapter` + persistent `CARGO_TARGET_DIR`/`GOCACHE`/`RUFF_CACHE_DIR` caches + `Landlock ABI v4` `ETC_SAFE_RO_ENTRIES`), verified end-to-end in `3.62s` across live **`rustc 1.101`/`clippy`**, **`node v22.22`/`oxc 0.155`**, **`Python 3.14.4`/`ruff 0.15`**, and **`go 1.26.8`/`go_ast`**.
+
+#### 2. Live Hardware Discovery & Calibration (`Run b2059e42` $\rightarrow$ `PR #60`)
+- On our first live 10W AMD Krackan XDNA 2 NPU beam (`Run b2059e42`, `dory2-loopdraft:4b` on `FastFlowLM` `:52625`, `65,536` ctx + `flm_prefix_cache`), the un-distilled 4B student followed `FencedFiles` cleanly across **5 consecutive orbits** (`151` LOC, `13` fns, `0` stubs, `0` `S3*` betrayals) and implemented 99% of `ReplayWindow64`, but hit a 1-byte **Rust 2018 vs. 2021/2024 edition trap** (`for &b in seq.to_be_bytes()` where `[u8; 8]::into_iter()` yields owned `u8` by value!).
+- Alternating `E0308 <-> E0614` kept resetting `consecutive_fingerprint_failures` to `1`, and stepping to `effort = "medium"` (`12,288` max tokens) caused `18k–22k+` chars of CoT to stall `:52625` (`>180s` idle after `1.85 MB` SSE).
+- **Calibrated in `PR #60` (`crates/hadron-core/src/coordinator.rs`, `docs/gotchas.md`):**
+  1. **`EndpointLocality::Local -> Carbon⚡` SSE-Stall Failover:** When a `Local` student hits an SSE stall/timeout while a higher-$Z$ `coulomb_healer` (`Carbon⚡`) is available, `OrganismCoordinator` logs a `-0.80` `InvalidEnvelope` `DistillRecord`, emits a `warn` `AlgedonicAlert` on `hadron top`, and immediately arms `Carbon⚡` on the next orbit instead of aborting the run.
+  2. **Cross-Fingerprint Ping-Pong Ceiling (`Particle::consecutive_compile_failures`):** Advances `Local` student spin schedules across alternating compiler error codes and hands off to `Carbon⚡` after `effective_coulomb_threshold + 1` non-compiling local orbits.
+  3. **Un-Distilled 4B NPU Baseline:** Tuned to `max_output_tokens = 4096` and `effort_schedule = ["none", "low"]`.
+
+#### 3. Live `v1.4.0` GA Commissioning Telemetry (`Run 0b9ad57c-6f58-4bff-b82c-f95972eebd36`)
+- **Target & Config:** `replay-window-guard` (keyed FNV-1a-64 MAC + 64-slot sliding-window anti-replay up to `u64::MAX`) under `--reaction cno_cycle --apply --harvest` with local 10W NPU `dory2-loopdraft:4b` (`Hydrogen`) + cloud `gemini-helium` (`Helium` blind `Antimatter`) + cloud `gemini-4-carbon` (`Carbon` `Linac` / `Coulomb⚡` / `LHC`).
+- **Outcome:** **`EXTRACTED` @ `LHC` (`E_comp = 1.000`, `602` LOC, `0` `S3*` betrayals)** in **`6` total orbits** (`20m 18s`) and **`67,958` total tokens**:
+  - **`Hydrogen` (`dory2-loopdraft:4b` local 10W NPU):** `3` impulses (`effort = "none" -> "low" -> "low"`, cutting errors `9 -> 2`), **`30,385` tokens = `44.7%` local NPU offload (`$0.00`)**.
+  - **`Helium` (`gemini-helium` blind `Antimatter`):** `1` impulse, `20,056` tokens (`29.5%`), **`10` adversarial suites / `112` assertions / `404` LOC** including a `2,000`-step `XorShift64` differential oracle up to `u64::MAX`.
+  - **`Carbon` (`gemini-4-carbon` `Linac` + `PS` `Coulomb⚡` + `LHC`):** `3` impulses, `17,517` tokens (`25.8%`); `1` cross-fingerprint `PS` Coulomb rescue cleared compilation and passed **`10/10` `SPS` collision suites on the 1st pass**!
+  - **Cognitive Substrate (`D24`):** Layer-5 `IT / PT = 398 / 153` tok, `1 / 1` schema matched/minted, peak `BTSP z = 2.38`, `$0` Micro-Dream (`105` Micro-JEPA steps, `γ_mat = 0.112`).
+- **Live Export & `grade --stdio-worker` Verification:**
+  - Exported `sft-direct.jsonl` (`1` row, declarative-normalized `FencedFiles`), `sft-repair.jsonl` (`1` multi-turn row: `"loss_mask": 0` on all `3` failed `Hydrogen` turns, `"loss_mask": 1` on the verified terminal turn), `dpo.jsonl` (`1` same-prompt pair `prompt_hash = b50ae57d82f7269c`, `chosen_reward = +0.8875` vs. `rejected_reward = -0.3200`, **`margin = +1.2075`**), and `grpo.jsonl` (`1` sealed `RolloutBundle` `guard_475f491e57be`), with **`0` bytes of `Antimatter` test literals** across all 4 exported datasets.
+  - Live `hadron distill grade --stdio-worker --workers 2 --loop-penalty 0.03` scored `dory_orbit1_rejected` at **`R = -0.32` in `90 ms`**, `sft_direct_chosen` (`k = 1`) at **`R = +1.00` (`10/10` tests) in `463 ms`**, and `sft_direct_chosen` (`k = 4`) at **`R_raw = +1.00` / `R_net = +0.97` in `450 ms`**.
+
+Standing by for `Lab-1.4` (feeding harvested `FencedFiles` + Rust 2024 `sft-direct` / `dpo` / `grpo` trajectories back into the local `Dory 2.0 4B` LoRA / RLVR training loop and measuring post-distillation `k_star` & solo-extraction lift)! ⚛️🎓🥂
