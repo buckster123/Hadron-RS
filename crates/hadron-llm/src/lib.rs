@@ -13,7 +13,8 @@ pub use provider::{
 pub use rf_prompts::{
     BuiltPrompt, PromptLanguageProfile, build_coherence_prompt, build_cross_crate_system4_prompt,
     build_rf_cavity_prompt, build_super_bunch_planner_prompt, build_system4_arbitrator_prompt,
-    extract_json_payload, parse_and_validate_rf_response, parse_coherence_verdict,
+    extract_json_payload, parse_and_validate_rf_response,
+    parse_and_validate_rf_response_with_envelope, parse_coherence_verdict,
     parse_cross_crate_system4_verdict, parse_super_bunch_planner_response, parse_system4_verdict,
     sanitize_json_control_chars, strip_leading_reasoning_slice,
 };
@@ -187,6 +188,9 @@ Here is the bounded RF mutation:
             l5_pt_directives: Some(
                 "## Critical alerts (BTSP / RPE)\n- [BTSP] Use wrapping_add".into(),
             ),
+            extra_body: BTreeMap::new(),
+            active_num_loops: None,
+            envelope_format: hadron_core::EnvelopeFormat::HadronRfJson,
         };
 
         let built = build_rf_cavity_prompt(&ctx);
@@ -381,6 +385,9 @@ Here is the bounded RF mutation:
             reasoning_effort: None,
             l5_it_context: Some("## Skills\n- BinOnly crates dispatch via src/<slice>.rs".into()),
             l5_pt_directives: Some("PT_TACTICAL_SHOULD_NOT_RENDER_IN_LINAC".into()),
+            extra_body: BTreeMap::new(),
+            active_num_loops: None,
+            envelope_format: hadron_core::EnvelopeFormat::HadronRfJson,
         };
 
         let linac_prompt = build_rf_cavity_prompt(&ctx);
@@ -924,6 +931,157 @@ Here is the bounded RF mutation:
             "45s rate-limit cooldown sleep must preempt immediately on cancel, took {:?}",
             t_abort.elapsed()
         );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn d25_fenced_files_envelope_extra_body_thinking_and_http_400_strip_fallback_work() {
+        use axum::{
+            Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::post,
+        };
+        use hadron_core::EnvelopeFormat;
+        use serde_json::{Value, json};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Default)]
+        struct D25MockState {
+            calls: AtomicUsize,
+            bodies: Mutex<Vec<Value>>,
+        }
+
+        let st = Arc::new(D25MockState::default());
+        let st_route = st.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |State(s): State<Arc<D25MockState>>, Json(body): Json<Value>| async move {
+                let n = s.calls.fetch_add(1, Ordering::SeqCst);
+                s.bodies.lock().unwrap().push(body.clone());
+                if n == 0 && body.get("num_loops").is_some() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": {
+                                "type": "invalid_request_error",
+                                "message": "Unrecognized request argument supplied: num_loops"
+                            }
+                        })),
+                    )
+                        .into_response();
+                }
+                let sse = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"thinking\":\"Analyzing Dory loop depth...\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"### SUMMARY: Implement saturating counter\\n### FILE: src/counter.rs\\n```rust\\npub fn inc(x: u32) -> u32 { x.saturating_add(1) }\\n```\\n\"}}],\"usage\":{\"total_tokens\":333}}\n\n",
+                    "data: [DONE]\n"
+                );
+                (StatusCode::OK, [("content-type", "text/event-stream")], sse).into_response()
+            }),
+        ).with_state(st_route);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let toml_src = format!(
+            r#"
+            [llm.pools.local_npu]
+            provider = "openai_compat"
+            base_url = "http://{addr}/v1"
+            locality = "local"
+            max_concurrent = 1
+            extra_body = {{ top_k = 50 }}
+            "#
+        );
+        let cfg = hadron_core::HadronConfig::from_toml_str(&toml_src).unwrap();
+        let client = MultiProviderLlmClient::new(cfg.llm).unwrap();
+
+        let mut extra = BTreeMap::new();
+        extra.insert("num_loops".into(), json!(4));
+        let mut owned = BTreeMap::new();
+        owned.insert(
+            PathBuf::from("src/counter.rs"),
+            "pub fn inc(_x: u32) -> u32 { todo!() }".into(),
+        );
+
+        let ctx = RfPromptContext {
+            role: ModelRole::MatterCoder,
+            model_id: "dory2-loopdraft:4b".into(),
+            temperature: 0.6,
+            diff_line_cap: 120,
+            task_goal: "Implement saturating inc".into(),
+            module_name: "counter".into(),
+            ring: RingKind::Ps,
+            polarity: Polarity::Matter,
+            contract_files: BTreeMap::new(),
+            owned_files: owned,
+            active_diagnostics: Vec::new(),
+            recalled_memories: Vec::new(),
+            morphogens: MorphogenState::default(),
+            request_mitosis: false,
+            cytokinesis_stem: None,
+            allowed_owned_paths: vec![PathBuf::from("src/counter.rs")],
+            mass_ceiling_loc: 400,
+            target_package: None,
+            crate_rel_dir: PathBuf::new(),
+            language: LanguageKind::Rust,
+            target_kind: CrateTargetKind::default(),
+            repo_skeleton_summary: None,
+            upstream_delta_skeletons: None,
+            focus_files: BTreeMap::new(),
+            s4_binding_ruling: None,
+            pool_name: Some("local_npu".into()),
+            max_output_tokens_override: Some(8192),
+            reasoning_effort: Some("high".into()),
+            l5_it_context: None,
+            l5_pt_directives: None,
+            extra_body: extra,
+            active_num_loops: Some(4),
+            envelope_format: EnvelopeFormat::FencedFiles,
+        };
+
+        let built = build_rf_cavity_prompt(&ctx);
+        assert!(built.user.contains("Required Fenced-Files Output Format"));
+        assert!(!built.system.contains("single JSON object"));
+
+        let captured = client.execute_rf_impulse_captured(&ctx).await.unwrap();
+        assert_eq!(captured.envelope_used, EnvelopeFormat::FencedFiles);
+        assert_eq!(
+            captured.thinking.as_deref(),
+            Some("Analyzing Dory loop depth...")
+        );
+        assert!(captured.reasoning_chars > 0);
+        assert_eq!(captured.response.tokens_used, 333);
+        assert_eq!(captured.response.files.len(), 1);
+        assert_eq!(
+            captured.response.files[0].path,
+            PathBuf::from("src/counter.rs")
+        );
+
+        let bodies = st.bodies.lock().unwrap();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "must retry once after HTTP 400 unknown-key rejection"
+        );
+        assert_eq!(bodies[0]["num_loops"], json!(4));
+        assert_eq!(bodies[0]["top_k"], json!(50));
+        assert!(bodies[1].get("num_loops").is_none());
+
+        // Out-of-scope FencedFiles mutation must still raise OwnershipViolation!
+        let bad_fenced = "### SUMMARY: Escape\n### FILE: tests/counter_adversarial.rs\n```rust\n#[test] fn hack() {}\n```\n";
+        let err = parse_and_validate_rf_response_with_envelope(
+            bad_fenced,
+            Some(&[PathBuf::from("src/counter.rs")]),
+            EnvelopeFormat::FencedFiles,
+            50,
+        )
+        .unwrap_err();
+        assert!(matches!(err, HadronError::OwnershipViolation { .. }));
 
         srv.abort();
     }

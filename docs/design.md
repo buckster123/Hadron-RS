@@ -279,6 +279,21 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.14 `v1.4` Opt-In Polyglot RLVR, Trajectory Vault & Recurrent-Loop Distillation (`D25`)
+
+- **Opt-In Configuration & Slim Flight-Log Separation (`crates/hadron-core/src/distill.rs`)**:
+  - `[distill]` (`DistillConfig`, `enabled = false` default, `harvest_dir`, `default_envelope = "hadron_rf"`, `min_dpo_margin = 0.25`, `loop_penalty_weight = 0.0`, `max_loops = 4`, `export_bundles = true`) is strictly opt-in; `events.jsonl` stays slim while full training rows write to `<harvest_dir>/harvest.jsonl` + `<harvest_dir>/bundles/<bundle_id>/`.
+  - `hadron-mcp` preserves its exact `9`-tool schema (`tools.len() == 9`) by accepting optional `harvest_dir` on `hadron_start` / `hadron_accelerate` and surfacing `distill` readiness in `hadron_status`.
+- **Recurrent Spin Schedules, `extra_body` Passthrough & `FencedFiles` (`PF-01`–`PF-03`)**:
+  - `LlmPoolConfig` and `ElementEndpointConfig` support `#[serde(default)] extra_body: BTreeMap<String, Value>` (merged into `OpenAiCompat` requests without clobbering `model`/`messages`/`stream`, with HTTP `400` unknown-key strip retry and `delta.thinking` capture).
+  - `ElementEndpointConfig` supports `loop_schedule: Vec<u32>` (`loop_param = "num_loops"`), `effort_schedule: Vec<String>`, and `envelope_format: EnvelopeFormat` (`"hadron_rf"` | `"fenced_files"`), raising `effective_coulomb_threshold = max(coulomb_barrier_attempts, spin_schedule_len)` so local NPU/Vulkan students (`dory2:4b` / `dory2-loopdraft:4b`) try all configured local spin steps before igniting cloud `Carbon⚡`.
+  - `HadronEvent::RfImpulseCompleted` adds `#[serde(default)] active_num_loops: Option<u32>`, `active_reasoning_effort: Option<String>`, and `reasoning_chars: u32`.
+- **Smooth `RewardVector` & `hadron distill` CLI (`crates/hadron-core`, `crates/hadron-cli`)**:
+  - `compute_rlvr_reward` maps `S3*` betrayals to `-1.00`, envelope/ownership violations to `-0.80`, sub-compilation errors/stubs smoothly across `[-0.55, -0.05]`, and post-compilation `kinetic + hygiene + stub_gated_luminosity + parity_bonus - loop_penalty` up to `+1.00`.
+  - `hadron distill export --format <sft-direct|sft-repair|dpo|grpo>`, `hadron distill stats`, and `hadron distill grade [--stdio-worker]` operate headlessly across all 4 polyglot drivers (`Rust`, `TypeScript`, `Python`, `Go`) under `Landlock` `CompatLevel::BestEffort`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
@@ -298,8 +313,10 @@ Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > 
 | `HADRON_LLM_PROVIDER` | `openai_compat` | Provider override (`openai_compat`, `anthropic`, `gemini`) |
 | `HADRON_LLM_BASE_URL` | `http://127.0.0.1:8888` | Base URL override for `/models` and completions |
 | `HADRON_MODEL` | *(from config)* | Overrides `llm.default_model` |
-| `HADRON_REACTION` | `triple_alpha` | Overrides `topology.default_reaction` (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge`) |
+| `HADRON_REACTION` | `triple_alpha` | Overrides `topology.default_reaction` (`triple_alpha`, `oxygen`, `cno_cycle`, `magnesium`, `heavy_ion`, `argon_forge`) |
 | `HADRON_ALLOW_COULOMB_ESCALATION` | `false` | Enables `Helium -> Carbon` Coulomb tunneling on `triple_alpha` (`true`/`false`) |
+| `HADRON_DISTILL_ENABLED` | `false` | Opt-in toggle for `[distill]` RLVR trajectory & `RolloutBundle` harvesting (`D25`) |
+| `HADRON_HARVEST_DIR` | `<data_dir>/runs/<run_id>/harvest` | Explicit output directory override when `[distill]` / `--harvest` is enabled (`D25`) |
 
 ---
 

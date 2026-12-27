@@ -1810,6 +1810,9 @@ mod tests {
                 coulomb_ignited: true,
                 pool_name: None,
                 locality: None,
+                active_num_loops: None,
+                active_reasoning_effort: None,
+                reasoning_chars: 0,
                 tokens_used: 410,
             },
         ];

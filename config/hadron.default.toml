@@ -1,4 +1,4 @@
-# Hadron-RS Default Configuration (v1.2)
+# Hadron-RS Default Configuration (v1.4)
 # Override via ~/.config/hadron/config.toml, project .hadron/config.toml, or HADRON_* env vars.
 
 data_dir = "~/.local/share/hadron"
@@ -80,6 +80,23 @@ verify_ignition_models = true
 # temperature = 0.2
 # max_output_tokens = 32768
 # reasoning_effort = "medium"
+#
+# Local 4B NPU worker example for `cno_cycle` (`D25` — e.g. Dory 2.0 4B on FastFlowLM :52625):
+# [llm.pools.local_npu]
+# provider = "openai_compat"
+# base_url = "http://127.0.0.1:52625/v1"
+# locality = "local"
+# max_concurrent = 1
+#
+# [topology.elements.hydrogen]
+# pool = "local_npu"
+# model = "dory2-loopdraft:4b"
+# temperature = 0.6
+# max_output_tokens = 16384
+# envelope_format = "fenced_files"
+# effort_schedule = ["none", "low", "high"]
+# # loop_schedule = [1, 2, 4]
+# # extra_body = { top_p = 0.95, top_k = 50 }
 
 # Optional per-role ElementTier overrides (`[topology.roles]`, `D21.1`):
 # [topology.roles]
@@ -163,3 +180,14 @@ proptest_cases_lhc = 512
 polyglot_order = "backend_first"
 # Optional explicit cross-language DAG edges `[["upstream-pkg", "downstream-pkg"]]`:
 edges = []
+
+[distill]
+# Strictly opt-in RLVR trajectory harvesting & recurrent-loop distillation foundry (`D25`).
+# Flip `enabled = true` (or pass `--harvest [<dir>]` on `hadron run` / `hadron bench`) for Dory / open-weight training runs:
+enabled = false
+# harvest_dir = "~/.local/share/hadron/harvest"
+default_envelope = "hadron_rf"
+min_dpo_margin = 0.25
+loop_penalty_weight = 0.0
+max_loops = 4
+export_bundles = true

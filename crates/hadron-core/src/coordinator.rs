@@ -345,6 +345,9 @@ impl OrganismCoordinator {
                                     coulomb_ignited: false,
                                     pool_name: linac_binding.pool_name,
                                     locality: Some(linac_binding.locality),
+                                    active_num_loops: linac_binding.active_num_loops,
+                                    active_reasoning_effort: linac_binding.reasoning_effort,
+                                    reasoning_chars: 0,
                                     tokens_used: plan_resp.tokens_used,
                                 });
                                 sub_task_briefs = plan_resp.sub_task_briefs;
@@ -830,9 +833,12 @@ impl OrganismCoordinator {
                 reasoning_effort: linac_binding.reasoning_effort.clone(),
                 l5_it_context: cortex.l5_it_context.clone(),
                 l5_pt_directives: None,
+                extra_body: linac_binding.extra_body.clone(),
+                active_num_loops: linac_binding.active_num_loops,
+                envelope_format: crate::distill::EnvelopeFormat::HadronRfJson,
             };
 
-            let rf = match self.llm.execute_rf_impulse(&ctx).await {
+            let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
                 Ok(v) => v,
                 Err(e) if is_recoverable_rf_error(&e) => {
                     contract_particle.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
@@ -841,6 +847,7 @@ impl OrganismCoordinator {
                 }
                 Err(e) => return Err(e),
             };
+            let rf = captured.response;
             total_tokens += u64::from(rf.tokens_used);
             self.emit(HadronEvent::RfImpulseCompleted {
                 run_id,
@@ -854,6 +861,9 @@ impl OrganismCoordinator {
                 coulomb_ignited: false,
                 pool_name: linac_binding.pool_name,
                 locality: Some(linac_binding.locality),
+                active_num_loops: linac_binding.active_num_loops,
+                active_reasoning_effort: linac_binding.reasoning_effort,
+                reasoning_chars: captured.reasoning_chars,
                 tokens_used: rf.tokens_used,
             });
 
@@ -2494,24 +2504,45 @@ impl OrganismCoordinator {
                     true,
                     false,
                 );
+                let spin_len = ground_healer_binding.spin_schedule_len();
+                let effective_sps_coulomb =
+                    reaction_plan.effective_coulomb_threshold(&ground_healer_binding);
+                let mut sps_spin_idx = if spin_len > 0 {
+                    (p.consecutive_fingerprint_failures as usize).min(spin_len - 1)
+                } else {
+                    0
+                };
                 let sps_coulomb_trigger = if candidate_excited_binding.tier
                     > ground_healer_binding.tier
-                    && (p.s2_oscillating
-                        || p.consecutive_fingerprint_failures
-                            >= reaction_plan.coulomb_barrier_attempts)
                 {
-                    Some(format!(
-                        "{} consecutive SPS failures on `{fingerprint}`",
-                        p.consecutive_fingerprint_failures
-                    ))
+                    if p.s2_oscillating {
+                        if spin_len > 1 && (p.consecutive_fingerprint_failures as usize) < spin_len
+                        {
+                            sps_spin_idx = spin_len - 1;
+                            p.consecutive_fingerprint_failures = (spin_len - 1) as u32;
+                            None
+                        } else {
+                            Some("S2 limit-cycle AST-hash oscillation".to_string())
+                        }
+                    } else if p.consecutive_fingerprint_failures >= effective_sps_coulomb {
+                        Some(format!(
+                            "{} consecutive SPS failures on `{fingerprint}`",
+                            p.consecutive_fingerprint_failures
+                        ))
+                    } else {
+                        None
+                    }
+                } else if p.s2_oscillating && spin_len > 1 {
+                    sps_spin_idx = spin_len - 1;
+                    None
                 } else {
                     None
                 };
                 let sps_coulomb_ignited = sps_coulomb_trigger.is_some();
                 let healer_binding = if sps_coulomb_ignited {
-                    candidate_excited_binding
+                    candidate_excited_binding.with_spin_index(0)
                 } else {
-                    ground_healer_binding.clone()
+                    ground_healer_binding.with_spin_index(sps_spin_idx)
                 };
                 let healer_tier = healer_binding.tier;
                 let model_id = healer_binding.model_id.clone();
@@ -2592,9 +2623,12 @@ impl OrganismCoordinator {
                     reasoning_effort: healer_binding.reasoning_effort.clone(),
                     l5_it_context: None,
                     l5_pt_directives: cortex.l5_pt_directives.clone(),
+                    extra_body: healer_binding.extra_body.clone(),
+                    active_num_loops: healer_binding.active_num_loops,
+                    envelope_format: healer_binding.envelope_format,
                 };
 
-                let rf = match self.llm.execute_rf_impulse(&ctx).await {
+                let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
                     Ok(v) => v,
                     Err(e) if is_recoverable_rf_error(&e) => {
                         p.healer_attempts += 1;
@@ -2604,6 +2638,7 @@ impl OrganismCoordinator {
                     }
                     Err(e) => return Err(e),
                 };
+                let rf = captured.response;
                 total_tokens += u64::from(rf.tokens_used);
                 self.emit(HadronEvent::RfImpulseCompleted {
                     run_id,
@@ -2617,6 +2652,9 @@ impl OrganismCoordinator {
                     coulomb_ignited: sps_coulomb_ignited,
                     pool_name: healer_binding.pool_name,
                     locality: Some(healer_binding.locality),
+                    active_num_loops: healer_binding.active_num_loops,
+                    active_reasoning_effort: healer_binding.reasoning_effort,
+                    reasoning_chars: captured.reasoning_chars,
                     tokens_used: rf.tokens_used,
                 });
                 self.sandbox
@@ -2883,6 +2921,14 @@ impl OrganismCoordinator {
                                     && bp.coulomb_attempts_on_fingerprint >= 1
                             });
                         if !tried_coulomb {
+                            let matter_ground = reaction_plan.select_role_binding(
+                                ModelRole::Healer,
+                                false,
+                                false,
+                                false,
+                            );
+                            let promote_threshold =
+                                reaction_plan.effective_coulomb_threshold(&matter_ground);
                             for bp in &mut beam_particles {
                                 if bp.polarity == Polarity::Matter
                                     && !bp.is_fissioned()
@@ -2890,8 +2936,7 @@ impl OrganismCoordinator {
                                         || bilateral_implicated.contains(&bp.id))
                                 {
                                     bp.active_failure_fingerprint = Some(fingerprint.clone());
-                                    bp.consecutive_fingerprint_failures =
-                                        reaction_plan.coulomb_barrier_attempts;
+                                    bp.consecutive_fingerprint_failures = promote_threshold;
                                 }
                             }
                         } else {
@@ -3253,6 +3298,9 @@ impl OrganismCoordinator {
                 coulomb_ignited: false,
                 pool_name: critic_binding.pool_name,
                 locality: Some(critic_binding.locality),
+                active_num_loops: critic_binding.active_num_loops,
+                active_reasoning_effort: critic_binding.reasoning_effort,
+                reasoning_chars: 0,
                 tokens_used: verdict.tokens_used,
             });
             verdict.coherence_score
@@ -3477,9 +3525,12 @@ impl OrganismCoordinator {
             reasoning_effort: binding.reasoning_effort.clone(),
             l5_it_context: None,
             l5_pt_directives: inp.l5_pt_directives,
+            extra_body: binding.extra_body.clone(),
+            active_num_loops: binding.active_num_loops,
+            envelope_format: binding.envelope_format,
         };
 
-        let rf = match self.llm.execute_rf_impulse(&ctx).await {
+        let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
             Ok(v) => v,
             Err(e) if is_recoverable_rf_error(&e) => {
                 return Ok(PsOrbitOutcome::RecoverableRfError {
@@ -3488,6 +3539,7 @@ impl OrganismCoordinator {
             }
             Err(e) => return Err(e),
         };
+        let rf = captured.response;
         self.emit(HadronEvent::RfImpulseCompleted {
             run_id: particle.run_id,
             ring: RingKind::Ps,
@@ -3500,6 +3552,9 @@ impl OrganismCoordinator {
             coulomb_ignited,
             pool_name: binding.pool_name,
             locality: Some(binding.locality),
+            active_num_loops: binding.active_num_loops,
+            active_reasoning_effort: binding.reasoning_effort,
+            reasoning_chars: captured.reasoning_chars,
             tokens_used: rf.tokens_used,
         });
 
@@ -4555,6 +4610,9 @@ impl OrganismCoordinator {
             coulomb_ignited: false,
             pool_name: s4_binding.pool_name,
             locality: Some(s4_binding.locality),
+            active_num_loops: s4_binding.active_num_loops,
+            active_reasoning_effort: s4_binding.reasoning_effort,
+            reasoning_chars: 0,
             tokens_used: s4_resp.tokens_used,
         });
 
@@ -5855,6 +5913,9 @@ impl OrganismCoordinator {
                     coulomb_ignited: false,
                     pool_name: critic_binding.pool_name,
                     locality: Some(critic_binding.locality),
+                    active_num_loops: critic_binding.active_num_loops,
+                    active_reasoning_effort: critic_binding.reasoning_effort,
+                    reasoning_chars: 0,
                     tokens_used: verdict.tokens_used,
                 });
                 verdict.coherence_score
@@ -6112,6 +6173,9 @@ impl OrganismCoordinator {
             coulomb_ignited: false,
             pool_name: s4_binding.pool_name,
             locality: Some(s4_binding.locality),
+            active_num_loops: s4_binding.active_num_loops,
+            active_reasoning_effort: s4_binding.reasoning_effort,
+            reasoning_chars: 0,
             tokens_used: s4_resp.tokens_used,
         });
 
@@ -6318,8 +6382,12 @@ impl OrganismCoordinator {
                                 reasoning_effort: matter_binding.reasoning_effort.clone(),
                                 l5_it_context: None,
                                 l5_pt_directives: None,
+                                extra_body: matter_binding.extra_body.clone(),
+                                active_num_loops: matter_binding.active_num_loops,
+                                envelope_format: matter_binding.envelope_format,
                             };
-                            let rf = self.llm.execute_rf_impulse(&ctx).await?;
+                            let captured = self.llm.execute_rf_impulse_captured(&ctx).await?;
+                            let rf = captured.response;
                             *agg_tokens += u64::from(rf.tokens_used);
                             self.emit(HadronEvent::RfImpulseCompleted {
                                 run_id,
@@ -6334,6 +6402,9 @@ impl OrganismCoordinator {
                                     && reaction_plan.topology.has_coulomb_upshift(),
                                 pool_name: matter_binding.pool_name.clone(),
                                 locality: Some(matter_binding.locality),
+                                active_num_loops: matter_binding.active_num_loops,
+                                active_reasoning_effort: matter_binding.reasoning_effort.clone(),
+                                reasoning_chars: captured.reasoning_chars,
                                 tokens_used: rf.tokens_used,
                             });
                             let _ = self
@@ -7410,12 +7481,26 @@ fn evaluate_ps_particle_tier_selection(
     } else {
         reaction_plan.topology.ps_matter
     };
+    let ground_binding = reaction_plan.binding_for_tier(ground_tier);
+    let spin_len = ground_binding.spin_schedule_len();
+    let effective_coulomb_threshold = reaction_plan.effective_coulomb_threshold(&ground_binding);
+    let mut spin_idx = if p.energy.kinetic >= 1.0 || spin_len == 0 {
+        0
+    } else {
+        (p.consecutive_fingerprint_failures as usize).min(spin_len - 1)
+    };
     let coulomb_upshift_available = reaction_plan.topology.coulomb_healer > ground_tier;
     let coulomb_trigger =
         if coulomb_upshift_available && p.orbit_count > 1 && p.energy.kinetic < 1.0 {
             if p.s2_oscillating {
-                Some("S2 limit-cycle AST-hash oscillation".to_string())
-            } else if p.consecutive_fingerprint_failures >= reaction_plan.coulomb_barrier_attempts {
+                if spin_len > 1 && (p.consecutive_fingerprint_failures as usize) + 1 < spin_len {
+                    spin_idx = spin_len - 1;
+                    p.consecutive_fingerprint_failures = (spin_len - 1) as u32;
+                    None
+                } else {
+                    Some("S2 limit-cycle AST-hash oscillation".to_string())
+                }
+            } else if p.consecutive_fingerprint_failures >= effective_coulomb_threshold {
                 Some(format!(
                     "{} consecutive PS failures on `{}`",
                     p.consecutive_fingerprint_failures,
@@ -7426,6 +7511,9 @@ fn evaluate_ps_particle_tier_selection(
             } else {
                 None
             }
+        } else if p.s2_oscillating && spin_len > 1 && p.energy.kinetic < 1.0 {
+            spin_idx = spin_len - 1;
+            None
         } else {
             None
         };
@@ -7436,12 +7524,17 @@ fn evaluate_ps_particle_tier_selection(
         && downshift_requested
         && p.energy.kinetic >= 1.0
         && p.energy.focus < min_focus;
-    let selected_binding = reaction_plan.select_role_binding(
+    let base_selected = reaction_plan.select_role_binding(
         role,
         p.polarity == Polarity::Antimatter,
         coulomb_ignited,
         polish_downshift_eligible,
     );
+    let selected_binding = if coulomb_ignited || polish_downshift_eligible {
+        base_selected.with_spin_index(0)
+    } else {
+        base_selected.with_spin_index(spin_idx)
+    };
     p.current_element_tier = Some(selected_binding.tier);
     if coulomb_ignited {
         p.coulomb_attempts_on_fingerprint += 1;
@@ -7485,7 +7578,7 @@ fn is_particle_ps_ready(p: &Particle, min_focus: f32, mitosis_threshold: f32) ->
 fn is_recoverable_rf_error(err: &HadronError) -> bool {
     match err {
         HadronError::OwnershipViolation { .. } | HadronError::UnsafePath(_) => true,
-        HadronError::Llm(msg) => msg.starts_with("malformed RF Cavity JSON"),
+        HadronError::Llm(msg) => msg.starts_with("malformed RF Cavity"),
         _ => false,
     }
 }
@@ -10744,6 +10837,204 @@ mod tests {
         assert!(
             saw_micro_dream_event,
             "expected micro_dream CerebroActivity event before RunCompleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn d25_spin_schedule_exhausts_local_loops_and_efforts_before_coulomb_escalation() {
+        type RecordedSpinCall = (String, Option<u32>, Option<String>);
+
+        #[derive(Default)]
+        struct SpinTrackingLlm {
+            matter_calls: std::sync::Mutex<Vec<RecordedSpinCall>>,
+        }
+
+        #[async_trait::async_trait]
+        impl LlmPort for SpinTrackingLlm {
+            async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+                Ok(vec![
+                    ModelDescriptor {
+                        id: "dory2-loopdraft:4b".into(),
+                        display_name: None,
+                        provider: crate::ProviderKind::OpenAiCompat,
+                        owned_by: Some("flm".into()),
+                    },
+                    ModelDescriptor {
+                        id: "gemini-helium".into(),
+                        display_name: None,
+                        provider: crate::ProviderKind::Gemini,
+                        owned_by: Some("google".into()),
+                    },
+                    ModelDescriptor {
+                        id: "gemini-4-carbon".into(),
+                        display_name: None,
+                        provider: crate::ProviderKind::Gemini,
+                        owned_by: Some("google".into()),
+                    },
+                ])
+            }
+
+            async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+                match ctx.role {
+                    ModelRole::SpecArchitect => SimLlm.execute_rf_impulse(ctx).await,
+                    ModelRole::AntimatterFalsifier => SimLlm.execute_rf_impulse(ctx).await,
+                    ModelRole::MatterCoder | ModelRole::Healer
+                        if ctx.polarity == Polarity::Matter =>
+                    {
+                        let call_num = {
+                            let mut guard = self.matter_calls.lock().unwrap();
+                            guard.push((
+                                ctx.model_id.clone(),
+                                ctx.active_num_loops,
+                                ctx.reasoning_effort.clone(),
+                            ));
+                            guard.len()
+                        };
+                        // Fail first 3 local Hydrogen spin steps (`k = 1, 2, 4`) in PS, then succeed cleanly ("HEALED_V2") on Orbit 4 (`Carbon⚡` Coulomb rescue)!
+                        if call_num <= 3 {
+                            let pad = "x".repeat(call_num);
+                            Ok(RfImpulseResponse {
+                                summary: format!("Local spin attempt {call_num}"),
+                                files: vec![FileMutation {
+                                    path: PathBuf::from("src/impl_mod.rs"),
+                                    content: format!(
+                                        "pub fn add_clamped(a: u32, b: u32) -> u32 {{ a + b }} // COMPILE_ERR_{pad}"
+                                    ),
+                                }],
+                                delete_files: Vec::new(),
+                                bunch_plan: None,
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                contract_compliant: false,
+                                tokens_used: 110,
+                            })
+                        } else {
+                            Ok(RfImpulseResponse {
+                                summary: "Coulomb Carbon rescue".into(),
+                                files: vec![FileMutation {
+                                    path: PathBuf::from("src/impl_mod.rs"),
+                                    content: "pub fn add_clamped(a: u32, b: u32) -> u32 { a.saturating_add(b) } // HEALED_V2".into(),
+                                }],
+                                delete_files: Vec::new(),
+                                bunch_plan: None,
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                contract_compliant: false,
+                                tokens_used: 240,
+                            })
+                        }
+                    }
+                    _ => SimLlm.execute_rf_impulse(ctx).await,
+                }
+            }
+
+            async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict> {
+                SimLlm.evaluate_coherence(req).await
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let toml_src = r#"
+            [llm.pools.local_npu]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:52625/v1"
+            locality = "local"
+            max_concurrent = 1
+
+            [llm.pools.cloud_gemini]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            locality = "cloud"
+
+            [topology]
+            default_reaction = "cno_cycle"
+            coulomb_barrier_attempts = 2
+            verify_ignition_models = false
+
+            [topology.elements]
+            helium = { pool = "cloud_gemini", model = "gemini-helium" }
+            carbon = { pool = "cloud_gemini", model = "gemini-4-carbon" }
+
+            [topology.elements.hydrogen]
+            pool = "local_npu"
+            model = "dory2-loopdraft:4b"
+            envelope_format = "fenced_files"
+            loop_schedule = [1, 2, 4]
+            effort_schedule = ["none", "low", "high"]
+        "#;
+        let mut cfg = HadronConfig::from_toml_str(toml_src).unwrap();
+        cfg.data_dir = tmp.path().join("hadron_data");
+
+        let memory = Arc::new(SimMemory::default());
+        let sandbox = Arc::new(CoulombOxygenSimSandbox);
+        let llm = Arc::new(SpinTrackingLlm::default());
+        let bus = Arc::new(BroadcastEventBus::default());
+        let mut rx = bus.subscribe();
+
+        let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm.clone(), bus);
+        let rep = coord
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Verify D25 spin escalation before Coulomb".into(),
+                workspace_path: tmp.path().join("ws"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
+                focus_paths: Vec::new(),
+                reaction: Some("cno_cycle".into()),
+            })
+            .await
+            .unwrap();
+        assert!(rep.extracted);
+
+        let calls = llm.matter_calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "dory2-loopdraft:4b".to_string(),
+                    Some(1),
+                    Some("none".to_string())
+                ),
+                (
+                    "dory2-loopdraft:4b".to_string(),
+                    Some(2),
+                    Some("low".to_string())
+                ),
+                (
+                    "dory2-loopdraft:4b".to_string(),
+                    Some(4),
+                    Some("high".to_string())
+                ),
+                ("gemini-4-carbon".to_string(), None, None),
+            ],
+            "PF-02 must exhaust all 3 local spin steps [1/none -> 2/low -> 4/high] before firing Carbon Coulomb!"
+        );
+
+        let mut observed_loops = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let HadronEvent::RfImpulseCompleted {
+                polarity: Polarity::Matter,
+                ring: RingKind::Ps,
+                active_num_loops,
+                active_reasoning_effort,
+                ..
+            } = ev
+            {
+                observed_loops.push((active_num_loops, active_reasoning_effort));
+            }
+        }
+        assert_eq!(
+            observed_loops,
+            vec![
+                (Some(1), Some("none".to_string())),
+                (Some(2), Some("low".to_string())),
+                (Some(4), Some("high".to_string())),
+                (None, None),
+            ]
         );
     }
 }

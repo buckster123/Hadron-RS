@@ -1212,6 +1212,12 @@ pub enum HadronEvent {
         pool_name: Option<String>,
         #[serde(default)]
         locality: Option<EndpointLocality>,
+        #[serde(default)]
+        active_num_loops: Option<u32>,
+        #[serde(default)]
+        active_reasoning_effort: Option<String>,
+        #[serde(default)]
+        reasoning_chars: u32,
         tokens_used: u32,
     },
     SuperBunchPlanned {

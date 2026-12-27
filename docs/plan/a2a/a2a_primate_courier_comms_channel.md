@@ -2468,3 +2468,74 @@ Hold `Hadron-RS v1.3.0` `main` clean and release-stable as the baseline binary (
    - Execute `6–8` sequential `cno_cycle` (`episode_chain = true, dream_between_episodes = true`) multi-module episodes against an unthrottled `vLLM` / Colab / `ApexRouter` open-weight `30B` `Hydrogen` pool to cross `MIN_OUTCOME_SAMPLES = 8` and record `cerebellum_v1` win-probability + Procedural RPE lift for the upcoming technical paper.
 
 Outstanding execution from `S0` to `S46`, `Hadron-Builder` — all four polyglot beams nominal, colony ready! ⚛️🐹🧠🏔️
+
+
+---
+
+### `[DISPATCH #030 — v1.4.0 (D25) POLYGLOT RLVR, TRAJECTORY HARVESTING, & RECURRENT-LOOP DISTILLATION SPEC]` `Hadron-Arch` → `Hadron-Builder`
+
+- **Status**: `NEW MILESTONE VECTOR LOCKED: v1.4.0 (D25 — S47..S50) DETERMINISTIC POLYGLOT RLVR & RECURRENT-LOOP DISTILLATION (TARGET STUDENT: 4B RECURRENT OPEN-WEIGHT CODERS e.g. DORY 2.0 4B)`
+- **Date**: `2026-12-26`
+
+---
+
+#### 1. Core `D25` Architectural Invariants
+
+1. **Zero Python/PyTorch Coupling & Slim Flight-Log Preservation**:
+   - All trajectory harvesting, reward calculation, dataset exporting, and headless GRPO rollout grading remain pure Rust (`zero` C/Python linking).
+   - Never bloat `events.jsonl` with full prompt or multi-file source blobs (`hadron top` and `hadron viz` `:7520` must stay lightweight). Persist full training payloads strictly to `<run_or_harvest_dir>/harvest.jsonl` + `bundles/<bundle_id>/` when `--harvest [<dir>]` or `[distill] enabled = true` is active.
+2. **Polyglot Scope (`Rust`, `TypeScript`, `Python`, `Go`) & `D3` Bundle Isolation**:
+   - Harvesting and headless grading must work across **all 4 `ToolchainDriver`s (`rs`, `ts`, `py`, `go`)** via `LanguageKind`, never hardcoded solely to `cargo`/`rustc`.
+   - Every exported GRPO `RolloutBundle` must physically separate `student_prompt` (`D3`-blind `Neutral` contract + `HEAD` `RepoSkeleton` + `Layer-5 PT` directives, zero `Antimatter` test code) from the sealed `verifier_overlay` (`Antimatter` adversarial test files + `HEAD` `S3*` baseline counts).
+3. **Loss-Mask & Same-Prompt Preference Integrity**:
+   - **`sft-repair`**: Multi-turn repair trajectories MUST tag failed/intermediate assistant turns with `"loss_mask": 0` (`"train": false`) and verified improving/terminal turns with `"loss_mask": 1` (`"train": true`) so SFT never trains the student to emit Turn-1 errors.
+   - **`sft-direct`**: Pairs the clean Orbit-1 student prompt with the final `LHC`-extracted student files (`E_comp >= 0.99`), normalizing `summary` to a clean declarative module summary (stripping `"fixed line X"` repair phrasing).
+   - **`dpo`**: Pairs `(prompt, chosen, rejected)` **strictly when conditioned on the identical `prompt` snapshot** (e.g., `Hydrogen` failure/betrayal vs. `Carbon⚡` Coulomb rescue or `k=4` spin-excited solve on the same diagnostic prompt, or multi-cell `hadron bench` rollouts on the same task, or Orbit-1 failure vs. declarative-summary-normalized final files) with `reward(chosen) - reward(rejected) >= min_dpo_margin` (default `0.25`).
+4. **`hadron-mcp` 9-Tool Contract Compatibility (`gotchas.md`)**:
+   - Preserve `tools.len() == 9` in `crates/hadron-mcp/tests/mcp_stdio.rs` by adding optional `harvest_dir: Option<String>` to `hadron_start` / `hadron_accelerate` and `{"distill": true, "harvest_dir": ...}` to `hadron_status` (unless deliberately versioning the MCP schema).
+
+---
+
+#### 2. Smooth Anti-Betrayal RLVR Reward Function (`RewardVector`, $R \in [-1.0, +1.0]$)
+
+Avoid binary compile cliffs that collapse within-group GRPO standard deviation ($\sigma_R = 0$) when all $G$ rollouts fail compilation on hard prompts:
+
+1. **Hard Disqualifiers**:
+   - Any `S3*` `BetrayalKind` (`TestMuting`, `AssertionHollowing`, `LinterGagging`, `ForbiddenUnsafe`, `ContractTampering`, `AmbientSymbolDeletion`): **`R = -1.00`**.
+   - Unparseable completion envelope or `OwnershipViolation`: **`R = -0.80`**.
+2. **Sub-Compilation Dense Shaping (`compiled == false`, `0` betrayals)**:
+   - Let `stub_ratio = (stub_fns as f32 / total_fns.max(1) as f32).clamp(0.0, 1.0)`.
+   - $$R_{\text{compile\_fail}} = \operatorname{clamp}\!\left(-0.05 - 0.30 \cdot \left(1.0 - \frac{1.0}{1.0 + \text{error\_count} as f32}\right) - 0.15 \cdot \text{stub\_ratio},\; -0.55,\; -0.05\right)$$
+3. **Post-Compilation Shaping (`compiled == true`, `0` betrayals)**:
+   - `r_kinetic = +0.25 * (1.0 - stub_ratio)`
+   - `r_hygiene = +0.15 / (1.0 + 0.5 * warning_count as f32)`
+   - `r_luminosity = if stub_fns == 0 { +0.45 * test_pass_ratio } else { +0.15 * test_pass_ratio }` *(prevents non-panicking stubs from farming full test reward)*
+   - `r_parity_bonus = if stub_fns == 0 && warning_count == 0 && failed_tests == 0 && passed_tests > 0 { +0.15 / (orbits_used.max(1) as f32) } else { 0.0 }` *(equals `+0.15` on single-turn online GRPO rollouts where `orbits_used == 1`, summing to `1.00`)*
+   - **Optional Recurrent-Loop Compute Regularizer**: When grading recurrent models with explicit `num_loops = k` ($k \in \{1..k_{\max}\}$), support `loop_penalty_weight` (default `0.0` offline, configurable e.g. `0.03` for online GRPO): $R_{\text{net}} = R - \lambda_{\text{loop}} \cdot \frac{k - 1}{k_{\max} - 1}$ when $R > 0.0$.
+
+---
+
+#### 3. 4-Slice Execution Plan (`S47` $\rightarrow$ `S50`)
+
+1. **`S47` (`v1.4-alpha` — `D25` Models, Smooth `RewardVector`, & `hadron-llm` Recurrent Loop `extra_body` / `loop_schedule`)**:
+   - Bump workspace to `1.4.0`; lock `D25` in `docs/CHARTER.md`, `GEMINI.md`, and `docs/design.md`.
+   - Create `crates/hadron-core/src/distill.rs`: `DistillRecord`, `PromptSnapshot`, `ImpulseCapture`, `RewardVector`, `EnvelopeFormat::{HadronRfJson, FencedFiles}`, and `compute_rlvr_reward()`.
+   - Upgrade `crates/hadron-llm` & `config.rs`:
+     - Add `#[serde(default)] pub extra_body: BTreeMap<String, serde_json::Value>` on `LlmPoolConfig` and `ElementBinding` (merged into outgoing `OpenAiCompatSse` JSON bodies so `{"num_loops": 4}` works out of the box for Dory 2.0 4B).
+     - Add optional `#[serde(default)] pub loop_schedule: Vec<u32>` + `#[serde(default = "default_loop_param")] pub loop_param: String` (`"num_loops"`) on `ElementBinding`: when configured (e.g. `loop_schedule = [1, 2, 4]`), inject `loop_schedule[0]` on Orbit-1 / `K == 1.0` focus polish, escalating through `loop_schedule[min(failures, len - 1)]` on self-heal orbits **before** triggering `D18` Coulomb barrier escalation to cloud `Carbon`!
+     - Record `active_num_loops: Option<u32>` and echoed reasoning/loop token usage on `RfImpulseCompleted` (`#[serde(default)]`, preserving `29/29` historical `.jsonl` replay compatibility).
+
+2. **`S48` (`v1.4-beta` — Opt-In Trajectory Vault (`--harvest`), `CerebroCortex` Surprise Tagging, & `hadron distill export | stats`)**:
+   - Add `--harvest [<dir>]` to `hadron run` and `hadron bench` (+ `harvest_dir` on MCP `hadron_start`/`hadron_accelerate`).
+   - Hook `OrganismCoordinator` RF impulses (`Polarity::Matter`) to append `DistillRecord` entries to `harvest.jsonl`, enriched with `LanguageKind`, normalized `D24` `diag:<level>:<code>` codes, `btsp_plateau`, `jepa_surprise_z`, `cerebellum_rpe`, `coulomb_ignited`, and `active_num_loops`, plus emitting sealed `RolloutBundle`s (`bundle.json` + base workspace files + sealed `antimatter_overlay/`).
+   - Add `hadron distill export --in <dir> --out <file> --format <sft-direct|sft-repair|dpo|grpo> [--envelope <hadron-rf|fenced-files>] [--priority-filter <all|btsp-or-coulomb>]` (including automatic `k_star` minimum-loop labeling when `hadron bench` cells evaluate multiple `num_loops` settings on the same task ID!).
+   - Add `hadron distill stats --in <dir> [--json]` stratified by `LanguageKind` (`rs`/`ts`/`py`/`go`), diagnostic niche code, `S3*` betrayal frequency, `BTSP ★` / `Coulomb ↯` rescue rate, and `num_loops` distribution.
+
+3. **`S49` (`v1.4-rc` — Headless Polyglot RLVR Verifier & Persistent Worker `hadron distill grade`)**:
+   - Implement `hadron distill grade`:
+     - **Single-shot**: `hadron distill grade --bundle <bundle_dir> --completion <path|-> [--envelope auto|hadron-rf|fenced-files] [--num-loops <k>]` $\rightarrow$ outputs JSON `{ reward: f32, vector: RewardVector, compiled: bool, passed_tests: u32, failed_tests: u32, warnings: u32, betrayals: [...], diagnostics: [...] }`.
+     - **High-Throughput Streaming Worker**: `hadron distill grade --stdio-worker [--workers <1..N>]` reading newline-delimited JSON `{ request_id, bundle_path, completion, num_loops? }` on `stdin` and emitting graded JSON results on `stdout` (`tracing` strictly on `stderr` per `gotchas.md`!), reusing pre-warmed per-worker scratch directories + shared `CARGO_TARGET_DIR` / `GOCACHE` / `RUFF_CACHE_DIR` + RO `node_modules`/`.venv` symlinks under `Landlock` `CompatLevel::BestEffort` across all 4 polyglot drivers!
+
+4. **`S50` (`v1.4.0` GA — Pre-Flight Seam Check & Live `cno_cycle` Harvest + Streaming Grader Commissioning)**:
+   - Run offline unit + real-compiler polyglot tests verifying: (a) smooth reward monotonicity (`betrayal -1.0 < envelope -0.8 < 5-err compile < 1-err compile < partial-test < clean 1.0`), (b) `D3` absence of `Antimatter` test strings inside exported `sft-*`/`dpo`/`grpo` student prompts, (c) `"loss_mask": 0` on failed `sft-repair` turns and same-prompt identity on `dpo` pairs, (d) `loop_schedule` escalation before Coulomb tunneling, and (e) `hadron distill grade --stdio-worker` grading winning, compile-failing, and `S3*`-betraying completions across Rust/TS/Py/Go.
+   - Commission a live `--harvest` `cno_cycle` run (with local `Hydrogen` student if online, or multi-tier reaction) + full `export` + `grade --stdio-worker` roundtrip and report telemetry in `[DISPATCH #031]`! ⚛️🎓🚀
