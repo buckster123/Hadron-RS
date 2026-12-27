@@ -8,6 +8,7 @@ pub mod compare;
 pub mod config;
 pub mod coordinator;
 pub mod digest;
+pub mod distill;
 pub mod dossier;
 pub mod error;
 pub mod flight;
@@ -41,6 +42,12 @@ pub use coordinator::{
     load_run_snapshot, save_run_snapshot,
 };
 pub use digest::{FleetDigest, IsotopeDigestRow, ReactionDigestRow, build_fleet_digest};
+pub use distill::{
+    DistillConfig, DistillRecord, EnvelopeFormat, ImpulseCapture, ParsedFencedEnvelope,
+    PromptSnapshot, RewardDisqualifier, RewardInput, RewardVector, RolloutBundleManifest,
+    compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
+    normalize_declarative_summary, parse_fenced_files_raw,
+};
 pub use dossier::{
     CerebroOpsSummary, CognitiveSubstrateSummary, ContractAmendmentEntry, ContractAmendmentSummary,
     ElementCrossSection, PackageWavefrontEntry, ParticleSummary, RingBreakdown, RingMetrics,
@@ -82,17 +89,17 @@ pub use observatory::{
     ring_track_radius,
 };
 pub use ports::{
-    BootstrapPayload, BroadcastEventBus, BunchWorktrees, CerebroMemoryType, CoherenceRequest,
-    CoherenceVerdict, CortexStatsSnapshot, CreateSchemaRequest, CrossCrateAmendmentPetition,
-    CrossCrateSystem4Request, CrossCrateSystem4Response, CrossCrateSystem4Verdict, DreamReport,
-    EventSink, HADRON_CORTEX_AGENT_ID, HADRON_DREAM_AGENT_ID, JepaModelSummary, LandlockStatus,
-    LanguageDoctorRow, LlmPort, MemoryPort, MemoryScope, ModelDescriptor, ProcedureQuery,
-    RecallQuery, RecalledMemory, RememberOutcome, RememberRequest, RfImpulseResponse,
-    RfPromptContext, SandboxPackageScope, SandboxPort, SchemaQuery, StoreSkillRequest,
-    SuperBunchPlannerRequest, SuperBunchPlannerResponse, System4Request,
-    estimate_jepa_maturity_gamma, filter_and_rank_procedures_for_language,
-    filter_schemas_for_language, item_matches_language_firewall, norm_cerebro_tag,
-    split_bootstrap_assembled_sections,
+    BootstrapPayload, BroadcastEventBus, BunchWorktrees, CapturedRfImpulse, CerebroMemoryType,
+    CoherenceRequest, CoherenceVerdict, CortexStatsSnapshot, CreateSchemaRequest,
+    CrossCrateAmendmentPetition, CrossCrateSystem4Request, CrossCrateSystem4Response,
+    CrossCrateSystem4Verdict, DreamReport, EventSink, HADRON_CORTEX_AGENT_ID,
+    HADRON_DREAM_AGENT_ID, JepaModelSummary, LandlockStatus, LanguageDoctorRow, LlmPort,
+    MemoryPort, MemoryScope, ModelDescriptor, ProcedureQuery, RecallQuery, RecalledMemory,
+    RememberOutcome, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPackageScope,
+    SandboxPort, SchemaQuery, StoreSkillRequest, SuperBunchPlannerRequest,
+    SuperBunchPlannerResponse, System4Request, estimate_jepa_maturity_gamma,
+    filter_and_rank_procedures_for_language, filter_schemas_for_language,
+    item_matches_language_firewall, norm_cerebro_tag, split_bootstrap_assembled_sections,
 };
 pub use topology::{
     CustomReactionConfig, ElementBinding, ElementEndpointConfig, ElementTier, ElementsConfig,

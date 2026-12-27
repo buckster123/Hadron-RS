@@ -6,6 +6,7 @@
 //! and `t = 0` pre-flight ignition validation before `Linac` Orbit 1 executes.
 
 use crate::config::{EndpointLocality, LlmConfig, ModelRole, ProviderKind};
+use crate::distill::EnvelopeFormat;
 use crate::error::{HadronError, Result};
 use crate::ports::ModelDescriptor;
 use serde::{Deserialize, Serialize};
@@ -138,8 +139,12 @@ impl ElementTier {
     }
 }
 
-/// Detailed per-tier pool & generation binding (`[topology.elements.<tier>]` in `hadron.toml`, `D21`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+fn default_loop_param() -> String {
+    "num_loops".to_string()
+}
+
+/// Detailed per-tier pool & generation binding (`[topology.elements.<tier>]` in `hadron.toml`, `D21` & `D25`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ElementEndpointConfig {
     pub pool: Option<String>,
@@ -147,6 +152,38 @@ pub struct ElementEndpointConfig {
     pub temperature: Option<f32>,
     pub max_output_tokens: Option<u32>,
     pub reasoning_effort: Option<String>,
+    /// Optional provider-specific JSON parameters merged into OpenAI-compatible requests (`D25`).
+    #[serde(default)]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
+    /// Optional per-orbit recurrent loop escalation schedule (e.g. `[1, 2, 4]`, `D25`).
+    #[serde(default)]
+    pub loop_schedule: Vec<u32>,
+    /// JSON field name injected for `loop_schedule` (`"num_loops"` default, `D25`).
+    #[serde(default = "default_loop_param")]
+    pub loop_param: String,
+    /// Optional per-orbit `reasoning_effort` escalation schedule (e.g. `["none", "low", "high"]`, `PF-01`).
+    #[serde(default)]
+    pub effort_schedule: Vec<String>,
+    /// Preferred wire envelope format for RF Cavity code mutations (`"hadron_rf"` | `"fenced_files"`, `PF-03`).
+    #[serde(default)]
+    pub envelope_format: EnvelopeFormat,
+}
+
+impl Default for ElementEndpointConfig {
+    fn default() -> Self {
+        Self {
+            pool: None,
+            model: None,
+            temperature: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            extra_body: BTreeMap::new(),
+            loop_schedule: Vec::new(),
+            loop_param: default_loop_param(),
+            effort_schedule: Vec::new(),
+            envelope_format: EnvelopeFormat::HadronRfJson,
+        }
+    }
 }
 
 /// Backward-compatible `[topology.elements]` binding supporting both string shorthand
@@ -195,6 +232,13 @@ impl ElementBinding {
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| !v.is_empty()),
+        }
+    }
+
+    pub fn detailed(&self) -> Option<&ElementEndpointConfig> {
+        match self {
+            Self::Slug(_) => None,
+            Self::Detailed(d) => Some(d),
         }
     }
 }
@@ -482,7 +526,7 @@ impl ReactionTopology {
     }
 }
 
-/// Concrete `t = 0` validated pool, locality, model, and parameter binding for a single [`ElementTier`] (`D21`).
+/// Concrete `t = 0` validated pool, locality, model, and parameter binding for a single [`ElementTier`] (`D21` & `D25`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedTierBinding {
     pub tier: ElementTier,
@@ -497,6 +541,62 @@ pub struct ResolvedTierBinding {
     pub max_output_tokens: Option<u32>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub loop_schedule: Vec<u32>,
+    #[serde(default = "default_loop_param")]
+    pub loop_param: String,
+    #[serde(default)]
+    pub effort_schedule: Vec<String>,
+    #[serde(default)]
+    pub envelope_format: EnvelopeFormat,
+    #[serde(default)]
+    pub active_num_loops: Option<u32>,
+}
+
+impl ResolvedTierBinding {
+    /// Total number of configured local spin steps (`max(loop_schedule.len(), effort_schedule.len())`, `PF-01`/`PF-02`).
+    pub fn spin_schedule_len(&self) -> usize {
+        self.loop_schedule.len().max(self.effort_schedule.len())
+    }
+
+    /// Projects a concrete orbit-scoped [`ResolvedTierBinding`] at `spin_idx` (`0` = Orbit-1 / ground polish;
+    /// `> 0` = excited local self-heal step prior to `D18` Coulomb escalation, `D25`).
+    pub fn with_spin_index(&self, spin_idx: usize) -> Self {
+        let mut out = self.clone();
+        if !self.loop_schedule.is_empty() {
+            let k = self.loop_schedule[spin_idx.min(self.loop_schedule.len() - 1)];
+            out.active_num_loops = Some(k);
+            let key = if self.loop_param.trim().is_empty() {
+                "num_loops"
+            } else {
+                self.loop_param.trim()
+            };
+            out.extra_body
+                .insert(key.to_string(), serde_json::Value::from(k));
+        } else {
+            let key = if self.loop_param.trim().is_empty() {
+                "num_loops"
+            } else {
+                self.loop_param.trim()
+            };
+            out.active_num_loops = out
+                .extra_body
+                .get(key)
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u32);
+        }
+        if !self.effort_schedule.is_empty() {
+            let eff = self.effort_schedule[spin_idx.min(self.effort_schedule.len() - 1)]
+                .trim()
+                .to_string();
+            if !eff.is_empty() {
+                out.reasoning_effort = Some(eff);
+            }
+        }
+        out
+    }
 }
 
 /// Concrete `t = 0` validated reaction execution plan binding every reachable [`ElementTier`]
@@ -543,7 +643,20 @@ impl ResolvedReactionPlan {
             temperature: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            extra_body: BTreeMap::new(),
+            loop_schedule: Vec::new(),
+            loop_param: default_loop_param(),
+            effort_schedule: Vec::new(),
+            envelope_format: EnvelopeFormat::HadronRfJson,
+            active_num_loops: None,
         }
+    }
+
+    /// Effective consecutive failure threshold before igniting `D18` Coulomb escalation (`PF-02`):
+    /// guarantees every local `loop_schedule` / `effort_schedule` spin step executes before calling cloud `Carbon⚡`.
+    pub fn effective_coulomb_threshold(&self, ground_binding: &ResolvedTierBinding) -> u32 {
+        self.coulomb_barrier_attempts
+            .max(ground_binding.spin_schedule_len() as u32)
     }
 
     /// Deterministic role + excited/polish state selector enforcing `D18` precedence:
@@ -780,6 +893,31 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
             pool_catalog,
             enforce_live_catalog,
         )?;
+        let mut merged_extra = pool_cfg.extra_body.clone();
+        let (loop_schedule, loop_param, effort_schedule, envelope_format) =
+            if let Some(det) = binding_cfg.and_then(ElementBinding::detailed) {
+                for (k, v) in &det.extra_body {
+                    merged_extra.insert(k.clone(), v.clone());
+                }
+                let lp = if det.loop_param.trim().is_empty() {
+                    default_loop_param()
+                } else {
+                    det.loop_param.trim().to_string()
+                };
+                (
+                    det.loop_schedule.clone(),
+                    lp,
+                    det.effort_schedule.clone(),
+                    det.envelope_format,
+                )
+            } else {
+                (
+                    Vec::new(),
+                    default_loop_param(),
+                    Vec::new(),
+                    EnvelopeFormat::HadronRfJson,
+                )
+            };
         let resolved_binding = ResolvedTierBinding {
             tier,
             pool_name: pool_name.clone(),
@@ -795,7 +933,14 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
             reasoning_effort: binding_cfg
                 .and_then(ElementBinding::reasoning_effort)
                 .map(str::to_string),
-        };
+            extra_body: merged_extra,
+            loop_schedule,
+            loop_param,
+            effort_schedule,
+            envelope_format,
+            active_num_loops: None,
+        }
+        .with_spin_index(0);
         tier_models.insert(tier, slug);
         tier_bindings.insert(tier, resolved_binding);
     }
@@ -839,6 +984,12 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
                 temperature: def_pool.default_temperature,
                 max_output_tokens: def_pool.max_output_tokens,
                 reasoning_effort: None,
+                extra_body: def_pool.extra_body,
+                loop_schedule: Vec::new(),
+                loop_param: default_loop_param(),
+                effort_schedule: Vec::new(),
+                envelope_format: EnvelopeFormat::HadronRfJson,
+                active_num_loops: None,
             },
         );
     }

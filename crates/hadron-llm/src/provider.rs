@@ -5,16 +5,18 @@ use crate::models::{
 use crate::rf_prompts::{
     BuiltPrompt, build_coherence_prompt, build_cross_crate_system4_prompt, build_rf_cavity_prompt,
     build_super_bunch_planner_prompt, build_system4_arbitrator_prompt,
-    parse_and_validate_rf_response, parse_coherence_verdict, parse_cross_crate_system4_verdict,
-    parse_super_bunch_planner_response, parse_system4_verdict, strip_leading_reasoning_slice,
+    parse_and_validate_rf_response_with_envelope, parse_coherence_verdict,
+    parse_cross_crate_system4_verdict, parse_super_bunch_planner_response, parse_system4_verdict,
+    strip_leading_reasoning_slice,
 };
 use async_trait::async_trait;
 use hadron_core::config::LlmConfig;
 use hadron_core::{
-    CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request, CrossCrateSystem4Response,
-    EndpointLocality, HadronError, LlmPoolConfig, LlmPort, ModelDescriptor, ModelRole,
-    ProviderKind, Result, RfImpulseResponse, RfPromptContext, SuperBunchPlannerRequest,
-    SuperBunchPlannerResponse, System4ArbitrationResponse, System4Request, is_loopback_base_url,
+    CapturedRfImpulse, CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request,
+    CrossCrateSystem4Response, EndpointLocality, EnvelopeFormat, HadronError, LlmPoolConfig,
+    LlmPort, ModelDescriptor, ModelRole, ProviderKind, Result, RfImpulseResponse, RfPromptContext,
+    SuperBunchPlannerRequest, SuperBunchPlannerResponse, System4ArbitrationResponse,
+    System4Request, is_loopback_base_url,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -88,11 +90,32 @@ impl Drop for ActiveFlightGuard<'_> {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct CompletionOverrides<'a> {
     pool_name: Option<&'a str>,
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<&'a str>,
+    extra_body: Option<&'a BTreeMap<String, Value>>,
+    force_json_mime: bool,
+}
+
+impl Default for CompletionOverrides<'_> {
+    fn default() -> Self {
+        Self {
+            pool_name: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            extra_body: None,
+            force_json_mime: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CompletionOutput {
+    text: String,
+    thinking: Option<String>,
+    tokens: u32,
 }
 
 /// Production multi-provider & multi-pool HTTP client supporting dynamic `/models` discovery,
@@ -290,7 +313,7 @@ impl MultiProviderLlmClient {
         temperature: f32,
         prompt: &BuiltPrompt,
         overrides: CompletionOverrides<'_>,
-    ) -> Result<(String, u32)> {
+    ) -> Result<CompletionOutput> {
         let rt = self.resolve_runtime(overrides.pool_name)?;
         // Acquire pool-scoped concurrency permit strictly inside any outer VSM S3 permit (`D21`),
         // dropping it immediately upon HTTP completion before CPU `rustc` collimation begins.
@@ -378,7 +401,7 @@ impl MultiProviderLlmClient {
         temperature: f32,
         prompt: &BuiltPrompt,
         overrides: CompletionOverrides<'_>,
-    ) -> std::result::Result<(String, u32), AttemptError> {
+    ) -> std::result::Result<CompletionOutput, AttemptError> {
         let key = Self::read_pool_api_key(rt).map_err(|e| (e, false))?;
         let base = rt.pool.normalized_base_url();
         let max_out = overrides
@@ -389,7 +412,13 @@ impl MultiProviderLlmClient {
         match rt.pool.provider {
             ProviderKind::OpenAiCompat => {
                 let url = format!("{base}/v1/chat/completions");
-                let build_payload = |include_stream_opts: bool, include_effort: bool| -> Value {
+                let has_pool_extra = !rt.pool.extra_body.is_empty();
+                let has_override_extra = overrides.extra_body.is_some_and(|m| !m.is_empty());
+                let has_any_extra = has_pool_extra || has_override_extra;
+                let build_payload = |include_stream_opts: bool,
+                                     include_effort: bool,
+                                     include_extra: bool|
+                 -> Value {
                     let mut obj = json!({
                         "model": model_id,
                         "stream": true,
@@ -400,6 +429,20 @@ impl MultiProviderLlmClient {
                             { "role": "user", "content": prompt.user }
                         ]
                     });
+                    if include_extra && let Some(map) = obj.as_object_mut() {
+                        for (k, v) in &rt.pool.extra_body {
+                            if !matches!(k.as_str(), "model" | "messages" | "stream") {
+                                map.insert(k.clone(), v.clone());
+                            }
+                        }
+                        if let Some(ext) = overrides.extra_body {
+                            for (k, v) in ext {
+                                if !matches!(k.as_str(), "model" | "messages" | "stream") {
+                                    map.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                    }
                     if include_stream_opts {
                         obj["stream_options"] = json!({ "include_usage": true });
                     }
@@ -412,18 +455,38 @@ impl MultiProviderLlmClient {
                 };
 
                 let mut resp = self
-                    .send_openai_stream_request(&url, key.as_deref(), build_payload(true, true))
+                    .send_openai_stream_request(
+                        &url,
+                        key.as_deref(),
+                        build_payload(true, true, true),
+                    )
                     .await?;
                 if resp.status() == reqwest::StatusCode::BAD_REQUEST {
                     let err_body = resp.text().await.unwrap_or_default();
+                    let extra_rejected = has_any_extra
+                        && (rt.pool.extra_body.keys().any(|k| err_body.contains(k))
+                            || overrides
+                                .extra_body
+                                .is_some_and(|m| m.keys().any(|k| err_body.contains(k)))
+                            || err_body.to_ascii_lowercase().contains("unknown")
+                            || err_body.to_ascii_lowercase().contains("unrecognized")
+                            || err_body.to_ascii_lowercase().contains("unsupported")
+                            || err_body.to_ascii_lowercase().contains("extra inputs"));
                     let unsupported_opt = err_body.contains("stream_options")
-                        || err_body.contains("reasoning_effort");
+                        || err_body.contains("reasoning_effort")
+                        || extra_rejected;
                     if unsupported_opt {
+                        tracing::warn!(
+                            pool = %rt.label,
+                            model = %model_id,
+                            err_body = %err_body,
+                            "OpenAI-compat endpoint rejected optional request keys (HTTP 400); retrying with optional stream_options/reasoning_effort/extra_body stripped"
+                        );
                         resp = self
                             .send_openai_stream_request(
                                 &url,
                                 key.as_deref(),
-                                build_payload(false, false),
+                                build_payload(false, false, !extra_rejected),
                             )
                             .await?;
                     } else {
@@ -464,7 +527,11 @@ impl MultiProviderLlmClient {
                 }
                 self.total_tokens
                     .fetch_add(u64::from(tokens), Ordering::Relaxed);
-                Ok((text, tokens))
+                Ok(CompletionOutput {
+                    text,
+                    thinking,
+                    tokens,
+                })
             }
             ProviderKind::Anthropic => {
                 let k = key.ok_or_else(|| {
@@ -532,7 +599,11 @@ impl MultiProviderLlmClient {
                 let tokens = (in_tok + out_tok) as u32;
                 self.total_tokens
                     .fetch_add(u64::from(tokens), Ordering::Relaxed);
-                Ok((text, tokens))
+                Ok(CompletionOutput {
+                    text,
+                    thinking: None,
+                    tokens,
+                })
             }
             ProviderKind::Gemini => {
                 let k = key.ok_or_else(|| {
@@ -553,6 +624,13 @@ impl MultiProviderLlmClient {
                 };
                 let url =
                     format!("{base}/v1beta/models/{clean_model}:streamGenerateContent?alt=sse");
+                let mut gen_cfg = json!({
+                    "temperature": temperature,
+                    "maxOutputTokens": gemini_max_out,
+                });
+                if overrides.force_json_mime {
+                    gen_cfg["responseMimeType"] = json!("application/json");
+                }
                 let send_fut = self
                     .http
                     .post(url)
@@ -565,11 +643,7 @@ impl MultiProviderLlmClient {
                             "role": "user",
                             "parts": [{ "text": prompt.user }]
                         }],
-                        "generationConfig": {
-                            "temperature": temperature,
-                            "maxOutputTokens": gemini_max_out,
-                            "responseMimeType": "application/json",
-                        }
+                        "generationConfig": gen_cfg
                     }))
                     .send();
 
@@ -609,7 +683,11 @@ impl MultiProviderLlmClient {
                 let (text, tokens) = parse_gemini_sse_or_json_body(&body)?;
                 self.total_tokens
                     .fetch_add(u64::from(tokens), Ordering::Relaxed);
-                Ok((text, tokens))
+                Ok(CompletionOutput {
+                    text,
+                    thinking: None,
+                    tokens,
+                })
             }
         }
     }
@@ -775,6 +853,7 @@ pub fn parse_openai_sse_or_json_body(
                 if let Some(rc) = delta["reasoning_content"]
                     .as_str()
                     .or_else(|| delta["reasoning"].as_str())
+                    .or_else(|| delta["thinking"].as_str())
                 {
                     reasoning_buf.push_str(rc);
                 }
@@ -786,6 +865,7 @@ pub fn parse_openai_sse_or_json_body(
                 if let Some(rc) = msg["reasoning_content"]
                     .as_str()
                     .or_else(|| msg["reasoning"].as_str())
+                    .or_else(|| msg["thinking"].as_str())
                 {
                     reasoning_buf.push_str(rc);
                 }
@@ -1197,8 +1277,20 @@ impl LlmPort for MultiProviderLlmClient {
     }
 
     async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+        Ok(self.execute_rf_impulse_captured(ctx).await?.response)
+    }
+
+    async fn execute_rf_impulse_captured(
+        &self,
+        ctx: &RfPromptContext,
+    ) -> Result<CapturedRfImpulse> {
         let prompt = build_rf_cavity_prompt(ctx);
-        let (raw, tokens) = self
+        let force_json_mime = ctx.envelope_format == EnvelopeFormat::HadronRfJson
+            || matches!(
+                ctx.role,
+                ModelRole::SpecArchitect | ModelRole::System4Architect
+            );
+        let out = self
             .complete_prompt_routed(
                 &ctx.model_id,
                 ctx.temperature,
@@ -1207,6 +1299,8 @@ impl LlmPort for MultiProviderLlmClient {
                     pool_name: ctx.pool_name.as_deref(),
                     max_output_tokens: ctx.max_output_tokens_override,
                     reasoning_effort: ctx.reasoning_effort.as_deref(),
+                    extra_body: (!ctx.extra_body.is_empty()).then_some(&ctx.extra_body),
+                    force_json_mime,
                 },
             )
             .await?;
@@ -1217,12 +1311,28 @@ impl LlmPort for MultiProviderLlmClient {
             _ => Some(ctx.owned_files.keys().cloned().collect()),
         };
 
-        parse_and_validate_rf_response(&raw, owned_filter.as_deref(), tokens)
+        let (response, envelope_used) = parse_and_validate_rf_response_with_envelope(
+            &out.text,
+            owned_filter.as_deref(),
+            ctx.envelope_format,
+            out.tokens,
+        )?;
+        let reasoning_chars = out
+            .thinking
+            .as_ref()
+            .map_or(0, |s| s.chars().count() as u32);
+        Ok(CapturedRfImpulse {
+            response,
+            raw_completion: out.text,
+            thinking: out.thinking,
+            reasoning_chars,
+            envelope_used,
+        })
     }
 
     async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict> {
         let prompt = build_coherence_prompt(req);
-        let (raw, tokens) = self
+        let out = self
             .complete_prompt_routed(
                 &req.model_id,
                 0.1,
@@ -1231,15 +1341,16 @@ impl LlmPort for MultiProviderLlmClient {
                     pool_name: req.pool_name.as_deref(),
                     max_output_tokens: req.max_output_tokens_override,
                     reasoning_effort: req.reasoning_effort.as_deref(),
+                    ..Default::default()
                 },
             )
             .await?;
-        parse_coherence_verdict(&raw, tokens)
+        parse_coherence_verdict(&out.text, out.tokens)
     }
 
     async fn arbitrate_system4(&self, req: &System4Request) -> Result<System4ArbitrationResponse> {
         let prompt = build_system4_arbitrator_prompt(req);
-        let (raw, tokens) = self
+        let out = self
             .complete_prompt_routed(
                 &req.model_id,
                 0.1,
@@ -1248,10 +1359,11 @@ impl LlmPort for MultiProviderLlmClient {
                     pool_name: req.pool_name.as_deref(),
                     max_output_tokens: req.max_output_tokens_override,
                     reasoning_effort: req.reasoning_effort.as_deref(),
+                    ..Default::default()
                 },
             )
             .await?;
-        parse_system4_verdict(&raw, &req.crate_rel_dir, tokens)
+        parse_system4_verdict(&out.text, &req.crate_rel_dir, out.tokens)
     }
 
     async fn plan_super_bunch(
@@ -1259,7 +1371,7 @@ impl LlmPort for MultiProviderLlmClient {
         req: &SuperBunchPlannerRequest,
     ) -> Result<SuperBunchPlannerResponse> {
         let prompt = build_super_bunch_planner_prompt(req);
-        let (raw, tokens) = self
+        let out = self
             .complete_prompt_routed(
                 &req.model_id,
                 0.1,
@@ -1268,10 +1380,11 @@ impl LlmPort for MultiProviderLlmClient {
                     pool_name: req.pool_name.as_deref(),
                     max_output_tokens: req.max_output_tokens_override,
                     reasoning_effort: req.reasoning_effort.as_deref(),
+                    ..Default::default()
                 },
             )
             .await?;
-        parse_super_bunch_planner_response(&raw, req.max_crates, tokens)
+        parse_super_bunch_planner_response(&out.text, req.max_crates, out.tokens)
     }
 
     async fn arbitrate_cross_crate_system4(
@@ -1279,7 +1392,7 @@ impl LlmPort for MultiProviderLlmClient {
         req: &CrossCrateSystem4Request,
     ) -> Result<CrossCrateSystem4Response> {
         let prompt = build_cross_crate_system4_prompt(req);
-        let (raw, tokens) = self
+        let out = self
             .complete_prompt_routed(
                 &req.model_id,
                 0.1,
@@ -1288,10 +1401,11 @@ impl LlmPort for MultiProviderLlmClient {
                     pool_name: req.pool_name.as_deref(),
                     max_output_tokens: req.max_output_tokens_override,
                     reasoning_effort: req.reasoning_effort.as_deref(),
+                    ..Default::default()
                 },
             )
             .await?;
-        parse_cross_crate_system4_verdict(&raw, &req.upstream_crate_rel_dir, tokens)
+        parse_cross_crate_system4_verdict(&out.text, &req.upstream_crate_rel_dir, out.tokens)
     }
 }
 
@@ -1333,6 +1447,13 @@ impl LlmPort for ScriptedMockLlmClient {
     }
 
     async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+        Ok(self.execute_rf_impulse_captured(ctx).await?.response)
+    }
+
+    async fn execute_rf_impulse_captured(
+        &self,
+        ctx: &RfPromptContext,
+    ) -> Result<CapturedRfImpulse> {
         let prompt = build_rf_cavity_prompt(ctx);
         self.recorded_prompts.lock().unwrap().push(prompt);
 
@@ -1349,7 +1470,22 @@ impl LlmPort for ScriptedMockLlmClient {
             _ => Some(ctx.owned_files.keys().cloned().collect()),
         };
 
-        parse_and_validate_rf_response(&raw, owned_filter.as_deref(), tokens)
+        let (_, inline_thought) = strip_leading_reasoning_slice(&raw);
+        let thinking = inline_thought.map(str::to_string);
+        let reasoning_chars = thinking.as_ref().map_or(0, |s| s.chars().count() as u32);
+        let (response, envelope_used) = parse_and_validate_rf_response_with_envelope(
+            &raw,
+            owned_filter.as_deref(),
+            ctx.envelope_format,
+            tokens,
+        )?;
+        Ok(CapturedRfImpulse {
+            response,
+            raw_completion: raw,
+            thinking,
+            reasoning_chars,
+            envelope_used,
+        })
     }
 
     async fn evaluate_coherence(&self, _req: &CoherenceRequest) -> Result<CoherenceVerdict> {

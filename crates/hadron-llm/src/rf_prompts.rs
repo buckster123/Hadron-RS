@@ -1,9 +1,10 @@
 use hadron_core::{
     BunchPlan, CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request,
-    CrossCrateSystem4Response, CrossCrateSystem4Verdict, FileMutation, HadronError, LanguageKind,
-    ModelRole, Polarity, Result, RfImpulseResponse, RfPromptContext, SuperBunchPlannerRequest,
-    SuperBunchPlannerResponse, System4ArbitrationResponse, System4Request, System4Verdict,
-    sanitize_clean_relative_path, validate_particle_deletion_path, validate_particle_mutation_path,
+    CrossCrateSystem4Response, CrossCrateSystem4Verdict, EnvelopeFormat, FileMutation, HadronError,
+    LanguageKind, ModelRole, Polarity, Result, RfImpulseResponse, RfPromptContext,
+    SuperBunchPlannerRequest, SuperBunchPlannerResponse, System4ArbitrationResponse,
+    System4Request, System4Verdict, parse_fenced_files_raw, sanitize_clean_relative_path,
+    validate_particle_deletion_path, validate_particle_mutation_path,
 };
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -630,8 +631,22 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             LanguageKind::Go => ("go", "Go"),
             LanguageKind::Rust => ("rs", "Rust"),
         };
-        user.push_str(&format!(
-            r#"
+        if ctx.envelope_format == EnvelopeFormat::FencedFiles {
+            user.push_str(&format!(
+                r#"
+## Required Fenced-Files Output Format (Zero JSON String Escaping — Obey Strictly!)
+Do NOT wrap your response in JSON. Emit headers and raw code blocks strictly in this exact format:
+### SUMMARY: Brief 1-sentence technical summary of mutation
+### CONTRACT_COMPLIANT: false
+### FILE: relative/owned/path.{example_ext}
+```{fence}
+// full valid {example_lang} file source (touch ONLY your Allowed Owned Mutation Scope!)
+```
+"#
+            ));
+        } else {
+            user.push_str(&format!(
+                r#"
 ## Required JSON Output Schema
 ```json
 {{
@@ -647,10 +662,32 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
 }}
 ```
 "#
-        ));
+            ));
+        }
     }
 
-    BuiltPrompt { system, user }
+    let final_system = if ctx.envelope_format == EnvelopeFormat::FencedFiles
+        && !matches!(
+            ctx.role,
+            ModelRole::SpecArchitect | ModelRole::System4Architect
+        ) {
+        system
+            .replace(
+                "Respond ONLY with a single valid JSON object.",
+                "Respond ONLY using the Required Fenced-Files Output Format (`### SUMMARY:` + `### FILE: <path>` blocks).",
+            )
+            .replace(
+                "Respond ONLY with a single JSON object.",
+                "Respond ONLY using the Required Fenced-Files Output Format (`### SUMMARY:` + `### FILE: <path>` blocks).",
+            )
+    } else {
+        system
+    };
+
+    BuiltPrompt {
+        system: final_system,
+        user,
+    }
 }
 
 fn build_typescript_system_prompt(
@@ -969,14 +1006,15 @@ pub fn strip_leading_reasoning_slice(raw: &str) -> (&str, Option<&str>) {
         }
 
         // Handle prompt-prefilled `<think>` chat templates (`vLLM` / `llama.cpp` Qwen3 / R1),
-        // where output begins directly with reasoning prose followed by `</think>\n{...}`.
+        // where output begins directly with reasoning prose followed by `</think>\n{...}` or `</think>\n### FILE:`.
         if !rest.starts_with('{')
             && !rest.starts_with('[')
             && !rest.starts_with("```")
+            && !rest.starts_with("### ")
             && let Some(close_idx) = find_ascii_case_insensitive(rest, "</think>")
         {
             let after_close = rest[close_idx + 8..].trim();
-            if after_close.contains('{') {
+            if after_close.contains('{') || after_close.contains("### ") {
                 let pre = rest[..close_idx].trim();
                 if !pre.is_empty() {
                     let s = pre.as_ptr() as usize - base_ptr;
@@ -1063,19 +1101,77 @@ pub fn sanitize_json_control_chars(input: &str) -> String {
     out
 }
 
-/// Parses an RF Cavity response and rejects unsafe or out-of-scope file edits before touching disk.
+/// Parses an RF Cavity response (supporting both `HadronRfJson` and `FencedFiles` with automatic
+/// fallback, `PF-03`) and rejects unsafe or out-of-scope file edits before touching disk.
 pub fn parse_and_validate_rf_response(
     raw: &str,
     allowed_owned_paths: Option<&[PathBuf]>,
     tokens_used: u32,
 ) -> Result<RfImpulseResponse> {
-    let json_slice = extract_json_payload(raw);
-    let env: WireRfEnvelope = match serde_json::from_str(json_slice) {
-        Ok(v) => v,
-        Err(_) => {
-            let cleaned = sanitize_json_control_chars(json_slice);
-            serde_json::from_str(&cleaned)
-                .map_err(|e| HadronError::Llm(format!("malformed RF Cavity JSON output: {e}")))?
+    let (resp, _) = parse_and_validate_rf_response_with_envelope(
+        raw,
+        allowed_owned_paths,
+        EnvelopeFormat::HadronRfJson,
+        tokens_used,
+    )?;
+    Ok(resp)
+}
+
+/// Envelope-aware RF response parser returning `(RfImpulseResponse, actual_envelope_used)` (`D25` / `PF-03`).
+pub fn parse_and_validate_rf_response_with_envelope(
+    raw: &str,
+    allowed_owned_paths: Option<&[PathBuf]>,
+    preferred: EnvelopeFormat,
+    tokens_used: u32,
+) -> Result<(RfImpulseResponse, EnvelopeFormat)> {
+    let (stripped, _) = strip_leading_reasoning_slice(raw);
+    let looks_fenced = stripped.starts_with("### ")
+        || (preferred == EnvelopeFormat::FencedFiles && stripped.contains("### FILE:"));
+
+    let parse_json = || -> std::result::Result<WireRfEnvelope, String> {
+        let json_slice = extract_json_payload(raw);
+        match serde_json::from_str::<WireRfEnvelope>(json_slice) {
+            Ok(v) => Ok(v),
+            Err(_) => {
+                let cleaned = sanitize_json_control_chars(json_slice);
+                serde_json::from_str::<WireRfEnvelope>(&cleaned).map_err(|e| e.to_string())
+            }
+        }
+    };
+    let parse_fenced = || -> Option<WireRfEnvelope> {
+        let f = parse_fenced_files_raw(stripped)?;
+        Some(WireRfEnvelope {
+            summary: f.summary,
+            files: f.files,
+            delete_files: f.delete_files,
+            bunch_plan: None,
+            applied_skill_id: f.applied_skill_id,
+            contract_amendment_requested: f.contract_amendment_requested,
+            contract_compliant: f.contract_compliant,
+        })
+    };
+
+    let (env, used_format) = if looks_fenced {
+        if let Some(v) = parse_fenced() {
+            (v, EnvelopeFormat::FencedFiles)
+        } else {
+            let v = parse_json().map_err(|e| {
+                HadronError::Llm(format!("malformed RF Cavity FencedFiles/JSON output: {e}"))
+            })?;
+            (v, EnvelopeFormat::HadronRfJson)
+        }
+    } else {
+        match parse_json() {
+            Ok(v) => (v, EnvelopeFormat::HadronRfJson),
+            Err(json_err) => {
+                if let Some(v) = parse_fenced() {
+                    (v, EnvelopeFormat::FencedFiles)
+                } else {
+                    return Err(HadronError::Llm(format!(
+                        "malformed RF Cavity JSON output: {json_err}"
+                    )));
+                }
+            }
         }
     };
 
@@ -1104,16 +1200,19 @@ pub fn parse_and_validate_rf_response(
         validated_deletes.push(clean_del);
     }
 
-    Ok(RfImpulseResponse {
-        summary: env.summary,
-        files: validated_files,
-        delete_files: validated_deletes,
-        bunch_plan: env.bunch_plan,
-        applied_skill_id: env.applied_skill_id,
-        contract_amendment_requested: env.contract_amendment_requested,
-        contract_compliant: env.contract_compliant,
-        tokens_used,
-    })
+    Ok((
+        RfImpulseResponse {
+            summary: env.summary,
+            files: validated_files,
+            delete_files: validated_deletes,
+            bunch_plan: env.bunch_plan,
+            applied_skill_id: env.applied_skill_id,
+            contract_amendment_requested: env.contract_amendment_requested,
+            contract_compliant: env.contract_compliant,
+            tokens_used,
+        },
+        used_format,
+    ))
 }
 
 fn maybe_prefix_crate_rel_dir(candidate: &Path, owned: &[PathBuf]) -> PathBuf {
@@ -1693,6 +1792,9 @@ mod go_prompt_tests {
             reasoning_effort: None,
             l5_it_context: None,
             l5_pt_directives: None,
+            extra_body: BTreeMap::new(),
+            active_num_loops: None,
+            envelope_format: EnvelopeFormat::HadronRfJson,
         }
     }
 

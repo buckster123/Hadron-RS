@@ -1,4 +1,5 @@
 use crate::config::{ModelRole, ProviderKind};
+use crate::distill::EnvelopeFormat;
 use crate::error::Result;
 use crate::model::{
     AstAuditReport, BetrayalFinding, BunchPlan, CollimatorReport, DetectorReport, FileMutation,
@@ -1296,6 +1297,15 @@ pub struct RfPromptContext {
     /// Language-firewalled Cortical Layer-5 `PT` Pyramidal-Tract Effector Directives (`PS`, `SPS`, `D24`).
     #[serde(default)]
     pub l5_pt_directives: Option<String>,
+    /// Optional provider-specific OpenAI-compatible JSON payload overrides (`D25`).
+    #[serde(default)]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
+    /// Active recurrent loop depth `k` selected for this impulse (`D25`).
+    #[serde(default)]
+    pub active_num_loops: Option<u32>,
+    /// Preferred RF completion envelope format (`HadronRfJson` default or `FencedFiles`, `PF-03`).
+    #[serde(default)]
+    pub envelope_format: EnvelopeFormat,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1311,6 +1321,21 @@ pub struct RfImpulseResponse {
     #[serde(default)]
     pub contract_compliant: bool,
     pub tokens_used: u32,
+}
+
+/// Extended RF Cavity completion carrying raw wire text, extracted reasoning trace, and
+/// active envelope format for opt-in `D25` RLVR trajectory harvesting (`--harvest`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CapturedRfImpulse {
+    pub response: RfImpulseResponse,
+    #[serde(default)]
+    pub raw_completion: String,
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub reasoning_chars: u32,
+    #[serde(default)]
+    pub envelope_used: EnvelopeFormat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1460,6 +1485,21 @@ pub trait LlmPort: Send + Sync {
     }
 
     async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse>;
+
+    /// Executes an RF impulse and returns raw wire completion + extracted reasoning metadata (`D25`).
+    /// Defaults to wrapping [`Self::execute_rf_impulse`] so existing mock adapters stay zero-boilerplate.
+    async fn execute_rf_impulse_captured(
+        &self,
+        ctx: &RfPromptContext,
+    ) -> Result<CapturedRfImpulse> {
+        let response = self.execute_rf_impulse(ctx).await?;
+        Ok(CapturedRfImpulse {
+            response,
+            envelope_used: ctx.envelope_format,
+            ..Default::default()
+        })
+    }
+
     async fn evaluate_coherence(&self, req: &CoherenceRequest) -> Result<CoherenceVerdict>;
 
     async fn arbitrate_system4(&self, _req: &System4Request) -> Result<System4ArbitrationResponse> {

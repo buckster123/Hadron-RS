@@ -1,3 +1,4 @@
+use crate::distill::DistillConfig;
 use crate::error::{HadronError, Result};
 use crate::topology::TopologyConfig;
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,9 @@ pub struct LlmPoolConfig {
     pub max_output_tokens: Option<u32>,
     pub max_rate_limit_wait_secs: Option<u64>,
     pub max_429_retries: Option<u32>,
+    /// Optional provider-specific JSON parameters merged into outgoing OpenAI-compatible requests (`D25`).
+    #[serde(default)]
+    pub extra_body: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for LlmPoolConfig {
@@ -119,6 +123,7 @@ impl Default for LlmPoolConfig {
             max_output_tokens: None,
             max_rate_limit_wait_secs: None,
             max_429_retries: None,
+            extra_body: BTreeMap::new(),
         }
     }
 }
@@ -164,6 +169,7 @@ pub struct HadronConfig {
     pub morphogens: MorphogenConfig,
     pub sandbox: SandboxConfig,
     pub workspace: WorkspaceConfig,
+    pub distill: DistillConfig,
 }
 
 impl Default for HadronConfig {
@@ -179,6 +185,7 @@ impl Default for HadronConfig {
             morphogens: MorphogenConfig::default(),
             sandbox: SandboxConfig::default(),
             workspace: WorkspaceConfig::default(),
+            distill: DistillConfig::default(),
         }
     }
 }
@@ -270,6 +277,7 @@ impl LlmConfig {
             max_output_tokens: Some(self.max_output_tokens),
             max_rate_limit_wait_secs: Some(self.max_rate_limit_wait_secs),
             max_429_retries: Some(self.max_429_retries),
+            extra_body: BTreeMap::new(),
         }
     }
 
@@ -839,6 +847,18 @@ impl HadronConfig {
                 _ => {}
             }
         }
+        if let Ok(v) = std::env::var("HADRON_DISTILL_ENABLED") {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => self.distill.enabled = true,
+                "0" | "false" | "no" | "off" => self.distill.enabled = false,
+                _ => {}
+            }
+        }
+        if let Ok(v) = std::env::var("HADRON_HARVEST_DIR")
+            && !v.trim().is_empty()
+        {
+            self.distill.harvest_dir = Some(PathBuf::from(v.trim()));
+        }
     }
 
     pub fn effective_cerebro_data_dir(&self) -> PathBuf {
@@ -855,6 +875,9 @@ impl HadronConfig {
         }
         if let Some(p) = &self.cerebro.data_dir {
             self.cerebro.data_dir = Some(expand_tilde(p));
+        }
+        if let Some(p) = &self.distill.harvest_dir {
+            self.distill.harvest_dir = Some(expand_tilde(p));
         }
     }
 }
