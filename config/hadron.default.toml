@@ -92,9 +92,9 @@ verify_ignition_models = true
 # pool = "local_npu"
 # model = "dory2-loopdraft:4b"
 # temperature = 0.6
-# max_output_tokens = 16384
+# max_output_tokens = 4096
 # envelope_format = "fenced_files"
-# effort_schedule = ["none", "low", "high"]
+# effort_schedule = ["none", "low"]
 # # loop_schedule = [1, 2, 4]
 # # extra_body = { top_p = 0.95, top_k = 50 }
 

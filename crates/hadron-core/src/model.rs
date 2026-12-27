@@ -507,6 +507,9 @@ pub struct Particle {
     /// Consecutive orbits failing on `active_failure_fingerprint` (`D18`).
     #[serde(default)]
     pub consecutive_fingerprint_failures: u32,
+    /// Total consecutive non-compiling `PS` orbits since last `K == 1.0` or Coulomb rescue (`D25` cross-fingerprint local ping-pong ceiling).
+    #[serde(default)]
+    pub consecutive_compile_failures: u32,
     /// Set when `VSM S2` detects an AST-hash limit cycle on `K < 1.0`, igniting Coulomb tunneling (`D18`).
     #[serde(default)]
     pub s2_oscillating: bool,
@@ -562,6 +565,7 @@ impl Particle {
             pending_s4_ruling: None,
             active_failure_fingerprint: None,
             consecutive_fingerprint_failures: 0,
+            consecutive_compile_failures: 0,
             s2_oscillating: false,
             coulomb_attempts_on_fingerprint: 0,
             current_element_tier: None,
