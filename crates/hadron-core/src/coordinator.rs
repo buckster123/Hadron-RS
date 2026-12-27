@@ -1379,6 +1379,8 @@ impl OrganismCoordinator {
                     });
                 }
 
+                let coulomb_upshift_available =
+                    reaction_plan.topology.coulomb_healer > selected_binding.tier;
                 prepared_inputs.push(PsOrbitInput {
                     particle: p.clone(),
                     energy_before,
@@ -1391,6 +1393,7 @@ impl OrganismCoordinator {
                     role,
                     binding: selected_binding,
                     coulomb_ignited,
+                    coulomb_upshift_available,
                     s4_binding_ruling,
                     repo_skeleton_summary: skeleton
                         .is_brownfield
@@ -2827,7 +2830,31 @@ impl OrganismCoordinator {
 
                 let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
                     Ok(v) => v,
-                    Err(e) if is_recoverable_rf_error(&e) => {
+                    Err(e)
+                        if classify_recoverable_rf_error(
+                            &e,
+                            healer_binding.locality,
+                            candidate_excited_binding.tier > ground_healer_binding.tier,
+                            sps_coulomb_ignited,
+                        )
+                        .is_some() =>
+                    {
+                        let force_coulomb = classify_recoverable_rf_error(
+                            &e,
+                            healer_binding.locality,
+                            candidate_excited_binding.tier > ground_healer_binding.tier,
+                            sps_coulomb_ignited,
+                        )
+                        .unwrap_or(false);
+                        if force_coulomb {
+                            self.emit(HadronEvent::AlgedonicAlert {
+                                run_id,
+                                severity: "warn".to_string(),
+                                message: format!(
+                                    "local SPS student `{model_id}` failed/stalled; arming Coulomb escalation: {e}"
+                                ),
+                            });
+                        }
                         if p.polarity == Polarity::Matter
                             && let Some(vault) = &harvest_vault
                         {
@@ -2857,6 +2884,13 @@ impl OrganismCoordinator {
                             let _ = vault.append_record(&bad_rec);
                         }
                         p.healer_attempts += 1;
+                        p.consecutive_fingerprint_failures = if force_coulomb {
+                            p.consecutive_fingerprint_failures
+                                .saturating_add(1)
+                                .max(effective_sps_coulomb)
+                        } else {
+                            p.consecutive_fingerprint_failures.saturating_add(1)
+                        };
                         p.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
                         let _ = pid.observe_orbit(true, 0.2);
                         continue;
@@ -3802,7 +3836,31 @@ impl OrganismCoordinator {
 
         let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
             Ok(v) => v,
-            Err(e) if is_recoverable_rf_error(&e) => {
+            Err(e)
+                if classify_recoverable_rf_error(
+                    &e,
+                    binding.locality,
+                    inp.coulomb_upshift_available,
+                    coulomb_ignited,
+                )
+                .is_some() =>
+            {
+                let force_coulomb_next = classify_recoverable_rf_error(
+                    &e,
+                    binding.locality,
+                    inp.coulomb_upshift_available,
+                    coulomb_ignited,
+                )
+                .unwrap_or(false);
+                if force_coulomb_next {
+                    self.emit(HadronEvent::AlgedonicAlert {
+                        run_id: particle.run_id,
+                        severity: "warn".to_string(),
+                        message: format!(
+                            "local PS student `{model_id}` failed/stalled; recording failed orbit and arming Coulomb escalation: {e}"
+                        ),
+                    });
+                }
                 let harvest_record =
                     if self.config.distill.enabled && particle.polarity == Polarity::Matter {
                         let is_own = matches!(
@@ -3829,6 +3887,7 @@ impl OrganismCoordinator {
                 return Ok(PsOrbitOutcome::RecoverableRfError {
                     diagnostic: rf_envelope_diagnostic(&e),
                     harvest_record,
+                    force_coulomb_next,
                 });
             }
             Err(e) => return Err(e),
@@ -3986,6 +4045,7 @@ impl OrganismCoordinator {
                 return Ok(PsOrbitOutcome::RecoverableRfError {
                     diagnostic: rf_envelope_diagnostic(&e),
                     harvest_record,
+                    force_coulomb_next: false,
                 });
             }
             return Err(e);
@@ -4116,9 +4176,31 @@ impl OrganismCoordinator {
         algedonic_alerts: &mut Vec<String>,
     ) -> (OrbitMorphogenImpulse, bool, Option<String>) {
         let (energy_before, is_quarantined, rf, col, candidate_owned_files) = match outcome {
-            PsOrbitOutcome::RecoverableRfError { diagnostic, .. } => {
+            PsOrbitOutcome::RecoverableRfError {
+                diagnostic,
+                force_coulomb_next,
+                ..
+            } => {
                 particle.energy.kinetic = 0.0;
                 particle.active_diagnostics = vec![diagnostic];
+                particle.consecutive_compile_failures =
+                    particle.consecutive_compile_failures.saturating_add(1);
+                if force_coulomb_next {
+                    particle.active_failure_fingerprint = Some("rf:local_pool_stall".to_string());
+                    particle.consecutive_fingerprint_failures = particle
+                        .consecutive_fingerprint_failures
+                        .saturating_add(1)
+                        .max(32);
+                } else {
+                    let fp = "rf:envelope_err".to_string();
+                    if particle.active_failure_fingerprint.as_deref() == Some(fp.as_str()) {
+                        particle.consecutive_fingerprint_failures += 1;
+                    } else {
+                        particle.active_failure_fingerprint = Some(fp);
+                        particle.consecutive_fingerprint_failures = 1;
+                        particle.coulomb_attempts_on_fingerprint = 0;
+                    }
+                }
                 let dir = pid.observe_orbit_wave(
                     particle.orbit_count,
                     true,
@@ -4326,13 +4408,16 @@ impl OrganismCoordinator {
         let s2_oscillation = matches!(cycle, CycleCheckOutcome::OscillationDetected { .. });
         let is_hard_failure = kinetic == 0.0 || has_betrayal || s2_oscillation;
 
-        // Orbit-scoped PS Coulomb tracker & immediate ground-state relaxation (`D18`):
+        // Orbit-scoped PS Coulomb tracker & immediate ground-state relaxation (`D18` & `D25`):
         if kinetic >= 1.0 && !has_betrayal {
             particle.active_failure_fingerprint = None;
             particle.consecutive_fingerprint_failures = 0;
+            particle.consecutive_compile_failures = 0;
             particle.s2_oscillating = false;
             particle.coulomb_attempts_on_fingerprint = 0;
         } else {
+            particle.consecutive_compile_failures =
+                particle.consecutive_compile_failures.saturating_add(1);
             let fp = compute_failure_fingerprint(&particle.active_diagnostics)
                 .unwrap_or_else(|| "ps:compile_err".to_string());
             if particle.active_failure_fingerprint.as_deref() == Some(fp.as_str()) {
@@ -5585,6 +5670,8 @@ impl OrganismCoordinator {
                     });
                 }
 
+                let coulomb_upshift_available =
+                    reaction_plan.topology.coulomb_healer > selected_binding.tier;
                 prepared_inputs.push(PsOrbitInput {
                     particle: p.clone(),
                     energy_before,
@@ -5600,6 +5687,7 @@ impl OrganismCoordinator {
                     role,
                     binding: selected_binding,
                     coulomb_ignited,
+                    coulomb_upshift_available,
                     s4_binding_ruling,
                     repo_skeleton_summary: skeleton
                         .is_brownfield
@@ -7902,6 +7990,7 @@ struct PsOrbitInput {
     role: ModelRole,
     binding: ResolvedTierBinding,
     coulomb_ignited: bool,
+    coulomb_upshift_available: bool,
     s4_binding_ruling: Option<String>,
     repo_skeleton_summary: Option<String>,
     upstream_delta_skeletons: Option<String>,
@@ -7935,39 +8024,53 @@ fn evaluate_ps_particle_tier_selection(
     let ground_binding = reaction_plan.binding_for_tier(ground_tier);
     let spin_len = ground_binding.spin_schedule_len();
     let effective_coulomb_threshold = reaction_plan.effective_coulomb_threshold(&ground_binding);
+    let is_local_student = ground_binding.locality == crate::config::EndpointLocality::Local;
+    let spin_streak = if is_local_student {
+        p.consecutive_fingerprint_failures
+            .max(p.consecutive_compile_failures)
+    } else {
+        p.consecutive_fingerprint_failures
+    };
     let mut spin_idx = if p.energy.kinetic >= 1.0 || spin_len == 0 {
         0
     } else {
-        (p.consecutive_fingerprint_failures as usize).min(spin_len - 1)
+        (spin_streak as usize).min(spin_len - 1)
     };
     let coulomb_upshift_available = reaction_plan.topology.coulomb_healer > ground_tier;
-    let coulomb_trigger =
-        if coulomb_upshift_available && p.orbit_count > 1 && p.energy.kinetic < 1.0 {
-            if p.s2_oscillating {
-                if spin_len > 1 && (p.consecutive_fingerprint_failures as usize) + 1 < spin_len {
-                    spin_idx = spin_len - 1;
-                    p.consecutive_fingerprint_failures = (spin_len - 1) as u32;
-                    None
-                } else {
-                    Some("S2 limit-cycle AST-hash oscillation".to_string())
-                }
-            } else if p.consecutive_fingerprint_failures >= effective_coulomb_threshold {
-                Some(format!(
-                    "{} consecutive PS failures on `{}`",
-                    p.consecutive_fingerprint_failures,
-                    p.active_failure_fingerprint
-                        .as_deref()
-                        .unwrap_or("ps:compile_err")
-                ))
-            } else {
+    let coulomb_trigger = if coulomb_upshift_available
+        && p.orbit_count > 1
+        && p.energy.kinetic < 1.0
+    {
+        if p.s2_oscillating {
+            if spin_len > 1 && (spin_streak as usize) + 1 < spin_len {
+                spin_idx = spin_len - 1;
+                p.consecutive_fingerprint_failures = (spin_len - 1) as u32;
                 None
+            } else {
+                Some("S2 limit-cycle AST-hash oscillation".to_string())
             }
-        } else if p.s2_oscillating && spin_len > 1 && p.energy.kinetic < 1.0 {
-            spin_idx = spin_len - 1;
-            None
+        } else if p.consecutive_fingerprint_failures >= effective_coulomb_threshold {
+            Some(format!(
+                "{} consecutive PS failures on `{}`",
+                p.consecutive_fingerprint_failures,
+                p.active_failure_fingerprint
+                    .as_deref()
+                    .unwrap_or("ps:compile_err")
+            ))
+        } else if is_local_student && p.consecutive_compile_failures > effective_coulomb_threshold {
+            Some(format!(
+                "{} consecutive non-compiling local PS orbits (cross-fingerprint ceiling)",
+                p.consecutive_compile_failures
+            ))
         } else {
             None
-        };
+        }
+    } else if p.s2_oscillating && spin_len > 1 && p.energy.kinetic < 1.0 {
+        spin_idx = spin_len - 1;
+        None
+    } else {
+        None
+    };
     let coulomb_ignited = coulomb_trigger.is_some();
     // `D18`: S3 downshift (`-> Hydrogen`) applies STRICTLY on compiling focus-polish orbits
     // (`K == 1.00 && F < min_focus`), never on broken or uncompiled particles!
@@ -7989,6 +8092,7 @@ fn evaluate_ps_particle_tier_selection(
     p.current_element_tier = Some(selected_binding.tier);
     if coulomb_ignited {
         p.coulomb_attempts_on_fingerprint += 1;
+        p.consecutive_compile_failures = 0;
     }
     (
         role,
@@ -8028,6 +8132,7 @@ enum PsOrbitOutcome {
     RecoverableRfError {
         diagnostic: StructuredDiagnostic,
         harvest_record: Option<Box<DistillRecord>>,
+        force_coulomb_next: bool,
     },
     Completed(Box<PsOrbitCompleted>),
 }
@@ -8251,6 +8356,31 @@ fn is_recoverable_rf_error(err: &HadronError) -> bool {
         HadronError::Llm(msg) => msg.starts_with("malformed RF Cavity"),
         _ => false,
     }
+}
+
+/// Classifies whether an RF Cavity failure is recoverable without aborting the run (`D25`).
+///
+/// Returns `Some(force_coulomb_next)`:
+/// - `Some(false)` for malformed envelopes or `owned_paths` violations (counts toward normal spin/Coulomb streak).
+/// - `Some(true)` when an `EndpointLocality::Local` student pool hits an SSE idle/ceiling timeout or local
+///   transport stall while a higher-Z cloud `coulomb_healer` (`Carbon⚡`) is available and not yet active.
+fn classify_recoverable_rf_error(
+    err: &HadronError,
+    locality: crate::config::EndpointLocality,
+    coulomb_upshift_available: bool,
+    coulomb_ignited: bool,
+) -> Option<bool> {
+    if is_recoverable_rf_error(err) {
+        return Some(false);
+    }
+    if matches!(err, HadronError::Llm(_))
+        && locality == crate::config::EndpointLocality::Local
+        && coulomb_upshift_available
+        && !coulomb_ignited
+    {
+        return Some(true);
+    }
+    None
 }
 
 fn rf_envelope_diagnostic(err: &HadronError) -> crate::model::StructuredDiagnostic {
@@ -11794,5 +11924,219 @@ mod tests {
         assert_eq!(stats.extracted_particles, 1);
         assert_eq!(stats.total_bundles, 1);
         assert!(stats.btsp_records >= 1);
+    }
+
+    #[tokio::test]
+    async fn d25_local_student_sse_stall_fails_over_to_coulomb_carbon_without_aborting_run() {
+        use crate::EnvelopeFormat;
+        use crate::config::{EndpointLocality, LlmPoolConfig};
+        use crate::distill_vault::load_harvest_corpus;
+        use crate::topology::{ElementBinding, ElementEndpointConfig};
+
+        struct LocalStallThenCarbonRescueLlm {
+            local_calls: std::sync::atomic::AtomicU32,
+            carbon_calls: std::sync::atomic::AtomicU32,
+        }
+
+        #[async_trait]
+        impl LlmPort for LocalStallThenCarbonRescueLlm {
+            async fn list_models(&self) -> Result<Vec<ModelDescriptor>> {
+                Ok(vec![
+                    ModelDescriptor {
+                        id: "dory2-loopdraft:4b".into(),
+                        display_name: None,
+                        provider: crate::ProviderKind::OpenAiCompat,
+                        owned_by: None,
+                    },
+                    ModelDescriptor {
+                        id: "gemini-helium".into(),
+                        display_name: None,
+                        provider: crate::ProviderKind::Gemini,
+                        owned_by: None,
+                    },
+                    ModelDescriptor {
+                        id: "gemini-4-carbon".into(),
+                        display_name: None,
+                        provider: crate::ProviderKind::Gemini,
+                        owned_by: None,
+                    },
+                ])
+            }
+
+            async fn list_pool_models(
+                &self,
+                _pool_name: Option<&str>,
+            ) -> Result<Vec<ModelDescriptor>> {
+                self.list_models().await
+            }
+
+            async fn execute_rf_impulse(&self, ctx: &RfPromptContext) -> Result<RfImpulseResponse> {
+                match ctx.role {
+                    ModelRole::SpecArchitect => Ok(RfImpulseResponse {
+                        summary: "Contract".into(),
+                        files: vec![
+                            FileMutation {
+                                path: PathBuf::from("src/lib.rs"),
+                                content: "pub mod impl_mod;\n".into(),
+                            },
+                            FileMutation {
+                                path: PathBuf::from("src/impl_mod.rs"),
+                                content: "pub fn f() -> u32 { todo!() }\n".into(),
+                            },
+                        ],
+                        delete_files: vec![],
+                        bunch_plan: Some(BunchPlan {
+                            goal_summary: "test".into(),
+                            contract_paths: vec![PathBuf::from("src/lib.rs")],
+                            modules: vec![PlannedModule {
+                                module_name: "impl_mod".into(),
+                                matter_paths: vec![PathBuf::from("src/impl_mod.rs")],
+                                antimatter_paths: vec![PathBuf::from("tests/adv.rs")],
+                                depends_on: vec![],
+                            }],
+                        }),
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 120,
+                    }),
+                    ModelRole::AntimatterFalsifier => Ok(RfImpulseResponse {
+                        summary: "Tests".into(),
+                        files: vec![FileMutation {
+                            path: PathBuf::from("tests/adv.rs"),
+                            content: "#[test]\nfn t() { assert_eq!(1, 1); }\n".into(),
+                        }],
+                        delete_files: vec![],
+                        bunch_plan: None,
+                        applied_skill_id: None,
+                        contract_amendment_requested: None,
+                        contract_compliant: false,
+                        tokens_used: 100,
+                    }),
+                    ModelRole::MatterCoder | ModelRole::Healer => {
+                        if ctx.model_id == "dory2-loopdraft:4b" {
+                            self.local_calls
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Err(HadronError::Llm(
+                                "OpenAI-compat SSE `dory2-loopdraft:4b` (pool 'local_npu') went idle for >180s (1854477 bytes received)"
+                                    .into(),
+                            ))
+                        } else {
+                            self.carbon_calls
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Ok(RfImpulseResponse {
+                                summary: "Carbon Coulomb rescue".into(),
+                                files: vec![FileMutation {
+                                    path: PathBuf::from("src/impl_mod.rs"),
+                                    content: "pub fn f() -> u32 { 42 } // HEALED_V2\n".into(),
+                                }],
+                                delete_files: vec![],
+                                bunch_plan: None,
+                                applied_skill_id: None,
+                                contract_amendment_requested: None,
+                                contract_compliant: false,
+                                tokens_used: 200,
+                            })
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+
+            async fn evaluate_coherence(
+                &self,
+                _req: &CoherenceRequest,
+            ) -> Result<CoherenceVerdict> {
+                Ok(CoherenceVerdict {
+                    coherence_score: 0.96,
+                    rationale: "Clean rescue".into(),
+                    tokens_used: 60,
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let harvest_dir = tmp.path().join("harvest");
+        let mut cfg = HadronConfig {
+            data_dir: tmp.path().join("data"),
+            ..Default::default()
+        };
+        cfg.llm.provider = crate::ProviderKind::Gemini;
+        cfg.llm.default_model = "gemini-helium".into();
+        cfg.llm.pools.insert(
+            "local_npu".into(),
+            LlmPoolConfig {
+                provider: crate::ProviderKind::OpenAiCompat,
+                base_url: "http://127.0.0.1:52625".into(),
+                api_key_env: None,
+                locality: Some(EndpointLocality::Local),
+                max_concurrent: Some(1),
+                default_temperature: Some(0.6),
+                max_output_tokens: Some(4096),
+                ..Default::default()
+            },
+        );
+        cfg.topology.default_reaction = "cno_cycle".into();
+        cfg.topology.elements.hydrogen = Some(ElementBinding::Detailed(ElementEndpointConfig {
+            pool: Some("local_npu".into()),
+            model: Some("dory2-loopdraft:4b".into()),
+            temperature: Some(0.6),
+            max_output_tokens: Some(4096),
+            reasoning_effort: None,
+            extra_body: BTreeMap::new(),
+            loop_schedule: Vec::new(),
+            loop_param: "num_loops".into(),
+            effort_schedule: vec!["none".into(), "low".into()],
+            envelope_format: EnvelopeFormat::FencedFiles,
+        }));
+        cfg.distill.enabled = true;
+        cfg.distill.harvest_dir = Some(harvest_dir.clone());
+
+        let llm = Arc::new(LocalStallThenCarbonRescueLlm {
+            local_calls: std::sync::atomic::AtomicU32::new(0),
+            carbon_calls: std::sync::atomic::AtomicU32::new(0),
+        });
+        let coord = OrganismCoordinator::new(
+            cfg,
+            Arc::new(SimMemory::default()),
+            Arc::new(CoulombOxygenSimSandbox),
+            llm.clone(),
+            Arc::new(BroadcastEventBus::default()),
+        );
+
+        let rep = coord
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Verify local SSE stall fails over to Carbon Coulomb".into(),
+                workspace_path: tmp.path().join("ws"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
+                focus_paths: Vec::new(),
+                reaction: Some("cno_cycle".into()),
+            })
+            .await
+            .expect("local SSE stall must fail over to Carbon Coulomb without aborting run");
+
+        assert!(rep.extracted);
+        assert_eq!(
+            llm.local_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "local stall must immediately arm Carbon Coulomb on the very next orbit"
+        );
+        assert!(llm.carbon_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+
+        let (records, bundles) = load_harvest_corpus(&harvest_dir).unwrap();
+        assert_eq!(
+            records.len(),
+            2,
+            "expected -0.80 local stall record + Carbon rescue record"
+        );
+        assert!((records[0].reward.raw_reward - (-0.80)).abs() < 1e-5);
+        assert!(records[1].coulomb_ignited);
+        assert!(records[1].compiled);
+        assert_eq!(bundles.len(), 1);
     }
 }
