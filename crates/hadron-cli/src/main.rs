@@ -1,6 +1,7 @@
 mod bench_cmd;
 mod digest_cmd;
 mod distill_cmd;
+mod distill_grade;
 mod leaderboard_cmd;
 
 use anyhow::{Context, Result, bail};
@@ -413,7 +414,7 @@ async fn main() -> Result<()> {
             apply_cli_harvest_flag(&mut cfg, harvest);
             bench_cmd::cmd_bench(&cfg, suite, out_dir, dry_run, json).await
         }
-        Commands::Distill { subcommand } => distill_cmd::cmd_distill(&cfg, subcommand),
+        Commands::Distill { subcommand } => distill_cmd::cmd_distill(&cfg, subcommand).await,
         #[cfg(feature = "viz")]
         Commands::Viz {
             workspace,

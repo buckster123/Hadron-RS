@@ -290,7 +290,7 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
   - `HadronEvent::RfImpulseCompleted` adds `#[serde(default)] active_num_loops: Option<u32>`, `active_reasoning_effort: Option<String>`, and `reasoning_chars: u32`.
 - **Smooth `RewardVector` & `hadron distill` CLI (`crates/hadron-core`, `crates/hadron-cli`)**:
   - `compute_rlvr_reward` maps `S3*` betrayals to `-1.00`, envelope/ownership violations to `-0.80`, sub-compilation errors/stubs smoothly across `[-0.55, -0.05]`, and post-compilation `kinetic + hygiene + stub_gated_luminosity + parity_bonus - loop_penalty` up to `+1.00`.
-  - `hadron distill export --format <sft-direct|sft-repair|dpo|grpo>`, `hadron distill stats`, and `hadron distill grade [--stdio-worker]` operate headlessly across all 4 polyglot drivers (`Rust`, `TypeScript`, `Python`, `Go`) under `Landlock` `CompatLevel::BestEffort`.
+  - `hadron distill export --format <sft-direct|sft-repair|dpo|grpo>`, `hadron distill stats`, and `hadron distill grade [--stdio-worker --workers <1..N>]` operate headlessly across all 4 polyglot drivers (`Rust`, `TypeScript`, `Python`, `Go`) under `Landlock` `CompatLevel::BestEffort` & `Sacred Stdio` (`GradeRequest { request_id?, bundle_path, completion, envelope?, num_loops? }` $\rightarrow$ `GradeResponse { request_id?, bundle_id, language, envelope_used?, reward, net_reward, vector, compiled, passed_tests, failed_tests, warnings, stub_fns, total_fns, betrayals, diagnostics, elapsed_ms, error? }`).
 
 ---
 

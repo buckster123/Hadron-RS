@@ -8,6 +8,7 @@
 use crate::config::{EndpointLocality, ModelRole};
 use crate::model::{
     BetrayalKind, FileMutation, HeadFileBaseline, LanguageKind, Polarity, RingKind,
+    StructuredDiagnostic,
 };
 use crate::topology::ElementTier;
 use crate::wavefront::CrateTargetKind;
@@ -452,6 +453,47 @@ pub struct RolloutBundleManifest {
     #[serde(default)]
     pub k_star: Option<u32>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Inbound NDJSON / CLI rollout evaluation request for `hadron distill grade` (`S49` / `D25`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GradeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<serde_json::Value>,
+    #[serde(alias = "bundle_dir", alias = "bundle")]
+    pub bundle_path: PathBuf,
+    pub completion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num_loops: Option<u32>,
+}
+
+/// Outbound JSON / NDJSON rollout evaluation score emitted by `hadron distill grade` (`S49` / `D25`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GradeResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<serde_json::Value>,
+    pub bundle_id: String,
+    pub language: LanguageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope_used: Option<EnvelopeFormat>,
+    pub reward: f32,
+    pub net_reward: f32,
+    pub vector: RewardVector,
+    pub compiled: bool,
+    pub passed_tests: u32,
+    pub failed_tests: u32,
+    pub warnings: u32,
+    pub stub_fns: usize,
+    pub total_fns: usize,
+    #[serde(default)]
+    pub betrayals: Vec<BetrayalKind>,
+    #[serde(default)]
+    pub diagnostics: Vec<StructuredDiagnostic>,
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Unvalidated raw parse output from [`parse_fenced_files_raw`] (`PF-03`).

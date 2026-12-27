@@ -44,9 +44,9 @@ pub use coordinator::{
 };
 pub use digest::{FleetDigest, IsotopeDigestRow, ReactionDigestRow, build_fleet_digest};
 pub use distill::{
-    DistillConfig, DistillRecord, EnvelopeFormat, ImpulseCapture, ParsedFencedEnvelope,
-    PromptSnapshot, RewardDisqualifier, RewardInput, RewardVector, RolloutBundleManifest,
-    compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
+    DistillConfig, DistillRecord, EnvelopeFormat, GradeRequest, GradeResponse, ImpulseCapture,
+    ParsedFencedEnvelope, PromptSnapshot, RewardDisqualifier, RewardInput, RewardVector,
+    RolloutBundleManifest, compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
     normalize_declarative_summary, parse_fenced_files_raw,
 };
 pub use distill_vault::{

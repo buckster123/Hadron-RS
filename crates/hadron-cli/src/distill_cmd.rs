@@ -1,4 +1,8 @@
-use anyhow::{Context, Result};
+use crate::distill_grade::{
+    CliGradeEnvelope, GradeSingleShotArgs, GradeWorkerArgs, run_grade_single_shot,
+    run_grade_stdio_worker,
+};
+use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use hadron_core::{
     DistillExportFormat, DistillExportOptions, DistillPriorityFilter, EnvelopeFormat, HadronConfig,
@@ -96,9 +100,39 @@ pub enum DistillCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Headlessly score candidate completions against sealed `D3` `RolloutBundle`s across `Rust`/`TS`/`Python`/`Go` (`S49` / `D25`)
+    Grade {
+        /// Path to `<harvest_dir>/bundles/<bundle_id>` (or `bundle.json`) for single-shot evaluation
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        /// Path to candidate completion file (or `-` to read completion from `stdin`) in single-shot mode
+        #[arg(long)]
+        completion: Option<PathBuf>,
+        /// Run as a persistent high-throughput NDJSON `stdin -> stdout` rollout grader daemon (`GRPO` mode)
+        #[arg(long)]
+        stdio_worker: bool,
+        /// Number of parallel isolated sandbox workers when `--stdio-worker` is active (`1..32`)
+        #[arg(long, default_value_t = 1)]
+        workers: usize,
+        /// Expected completion envelope (`auto`, `hadron-rf`, or `fenced-files`)
+        #[arg(long, value_enum, default_value = "auto")]
+        envelope: CliGradeEnvelope,
+        /// Optional recurrent-loop count `k` (`1..max_loops`) for single-shot compute-penalty scoring
+        #[arg(long)]
+        num_loops: Option<u32>,
+        /// Optional recurrent-loop compute penalty override $\lambda_{\text{loop}}$ (defaults to `[distill] loop_penalty_weight`)
+        #[arg(long)]
+        loop_penalty: Option<f32>,
+        /// Optional `request_id` echoed in single-shot JSON output
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Pretty-print single-shot JSON output (ignored in `--stdio-worker` NDJSON mode)
+        #[arg(long)]
+        pretty: bool,
+    },
 }
 
-pub fn cmd_distill(cfg: &HadronConfig, sub: DistillCommands) -> Result<()> {
+pub async fn cmd_distill(cfg: &HadronConfig, sub: DistillCommands) -> Result<()> {
     match sub {
         DistillCommands::Export {
             in_dir,
@@ -149,6 +183,57 @@ pub fn cmd_distill(cfg: &HadronConfig, sub: DistillCommands) -> Result<()> {
                 print!("{}", stats.to_markdown());
             }
             Ok(())
+        }
+        DistillCommands::Grade {
+            bundle,
+            completion,
+            stdio_worker,
+            workers,
+            envelope,
+            num_loops,
+            loop_penalty,
+            request_id,
+            pretty,
+        } => {
+            if stdio_worker {
+                if bundle.is_some() || completion.is_some() {
+                    bail!(
+                        "`--stdio-worker` reads NDJSON GradeRequest lines from stdin and cannot be combined with `--bundle` or `--completion`"
+                    );
+                }
+                return run_grade_stdio_worker(
+                    cfg,
+                    GradeWorkerArgs {
+                        workers,
+                        envelope,
+                        loop_penalty,
+                    },
+                )
+                .await;
+            }
+            let Some(bundle) = bundle else {
+                bail!(
+                    "single-shot `hadron distill grade` requires `--bundle <dir>` (or pass `--stdio-worker` for NDJSON streaming mode)"
+                );
+            };
+            let Some(completion) = completion else {
+                bail!(
+                    "single-shot `hadron distill grade` requires `--completion <path|->` (or pass `--stdio-worker` for NDJSON streaming mode)"
+                );
+            };
+            run_grade_single_shot(
+                cfg,
+                GradeSingleShotArgs {
+                    bundle,
+                    completion,
+                    envelope,
+                    num_loops,
+                    loop_penalty,
+                    request_id,
+                    pretty,
+                },
+            )
+            .await
         }
     }
 }
