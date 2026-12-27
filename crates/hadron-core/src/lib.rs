@@ -9,6 +9,7 @@ pub mod config;
 pub mod coordinator;
 pub mod digest;
 pub mod distill;
+pub mod distill_vault;
 pub mod dossier;
 pub mod error;
 pub mod flight;
@@ -47,6 +48,13 @@ pub use distill::{
     PromptSnapshot, RewardDisqualifier, RewardInput, RewardVector, RolloutBundleManifest,
     compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
     normalize_declarative_summary, parse_fenced_files_raw,
+};
+pub use distill_vault::{
+    BundleMaterializeRequest, DistillExportFormat, DistillExportOptions, DistillExportReport,
+    DistillPriorityFilter, DistillStatsReport, LanguageDistillStats, TrajectoryVault,
+    adapt_prompt_to_envelope, compute_distill_stats, distinctive_antimatter_probe_line,
+    export_distill_dataset, load_harvest_corpus, normalize_diag_tags_for_harvest,
+    render_assistant_envelope,
 };
 pub use dossier::{
     CerebroOpsSummary, CognitiveSubstrateSummary, ContractAmendmentEntry, ContractAmendmentSummary,

@@ -158,6 +158,13 @@ async fn mcp_stdio_handles_discover_lists_nine_tools_verifies_and_drives_async_s
     )
     .await;
     assert_eq!(st["result"]["isError"], false);
+    let st_payload: Value =
+        serde_json::from_str(st["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        st_payload["distill"]["enabled"],
+        json!(false),
+        "distill harvesting must report strictly opt-in (false) by default in hadron_status"
+    );
 
     // 5. hadron_collide_verify running real Landlock Collimator + Detector over MCP!
     let verify = rpc(

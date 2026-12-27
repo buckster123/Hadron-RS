@@ -1323,11 +1323,15 @@ pub struct RfImpulseResponse {
     pub tokens_used: u32,
 }
 
-/// Extended RF Cavity completion carrying raw wire text, extracted reasoning trace, and
-/// active envelope format for opt-in `D25` RLVR trajectory harvesting (`--harvest`).
+/// Extended RF Cavity completion carrying exact rendered prompt, raw wire text, extracted
+/// reasoning trace, and active envelope format for opt-in `D25` RLVR trajectory harvesting (`--harvest`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CapturedRfImpulse {
     pub response: RfImpulseResponse,
+    #[serde(default)]
+    pub prompt_system: String,
+    #[serde(default)]
+    pub prompt_user: String,
     #[serde(default)]
     pub raw_completion: String,
     #[serde(default)]
@@ -1493,8 +1497,44 @@ pub trait LlmPort: Send + Sync {
         ctx: &RfPromptContext,
     ) -> Result<CapturedRfImpulse> {
         let response = self.execute_rf_impulse(ctx).await?;
+        let prompt_system = format!(
+            "You are Hadron-RS {:?} (Polarity: {}, Language: {}, Ring: {}). Respond ONLY with a single JSON object.",
+            ctx.role,
+            ctx.polarity.as_str(),
+            ctx.language.as_str(),
+            ctx.ring.as_str()
+        );
+        let mut prompt_user = format!(
+            "## Task Goal\n{}\n\n## Module: `{}`\n",
+            ctx.task_goal, ctx.module_name
+        );
+        for (p, body) in &ctx.contract_files {
+            prompt_user.push_str(&format!("\n### `{}`\n```\n{}\n```\n", p.display(), body));
+        }
+        if !ctx.active_diagnostics.is_empty() {
+            prompt_user.push_str("\n## Active Diagnostics\n");
+            for d in ctx.active_diagnostics.iter().take(5) {
+                prompt_user.push_str(&format!(
+                    "- `{}` ({}:{}): {}\n",
+                    d.code.as_deref().unwrap_or("DIAG"),
+                    d.file.display(),
+                    d.line,
+                    d.message
+                ));
+            }
+        }
+        let raw_completion = serde_json::to_string(&serde_json::json!({
+            "summary": response.summary,
+            "contract_compliant": response.contract_compliant,
+            "delete_files": response.delete_files,
+            "files": response.files,
+        }))
+        .unwrap_or_default();
         Ok(CapturedRfImpulse {
             response,
+            prompt_system,
+            prompt_user,
+            raw_completion,
             envelope_used: ctx.envelope_format,
             ..Default::default()
         })

@@ -1,4 +1,10 @@
 use crate::config::{HadronConfig, ModelRole};
+use crate::distill::{
+    DistillRecord, ImpulseCapture, PromptSnapshot, RewardInput, compute_rlvr_reward,
+};
+use crate::distill_vault::{
+    BundleMaterializeRequest, TrajectoryVault, normalize_diag_tags_for_harvest,
+};
 use crate::error::{HadronError, Result};
 use crate::flight::FlightRecorderSink;
 use crate::immune::{
@@ -1244,6 +1250,25 @@ impl OrganismCoordinator {
             &[src_root_str.as_str(), tests_root_str.as_str()],
         );
 
+        // Opt-in `D25` RLVR Trajectory Vault (`None` when `[distill] enabled = false` and `--harvest` omitted)
+        let harvest_vault =
+            TrajectoryVault::open_if_enabled(&self.config, run_id, &req.workspace_path)?;
+        let initial_linac_files: BTreeMap<PathBuf, String> = if harvest_vault.is_some() {
+            let mut init = contract_files.clone();
+            for mp in beam_particles
+                .iter()
+                .filter(|p| p.polarity == Polarity::Matter)
+            {
+                for (k, v) in read_existing_files(&worktrees.matter_dir, &mp.owned_paths) {
+                    init.insert(k, v);
+                }
+            }
+            init
+        } else {
+            BTreeMap::new()
+        };
+        let mut orbit1_matter_prompts: BTreeMap<Uuid, PromptSnapshot> = BTreeMap::new();
+
         let mut ps_cleared = false;
         let mut mitosis_flags: HashMap<Uuid, bool> = HashMap::new();
         let mitosis_threshold = self.config.morphogens.mitosis_mass_threshold;
@@ -1418,7 +1443,23 @@ impl OrganismCoordinator {
             let mut impulses: HashMap<Uuid, OrbitMorphogenImpulse> = HashMap::new();
             let mut ps_gate_b_petitions: Vec<(Uuid, AmendmentPetition)> = Vec::new();
             for (pid_done, res) in wave_outcomes {
-                let outcome = res?;
+                let mut outcome = res?;
+                if let Some(vault) = &harvest_vault {
+                    let harvest_rec = match &mut outcome {
+                        PsOrbitOutcome::RecoverableRfError { harvest_record, .. } => {
+                            harvest_record.take().map(|b| *b)
+                        }
+                        PsOrbitOutcome::Completed(done) => done.harvest_record.take(),
+                    };
+                    if let Some(mut rec) = harvest_rec {
+                        rec.bunch_id = bunch_id;
+                        rec.task_id = vault.task_id_override().map(str::to_string);
+                        orbit1_matter_prompts
+                            .entry(pid_done)
+                            .or_insert_with(|| rec.prompt.clone());
+                        let _ = vault.append_record(&rec);
+                    }
+                }
                 let Some(p_idx) = beam_particles.iter().position(|p| p.id == pid_done) else {
                     continue;
                 };
@@ -1740,6 +1781,11 @@ impl OrganismCoordinator {
             }
             let mut all_p = vec![contract_particle];
             all_p.extend(beam_particles);
+            if req.target_ring == RingKind::Ps
+                && let Some(vault) = &harvest_vault
+            {
+                mark_extracted_particles_in_vault(vault, run_id, &worktrees.collider_dir, &all_p);
+            }
             if let Some(wf) = &wf_ctx {
                 let delta_files = snapshot_managed_tree_bytes(
                     &worktrees.collider_dir,
@@ -1800,6 +1846,49 @@ impl OrganismCoordinator {
 
         let mut sps_cleared = false;
         let mut pending_heal_audit: Option<PendingHealAudit> = None;
+        let mut pending_sps_harvest: Vec<PendingSpsHarvest> = Vec::new();
+        let mut harvest_bundle_ids: BTreeMap<Uuid, String> = BTreeMap::new();
+        let mut first_pass_sps_backpatched = false;
+        if let Some(vault) = &harvest_vault
+            && vault.export_bundles()
+        {
+            let all_anti_paths_init = collect_polarity_paths(&beam_particles, Polarity::Antimatter);
+            let total_anti_assertions: usize = beam_particles
+                .iter()
+                .filter(|p| p.polarity == Polarity::Antimatter && !p.is_fissioned())
+                .map(|p| p.baseline_assertions)
+                .sum();
+            let contract_path_list: Vec<PathBuf> = contract_files.keys().cloned().collect();
+            for mp in beam_particles
+                .iter()
+                .filter(|p| p.polarity == Polarity::Matter && !p.is_fissioned())
+            {
+                if let Some(student_prompt) = orbit1_matter_prompts.get(&mp.id).cloned()
+                    && let Ok(bid) = vault.materialize_rollout_bundle(&BundleMaterializeRequest {
+                        run_id,
+                        bunch_id,
+                        particle_id: mp.id,
+                        task_id: vault.task_id_override().map(str::to_string),
+                        task_goal: &req.task,
+                        package_name: pkg_scope.target_package.clone(),
+                        crate_rel_dir: &pkg_scope.crate_rel_dir,
+                        module_name: &mp.module_name,
+                        language: pkg_scope.language,
+                        target_kind: &pkg_scope.target_kind,
+                        owned_paths: &mp.owned_paths,
+                        contract_paths: &contract_path_list,
+                        antimatter_paths: &all_anti_paths_init,
+                        student_prompt,
+                        baseline_assertions: total_anti_assertions.max(1),
+                        head_files: &pkg_scope.head_files,
+                        antimatter_worktree_dir: &worktrees.antimatter_dir,
+                        initial_contract_and_stub_files: &initial_linac_files,
+                    })
+                {
+                    harvest_bundle_ids.insert(mp.id, bid);
+                }
+            }
+        }
         let mut escalate_antimatter_roots: Vec<String> = Vec::new();
         let mut last_matter_petition: Option<AmendmentPetition> = None;
         let mut sps_heal_waves_used: u32 = 0;
@@ -1888,6 +1977,25 @@ impl OrganismCoordinator {
                 && det.passed
                 && luminosity >= self.config.rings.sps.min_luminosity;
 
+            if !first_pass_sps_backpatched {
+                first_pass_sps_backpatched = true;
+                if let Some(vault) = &harvest_vault {
+                    let matter_pids: std::collections::BTreeSet<Uuid> = beam_particles
+                        .iter()
+                        .filter(|p| p.polarity == Polarity::Matter && !p.is_fissioned())
+                        .map(|p| p.id)
+                        .collect();
+                    let _ = vault.backpatch_first_pass_sps_detector(
+                        run_id,
+                        &matter_pids,
+                        &det,
+                        &harvest_bundle_ids,
+                    );
+                }
+            }
+
+            let mut wave_btsp_observed = false;
+            let mut wave_jepa_z_observed: Option<f32> = None;
             // Stage 4 Immune Remodeling & Bidirectional `cerebellum_v1` RPE supervision (`D24`)!
             if let Some(audit) = pending_heal_audit.take() {
                 let derived_sources: Vec<String> = audit
@@ -1970,6 +2078,10 @@ impl OrganismCoordinator {
                     cortex.step_mem_ids.push(anom.id.clone());
                 }
 
+                if let Some(anom) = &remodel.anomaly_outcome {
+                    wave_btsp_observed = anom.btsp_plateau;
+                    wave_jepa_z_observed = anom.jepa_surprise_z;
+                }
                 if !collision_passed
                     || remodel
                         .anomaly_outcome
@@ -2037,6 +2149,91 @@ impl OrganismCoordinator {
                         audit.summary
                     ),
                 });
+            }
+
+            if let Some(vault) = &harvest_vault
+                && !pending_sps_harvest.is_empty()
+            {
+                let betrayals_vec: Vec<crate::model::BetrayalKind> = col
+                    .ast_audit
+                    .betrayals
+                    .iter()
+                    .map(|b| b.kind.clone())
+                    .collect();
+                for pend in pending_sps_harvest.drain(..) {
+                    let p_audit = self
+                        .sandbox
+                        .audit_paths(
+                            &worktrees.matter_dir,
+                            &pend.owned_paths,
+                            Polarity::Matter,
+                            0,
+                        )
+                        .unwrap_or_else(|_| col.ast_audit.clone());
+                    let p_betrayals: Vec<crate::model::BetrayalKind> =
+                        if p_audit.betrayals.is_empty() {
+                            betrayals_vec.clone()
+                        } else {
+                            p_audit.betrayals.iter().map(|b| b.kind.clone()).collect()
+                        };
+                    let reward = compute_rlvr_reward(&RewardInput {
+                        envelope_valid: true,
+                        ownership_valid: true,
+                        betrayals: p_betrayals.clone(),
+                        compiled: col.compiled,
+                        error_count: col.error_count,
+                        warning_count: col.warning_count,
+                        stub_fns: p_audit.stub_fn_count,
+                        total_fns: p_audit.total_fn_count.max(1),
+                        passed_tests: det.passed_tests,
+                        failed_tests: det.failed_tests,
+                        orbits_used: pend.orbit.max(1),
+                        num_loops: pend.capture.active_num_loops,
+                        max_loops: vault.max_loops(),
+                        loop_penalty_weight: vault.loop_penalty_weight(),
+                    });
+                    let rec = DistillRecord {
+                        record_id: Uuid::new_v4(),
+                        run_id,
+                        bunch_id,
+                        particle_id: pend.particle_id,
+                        bundle_id: harvest_bundle_ids.get(&pend.particle_id).cloned(),
+                        task_id: vault.task_id_override().map(str::to_string),
+                        task_goal: req.task.clone(),
+                        package_name: pkg_scope.target_package.clone(),
+                        module_name: pend.module_name,
+                        language: pkg_scope.language,
+                        ring: RingKind::Sps,
+                        orbit: pend.orbit,
+                        role: ModelRole::Healer,
+                        polarity: Polarity::Matter,
+                        element_tier: pend.element_tier,
+                        model_id: pend.model_id,
+                        pool_name: pend.pool_name,
+                        locality: pend.locality,
+                        coulomb_ignited: pend.coulomb_ignited,
+                        prompt: pend.prompt,
+                        capture: pend.capture,
+                        compiled: col.compiled,
+                        error_count: col.error_count,
+                        warning_count: col.warning_count,
+                        passed_tests: det.passed_tests,
+                        failed_tests: det.failed_tests,
+                        total_tests: det.total_tests,
+                        stub_fns: p_audit.stub_fn_count,
+                        total_fns: p_audit.total_fn_count,
+                        betrayals: p_betrayals,
+                        diag_codes: pend.diag_codes,
+                        btsp_plateau: pend.recalled_btsp || wave_btsp_observed,
+                        jepa_surprise_z: wave_jepa_z_observed,
+                        cerebellum_rpe: pend.recalled_rpe,
+                        reward,
+                        terminal_extracted: false,
+                        final_extracted_files: None,
+                        timestamp: Utc::now(),
+                    };
+                    let _ = vault.append_record(&rec);
+                }
             }
 
             let _ = pid.observe_orbit(!collision_passed, 0.2);
@@ -2631,6 +2828,34 @@ impl OrganismCoordinator {
                 let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
                     Ok(v) => v,
                     Err(e) if is_recoverable_rf_error(&e) => {
+                        if p.polarity == Polarity::Matter
+                            && let Some(vault) = &harvest_vault
+                        {
+                            let is_own = matches!(
+                                e,
+                                HadronError::OwnershipViolation { .. } | HadronError::UnsafePath(_)
+                            );
+                            let bad_rec = build_failed_envelope_distill_record(
+                                vault,
+                                run_id,
+                                bunch_id,
+                                p.id,
+                                harvest_bundle_ids.get(&p.id).cloned(),
+                                p.orbit_count,
+                                RingKind::Sps,
+                                ModelRole::Healer,
+                                healer_tier,
+                                &model_id,
+                                healer_binding.pool_name.clone(),
+                                healer_binding.locality,
+                                sps_coulomb_ignited,
+                                &ctx,
+                                !is_own,
+                                is_own,
+                                &e.to_string(),
+                            );
+                            let _ = vault.append_record(&bad_rec);
+                        }
                         p.healer_attempts += 1;
                         p.active_diagnostics = vec![rf_envelope_diagnostic(&e)];
                         let _ = pid.observe_orbit(true, 0.2);
@@ -2638,6 +2863,48 @@ impl OrganismCoordinator {
                     }
                     Err(e) => return Err(e),
                 };
+                if p.polarity == Polarity::Matter && harvest_vault.is_some() {
+                    let prompt_snap = PromptSnapshot::new(
+                        captured.prompt_system.clone(),
+                        captured.prompt_user.clone(),
+                        ctx.contract_files.clone(),
+                        ctx.owned_files.clone(),
+                    );
+                    let cap = ImpulseCapture {
+                        raw_completion: captured.raw_completion.clone(),
+                        thinking: captured.thinking.clone(),
+                        reasoning_chars: captured.reasoning_chars,
+                        summary: captured.response.summary.clone(),
+                        files: captured.response.files.clone(),
+                        delete_files: captured.response.delete_files.clone(),
+                        contract_compliant: captured.response.contract_compliant,
+                        envelope_used: captured.envelope_used,
+                        tokens_used: captured.response.tokens_used,
+                        active_num_loops: ctx.active_num_loops,
+                        active_reasoning_effort: ctx.reasoning_effort.clone(),
+                    };
+                    let recalled_btsp = ctx.recalled_memories.iter().any(|m| m.btsp_plateau);
+                    let recalled_rpe = ctx.recalled_memories.iter().find_map(|m| m.last_rpe);
+                    pending_sps_harvest.push(PendingSpsHarvest {
+                        particle_id: p.id,
+                        module_name: p.module_name.clone(),
+                        owned_paths: p.owned_paths.clone(),
+                        orbit: p.orbit_count,
+                        element_tier: healer_tier,
+                        model_id: model_id.clone(),
+                        pool_name: healer_binding.pool_name.clone(),
+                        locality: healer_binding.locality,
+                        coulomb_ignited: sps_coulomb_ignited,
+                        prompt: prompt_snap,
+                        capture: cap,
+                        diag_codes: normalize_diag_tags_for_harvest(
+                            pkg_scope.language,
+                            &ctx.active_diagnostics,
+                        ),
+                        recalled_btsp,
+                        recalled_rpe,
+                    });
+                }
                 let rf = captured.response;
                 total_tokens += u64::from(rf.tokens_used);
                 self.emit(HadronEvent::RfImpulseCompleted {
@@ -3380,6 +3647,9 @@ impl OrganismCoordinator {
 
         let mut all_p = vec![contract_particle];
         all_p.extend(beam_particles);
+        if lhc_extracted && let Some(vault) = &harvest_vault {
+            mark_extracted_particles_in_vault(vault, run_id, &worktrees.collider_dir, &all_p);
+        }
 
         self.finalize_run(
             &req,
@@ -3533,13 +3803,67 @@ impl OrganismCoordinator {
         let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
             Ok(v) => v,
             Err(e) if is_recoverable_rf_error(&e) => {
+                let harvest_record =
+                    if self.config.distill.enabled && particle.polarity == Polarity::Matter {
+                        let is_own = matches!(
+                            e,
+                            HadronError::OwnershipViolation { .. } | HadronError::UnsafePath(_)
+                        );
+                        Some(Box::new(build_ps_failed_envelope_record(
+                            &self.config,
+                            particle,
+                            role,
+                            element_tier,
+                            &model_id,
+                            binding.pool_name.clone(),
+                            binding.locality,
+                            coulomb_ignited,
+                            &ctx,
+                            !is_own,
+                            is_own,
+                            &e.to_string(),
+                        )))
+                    } else {
+                        None
+                    };
                 return Ok(PsOrbitOutcome::RecoverableRfError {
                     diagnostic: rf_envelope_diagnostic(&e),
+                    harvest_record,
                 });
             }
             Err(e) => return Err(e),
         };
+        let harvest_prompt_opt =
+            (self.config.distill.enabled && particle.polarity == Polarity::Matter).then(|| {
+                (
+                    PromptSnapshot::new(
+                        captured.prompt_system.clone(),
+                        captured.prompt_user.clone(),
+                        ctx.contract_files.clone(),
+                        ctx.owned_files.clone(),
+                    ),
+                    ImpulseCapture {
+                        raw_completion: captured.raw_completion.clone(),
+                        thinking: captured.thinking.clone(),
+                        reasoning_chars: captured.reasoning_chars,
+                        summary: captured.response.summary.clone(),
+                        files: captured.response.files.clone(),
+                        delete_files: captured.response.delete_files.clone(),
+                        contract_compliant: captured.response.contract_compliant,
+                        envelope_used: captured.envelope_used,
+                        tokens_used: captured.response.tokens_used,
+                        active_num_loops: ctx.active_num_loops,
+                        active_reasoning_effort: ctx.reasoning_effort.clone(),
+                    },
+                    normalize_diag_tags_for_harvest(pkg_scope.language, &ctx.active_diagnostics),
+                    ctx.recalled_memories.iter().any(|m| m.btsp_plateau),
+                    ctx.recalled_memories.iter().find_map(|m| m.last_rpe),
+                )
+            });
         let rf = captured.response;
+        let ps_pool_name = binding.pool_name.clone();
+        let ps_locality = binding.locality;
+        let ps_model_id = model_id.clone();
         self.emit(HadronEvent::RfImpulseCompleted {
             run_id: particle.run_id,
             ring: RingKind::Ps,
@@ -3611,8 +3935,57 @@ impl OrganismCoordinator {
         {
             let _ = std::fs::remove_dir_all(&overlay_dir);
             if is_recoverable_rf_error(&e) {
+                let harvest_record =
+                    harvest_prompt_opt.map(|(prompt, capture, diag_codes, btsp, rpe)| {
+                        let reward = compute_rlvr_reward(&RewardInput {
+                            envelope_valid: true,
+                            ownership_valid: false,
+                            ..Default::default()
+                        });
+                        Box::new(DistillRecord {
+                            record_id: Uuid::new_v4(),
+                            run_id: particle.run_id,
+                            bunch_id: particle.bunch_id,
+                            particle_id: particle.id,
+                            bundle_id: None,
+                            task_id: self.config.distill.task_id_override.clone(),
+                            task_goal: task_goal.to_string(),
+                            package_name: pkg_scope.target_package.clone(),
+                            module_name: particle.module_name.clone(),
+                            language: pkg_scope.language,
+                            ring: RingKind::Ps,
+                            orbit: particle.orbit_count,
+                            role,
+                            polarity: Polarity::Matter,
+                            element_tier,
+                            model_id: ps_model_id.clone(),
+                            pool_name: ps_pool_name.clone(),
+                            locality: ps_locality,
+                            coulomb_ignited,
+                            prompt,
+                            capture,
+                            compiled: false,
+                            error_count: 1,
+                            warning_count: 0,
+                            passed_tests: 0,
+                            failed_tests: 0,
+                            total_tests: 0,
+                            stub_fns: 0,
+                            total_fns: 0,
+                            betrayals: Vec::new(),
+                            diag_codes,
+                            btsp_plateau: btsp,
+                            jepa_surprise_z: None,
+                            cerebellum_rpe: rpe,
+                            reward,
+                            terminal_extracted: false,
+                            final_extracted_files: None,
+                            timestamp: Utc::now(),
+                        })
+                    });
                 return Ok(PsOrbitOutcome::RecoverableRfError {
                     diagnostic: rf_envelope_diagnostic(&e),
+                    harvest_record,
                 });
             }
             return Err(e);
@@ -3653,12 +4026,78 @@ impl OrganismCoordinator {
             &col,
         );
 
+        let harvest_record = harvest_prompt_opt.map(|(prompt, capture, diag_codes, btsp, rpe)| {
+            let betrayals: Vec<crate::model::BetrayalKind> = col
+                .ast_audit
+                .betrayals
+                .iter()
+                .map(|b| b.kind.clone())
+                .collect();
+            let reward = compute_rlvr_reward(&RewardInput {
+                envelope_valid: true,
+                ownership_valid: true,
+                betrayals: betrayals.clone(),
+                compiled: col.compiled,
+                error_count: col.error_count,
+                warning_count: col.warning_count,
+                stub_fns: col.ast_audit.stub_fn_count,
+                total_fns: col.ast_audit.total_fn_count.max(1),
+                passed_tests: 0,
+                failed_tests: 0,
+                orbits_used: particle.orbit_count.max(1),
+                num_loops: capture.active_num_loops,
+                max_loops: self.config.distill.max_loops,
+                loop_penalty_weight: self.config.distill.loop_penalty_weight,
+            });
+            DistillRecord {
+                record_id: Uuid::new_v4(),
+                run_id: particle.run_id,
+                bunch_id: particle.bunch_id,
+                particle_id: particle.id,
+                bundle_id: None,
+                task_id: self.config.distill.task_id_override.clone(),
+                task_goal: task_goal.to_string(),
+                package_name: pkg_scope.target_package.clone(),
+                module_name: particle.module_name.clone(),
+                language: pkg_scope.language,
+                ring: RingKind::Ps,
+                orbit: particle.orbit_count,
+                role,
+                polarity: Polarity::Matter,
+                element_tier,
+                model_id: ps_model_id,
+                pool_name: ps_pool_name,
+                locality: ps_locality,
+                coulomb_ignited,
+                prompt,
+                capture,
+                compiled: col.compiled,
+                error_count: col.error_count,
+                warning_count: col.warning_count,
+                passed_tests: 0,
+                failed_tests: 0,
+                total_tests: 0,
+                stub_fns: col.ast_audit.stub_fn_count,
+                total_fns: col.ast_audit.total_fn_count,
+                betrayals,
+                diag_codes,
+                btsp_plateau: btsp,
+                jepa_surprise_z: None,
+                cerebellum_rpe: rpe,
+                reward,
+                terminal_extracted: false,
+                final_extracted_files: None,
+                timestamp: Utc::now(),
+            }
+        });
+
         Ok(PsOrbitOutcome::Completed(Box::new(PsOrbitCompleted {
             energy_before: inp.energy_before,
             is_quarantined: inp.is_quarantined,
             rf,
             col,
             candidate_owned_files,
+            harvest_record,
         })))
     }
 
@@ -3677,7 +4116,7 @@ impl OrganismCoordinator {
         algedonic_alerts: &mut Vec<String>,
     ) -> (OrbitMorphogenImpulse, bool, Option<String>) {
         let (energy_before, is_quarantined, rf, col, candidate_owned_files) = match outcome {
-            PsOrbitOutcome::RecoverableRfError { diagnostic } => {
+            PsOrbitOutcome::RecoverableRfError { diagnostic, .. } => {
                 particle.energy.kinetic = 0.0;
                 particle.active_diagnostics = vec![diagnostic];
                 let dir = pid.observe_orbit_wave(
@@ -5956,6 +6395,18 @@ impl OrganismCoordinator {
         }
 
         let extracted_diff = if extracted {
+            if let Ok(Some(vault)) =
+                TrajectoryVault::open_if_enabled(&self.config, run_id, &effective_root)
+            {
+                for stage in completed_stages.values() {
+                    mark_extracted_particles_in_vault(
+                        &vault,
+                        run_id,
+                        &master_wt.collider_dir,
+                        &stage.particles,
+                    );
+                }
+            }
             Some(
                 self.sandbox
                     .extract_verified_diff(
@@ -7547,17 +7998,236 @@ fn evaluate_ps_particle_tier_selection(
     )
 }
 
+struct PendingSpsHarvest {
+    particle_id: Uuid,
+    module_name: String,
+    owned_paths: Vec<PathBuf>,
+    orbit: u32,
+    element_tier: ElementTier,
+    model_id: String,
+    pool_name: Option<String>,
+    locality: crate::config::EndpointLocality,
+    coulomb_ignited: bool,
+    prompt: PromptSnapshot,
+    capture: ImpulseCapture,
+    diag_codes: Vec<String>,
+    recalled_btsp: bool,
+    recalled_rpe: Option<f32>,
+}
+
 struct PsOrbitCompleted {
     energy_before: EnergyVector,
     is_quarantined: bool,
     rf: RfImpulseResponse,
     col: CollimatorReport,
     candidate_owned_files: BTreeMap<PathBuf, String>,
+    harvest_record: Option<DistillRecord>,
 }
 
 enum PsOrbitOutcome {
-    RecoverableRfError { diagnostic: StructuredDiagnostic },
+    RecoverableRfError {
+        diagnostic: StructuredDiagnostic,
+        harvest_record: Option<Box<DistillRecord>>,
+    },
     Completed(Box<PsOrbitCompleted>),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_ps_failed_envelope_record(
+    cfg: &HadronConfig,
+    particle: &Particle,
+    role: ModelRole,
+    element_tier: ElementTier,
+    model_id: &str,
+    pool_name: Option<String>,
+    locality: crate::config::EndpointLocality,
+    coulomb_ignited: bool,
+    ctx: &RfPromptContext,
+    invalid_envelope: bool,
+    ownership_violation: bool,
+    err_msg: &str,
+) -> DistillRecord {
+    let reward = compute_rlvr_reward(&RewardInput {
+        envelope_valid: !invalid_envelope,
+        ownership_valid: !ownership_violation,
+        ..Default::default()
+    });
+    let prompt = PromptSnapshot::new(
+        format!(
+            "Role={role:?} Polarity=matter Language={}",
+            ctx.language.as_str()
+        ),
+        format!(
+            "## Task Goal\n{}\n## Module: `{}`",
+            ctx.task_goal, ctx.module_name
+        ),
+        ctx.contract_files.clone(),
+        ctx.owned_files.clone(),
+    );
+    DistillRecord {
+        record_id: Uuid::new_v4(),
+        run_id: particle.run_id,
+        bunch_id: particle.bunch_id,
+        particle_id: particle.id,
+        bundle_id: None,
+        task_id: cfg.distill.task_id_override.clone(),
+        task_goal: ctx.task_goal.clone(),
+        package_name: ctx.target_package.clone(),
+        module_name: particle.module_name.clone(),
+        language: ctx.language,
+        ring: RingKind::Ps,
+        orbit: particle.orbit_count,
+        role,
+        polarity: Polarity::Matter,
+        element_tier,
+        model_id: model_id.to_string(),
+        pool_name,
+        locality,
+        coulomb_ignited,
+        prompt,
+        capture: ImpulseCapture {
+            raw_completion: err_msg.to_string(),
+            summary: err_msg.to_string(),
+            envelope_used: ctx.envelope_format,
+            active_num_loops: ctx.active_num_loops,
+            active_reasoning_effort: ctx.reasoning_effort.clone(),
+            ..Default::default()
+        },
+        compiled: false,
+        error_count: 1,
+        warning_count: 0,
+        passed_tests: 0,
+        failed_tests: 0,
+        total_tests: 0,
+        stub_fns: 0,
+        total_fns: 0,
+        betrayals: Vec::new(),
+        diag_codes: normalize_diag_tags_for_harvest(ctx.language, &ctx.active_diagnostics),
+        btsp_plateau: ctx.recalled_memories.iter().any(|m| m.btsp_plateau),
+        jepa_surprise_z: None,
+        cerebellum_rpe: ctx.recalled_memories.iter().find_map(|m| m.last_rpe),
+        reward,
+        terminal_extracted: false,
+        final_extracted_files: None,
+        timestamp: Utc::now(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_failed_envelope_distill_record(
+    vault: &TrajectoryVault,
+    run_id: Uuid,
+    bunch_id: Uuid,
+    particle_id: Uuid,
+    bundle_id: Option<String>,
+    orbit: u32,
+    ring: RingKind,
+    role: ModelRole,
+    element_tier: ElementTier,
+    model_id: &str,
+    pool_name: Option<String>,
+    locality: crate::config::EndpointLocality,
+    coulomb_ignited: bool,
+    ctx: &RfPromptContext,
+    invalid_envelope: bool,
+    ownership_violation: bool,
+    err_msg: &str,
+) -> DistillRecord {
+    let reward = compute_rlvr_reward(&RewardInput {
+        envelope_valid: !invalid_envelope,
+        ownership_valid: !ownership_violation,
+        ..Default::default()
+    });
+    let prompt = PromptSnapshot::new(
+        format!(
+            "Role={role:?} Polarity=matter Language={}",
+            ctx.language.as_str()
+        ),
+        format!(
+            "## Task Goal\n{}\n## Module: `{}`",
+            ctx.task_goal, ctx.module_name
+        ),
+        ctx.contract_files.clone(),
+        ctx.owned_files.clone(),
+    );
+    DistillRecord {
+        record_id: Uuid::new_v4(),
+        run_id,
+        bunch_id,
+        particle_id,
+        bundle_id,
+        task_id: vault.task_id_override().map(str::to_string),
+        task_goal: ctx.task_goal.clone(),
+        package_name: ctx.target_package.clone(),
+        module_name: ctx.module_name.clone(),
+        language: ctx.language,
+        ring,
+        orbit,
+        role,
+        polarity: Polarity::Matter,
+        element_tier,
+        model_id: model_id.to_string(),
+        pool_name,
+        locality,
+        coulomb_ignited,
+        prompt,
+        capture: ImpulseCapture {
+            raw_completion: err_msg.to_string(),
+            summary: err_msg.to_string(),
+            envelope_used: ctx.envelope_format,
+            active_num_loops: ctx.active_num_loops,
+            active_reasoning_effort: ctx.reasoning_effort.clone(),
+            ..Default::default()
+        },
+        compiled: false,
+        error_count: 1,
+        warning_count: 0,
+        passed_tests: 0,
+        failed_tests: 0,
+        total_tests: 0,
+        stub_fns: 0,
+        total_fns: 0,
+        betrayals: Vec::new(),
+        diag_codes: normalize_diag_tags_for_harvest(ctx.language, &ctx.active_diagnostics),
+        btsp_plateau: ctx.recalled_memories.iter().any(|m| m.btsp_plateau),
+        jepa_surprise_z: None,
+        cerebellum_rpe: ctx.recalled_memories.iter().find_map(|m| m.last_rpe),
+        reward,
+        terminal_extracted: false,
+        final_extracted_files: None,
+        timestamp: Utc::now(),
+    }
+}
+
+fn mark_extracted_particles_in_vault(
+    vault: &TrajectoryVault,
+    run_id: Uuid,
+    collider_dir: &Path,
+    particles: &[Particle],
+) {
+    let mut final_by_particle: BTreeMap<Uuid, Vec<FileMutation>> = BTreeMap::new();
+    for p in particles
+        .iter()
+        .filter(|p| p.polarity == Polarity::Matter && !p.is_fissioned())
+    {
+        let files_map = read_existing_files(collider_dir, &p.owned_paths);
+        let mutations: Vec<FileMutation> = files_map
+            .into_iter()
+            .map(|(path, content)| FileMutation { path, content })
+            .collect();
+        if !mutations.is_empty() {
+            final_by_particle.insert(p.id, mutations);
+        }
+    }
+    if final_by_particle.is_empty() {
+        return;
+    }
+    let _ = vault.update_records_for_run(run_id, |rec| {
+        if let Some(files) = final_by_particle.get(&rec.particle_id) {
+            rec.terminal_extracted = true;
+            rec.final_extracted_files = Some(files.clone());
+        }
+    });
 }
 
 fn is_particle_ps_ready(p: &Particle, min_focus: f32, mitosis_threshold: f32) -> bool {
@@ -11036,5 +11706,93 @@ mod tests {
                 (None, None),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn d25_opt_in_harvest_vault_records_ps_and_sps_trajectories_btsp_and_d3_rollout_bundle() {
+        use crate::distill::EnvelopeFormat;
+        use crate::distill_vault::{
+            DistillExportFormat, DistillExportOptions, DistillPriorityFilter,
+            compute_distill_stats, export_distill_dataset, load_harvest_corpus,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let harvest_dir = tmp.path().join("harvest_vault");
+        let mut cfg = HadronConfig {
+            data_dir: tmp.path().join("hadron_data"),
+            ..Default::default()
+        };
+        cfg.distill.enabled = true;
+        cfg.distill.harvest_dir = Some(harvest_dir.clone());
+
+        let memory = Arc::new(D24CortexSimMemory::default());
+        let sandbox = Arc::new(SimSandbox);
+        let llm = Arc::new(D24TwoStepHealerSimLlm::default());
+        let bus = Arc::new(BroadcastEventBus::default());
+
+        let coord = OrganismCoordinator::new(cfg, memory, sandbox, llm, bus);
+        let rep = coord
+            .inject_and_run(RunRequest {
+                run_id: None,
+                task: "Build saturating u32 adder and harvest RLVR trajectory".into(),
+                workspace_path: tmp.path().join("ws"),
+                target_ring: RingKind::Lhc,
+                apply_on_extract: false,
+                target_package: None,
+                target_packages: Vec::new(),
+                wavefront_auto: false,
+                focus_paths: Vec::new(),
+                reaction: None,
+            })
+            .await
+            .unwrap();
+        assert!(rep.extracted);
+
+        let (records, bundles) = load_harvest_corpus(&harvest_dir).unwrap();
+        assert_eq!(
+            records.len(),
+            3,
+            "expected 1 PS Matter impulse + 2 SPS Matter Healer impulses in harvest.jsonl"
+        );
+        assert!(records.iter().all(|r| r.polarity == Polarity::Matter));
+        assert!(records.iter().all(|r| r.terminal_extracted));
+        assert!(records.iter().any(|r| r.btsp_plateau));
+        assert!(
+            records.last().unwrap().reward.raw_reward > records[0].reward.raw_reward,
+            "winning SPS repair must score strictly higher than initial buggy draft"
+        );
+        assert_eq!(bundles.len(), 1, "expected 1 D3-sealed RolloutBundle");
+        let (bundle_dir, manifest) = &bundles[0];
+        assert!(bundle_dir.join("base_workspace").is_dir());
+        assert!(bundle_dir.join("antimatter_overlay").is_dir());
+        assert!(!manifest.student_prompt.user.contains("adversarial"));
+
+        // Export all 4 schemas and verify non-empty valid JSONL!
+        for (fmt, fname) in [
+            (DistillExportFormat::SftDirect, "sft_direct.jsonl"),
+            (DistillExportFormat::SftRepair, "sft_repair.jsonl"),
+            (DistillExportFormat::Dpo, "dpo.jsonl"),
+            (DistillExportFormat::Grpo, "grpo.jsonl"),
+        ] {
+            let out_p = tmp.path().join(fname);
+            let er = export_distill_dataset(&DistillExportOptions {
+                in_dir: harvest_dir.clone(),
+                out_file: out_p.clone(),
+                format: fmt,
+                envelope: EnvelopeFormat::FencedFiles,
+                priority_filter: DistillPriorityFilter::All,
+                min_dpo_margin: 0.15,
+            })
+            .unwrap();
+            assert!(
+                er.exported_rows >= 1,
+                "expected >= 1 exported row for {fmt:?}, got 0"
+            );
+        }
+
+        let stats = compute_distill_stats(&harvest_dir).unwrap();
+        assert_eq!(stats.extracted_particles, 1);
+        assert_eq!(stats.total_bundles, 1);
+        assert!(stats.btsp_records >= 1);
     }
 }
