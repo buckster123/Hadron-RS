@@ -78,6 +78,9 @@ pub struct DistillConfig {
     pub max_loops: u32,
     /// Whether active harvesting also materializes sealed `D3`-isolated GRPO `RolloutBundle`s.
     pub export_bundles: bool,
+    /// Optional explicit benchmark `task_id` injected by `hadron bench` (`D25` `k_star` grouping).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id_override: Option<String>,
 }
 
 impl Default for DistillConfig {
@@ -90,6 +93,7 @@ impl Default for DistillConfig {
             loop_penalty_weight: 0.0,
             max_loops: 4,
             export_bundles: true,
+            task_id_override: None,
         }
     }
 }

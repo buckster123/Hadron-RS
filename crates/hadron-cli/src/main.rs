@@ -1,5 +1,6 @@
 mod bench_cmd;
 mod digest_cmd;
+mod distill_cmd;
 mod leaderboard_cmd;
 
 use anyhow::{Context, Result, bail};
@@ -139,6 +140,9 @@ enum Commands {
         /// When `--tui` is set, automatically exit the HUD as soon as extraction/dump finishes
         #[arg(long)]
         auto_exit_tui: bool,
+        /// Opt-in `D25` RLVR trajectory & `RolloutBundle` harvesting (`--harvest` or `--harvest <dir>`)
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        harvest: Option<String>,
     },
     /// Attach out-of-process to the live 4-pane Ratatui Synchrotron HUD or replay a recorded flight
     Top {
@@ -239,6 +243,14 @@ enum Commands {
         /// Emit pretty-printed JSON to stdout instead of Markdown
         #[arg(long)]
         json: bool,
+        /// Opt-in `D25` RLVR trajectory & `RolloutBundle` harvesting across all benchmark trials (`--harvest` or `--harvest <dir>`)
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        harvest: Option<String>,
+    },
+    /// Export harvested RLVR trajectories (`sft-direct`, `sft-repair`, `dpo`, `grpo`) or inspect vault stats (`D25`)
+    Distill {
+        #[command(subcommand)]
+        subcommand: distill_cmd::DistillCommands,
     },
     /// Launch the 3D WebGPU/WebGL2 Synchrotron Collider Observatory (`127.0.0.1:7520`) or export headless `.svg`/`.png` frames (`D20`)
     #[cfg(feature = "viz")]
@@ -313,6 +325,7 @@ async fn main() -> Result<()> {
             mass_ceiling_loc,
             tui,
             auto_exit_tui,
+            harvest,
         } => {
             if let Some(m) = model.filter(|s| !s.trim().is_empty()) {
                 cfg.llm.default_model = m;
@@ -323,6 +336,7 @@ async fn main() -> Result<()> {
             if let Some(loc) = mass_ceiling_loc {
                 cfg.morphogens.mass_ceiling_loc = loc.max(20);
             }
+            apply_cli_harvest_flag(&mut cfg, harvest);
             cmd_run(
                 cfg,
                 task,
@@ -394,7 +408,12 @@ async fn main() -> Result<()> {
             out_dir,
             dry_run,
             json,
-        } => bench_cmd::cmd_bench(&cfg, suite, out_dir, dry_run, json).await,
+            harvest,
+        } => {
+            apply_cli_harvest_flag(&mut cfg, harvest);
+            bench_cmd::cmd_bench(&cfg, suite, out_dir, dry_run, json).await
+        }
+        Commands::Distill { subcommand } => distill_cmd::cmd_distill(&cfg, subcommand),
         #[cfg(feature = "viz")]
         Commands::Viz {
             workspace,
@@ -411,6 +430,18 @@ async fn main() -> Result<()> {
                 &cfg, workspace, run, seq, elapsed_ms, dump_svg, dump_png, &bind, token, open,
             )
             .await
+        }
+    }
+}
+
+fn apply_cli_harvest_flag(cfg: &mut HadronConfig, harvest: Option<String>) {
+    if let Some(raw) = harvest {
+        cfg.distill.enabled = true;
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            cfg.distill.harvest_dir = Some(hadron_core::config::expand_tilde(
+                std::path::Path::new(trimmed),
+            ));
         }
     }
 }
@@ -619,6 +650,28 @@ async fn cmd_doctor(cfg: &HadronConfig) -> Result<()> {
         cfg.llm.api_key_env,
         key_status
     );
+    if cfg.distill.enabled {
+        let dir_note = cfg
+            .distill
+            .harvest_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<workspace>/.hadron/runs/<run_id>/harvest".to_string());
+        println!(
+            "  {} {:<14} ENABLED -> {} (envelope={} bundles={})",
+            "✓".green(),
+            "distill-rlvr",
+            dir_note,
+            cfg.distill.default_envelope.as_str(),
+            cfg.distill.export_bundles
+        );
+    } else {
+        println!(
+            "  {} {:<14} off (opt-in via `--harvest [<dir>]` or `[distill] enabled = true`)",
+            "•".cyan(),
+            "distill-rlvr"
+        );
+    }
     for (pool_name, pool_cfg) in &cfg.llm.pools {
         let pool_key_label = pool_cfg
             .api_key_env

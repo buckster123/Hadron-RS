@@ -1323,6 +1323,8 @@ impl LlmPort for MultiProviderLlmClient {
             .map_or(0, |s| s.chars().count() as u32);
         Ok(CapturedRfImpulse {
             response,
+            prompt_system: prompt.system,
+            prompt_user: prompt.user,
             raw_completion: out.text,
             thinking: out.thinking,
             reasoning_chars,
@@ -1455,6 +1457,8 @@ impl LlmPort for ScriptedMockLlmClient {
         ctx: &RfPromptContext,
     ) -> Result<CapturedRfImpulse> {
         let prompt = build_rf_cavity_prompt(ctx);
+        let prompt_system = prompt.system.clone();
+        let prompt_user = prompt.user.clone();
         self.recorded_prompts.lock().unwrap().push(prompt);
 
         let (raw, tokens) = self
@@ -1481,6 +1485,8 @@ impl LlmPort for ScriptedMockLlmClient {
         )?;
         Ok(CapturedRfImpulse {
             response,
+            prompt_system,
+            prompt_user,
             raw_completion: raw,
             thinking,
             reasoning_chars,

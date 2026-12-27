@@ -426,6 +426,20 @@ impl BenchSuiteSpec {
             if let Some(allow_downshift) = cell.allow_tier_downshift {
                 cell_cfg.llm.allow_tier_downshift = allow_downshift;
             }
+            if base_cfg.distill.enabled {
+                cell_cfg.distill.enabled = true;
+                if cell_cfg.distill.harvest_dir.is_none() {
+                    cell_cfg.distill.harvest_dir = Some(
+                        base_cfg
+                            .distill
+                            .harvest_dir
+                            .clone()
+                            .unwrap_or_else(|| abs_out_dir.join("harvest")),
+                    );
+                }
+            } else if cell_cfg.distill.enabled && cell_cfg.distill.harvest_dir.is_none() {
+                cell_cfg.distill.harvest_dir = Some(abs_out_dir.join("harvest"));
+            }
 
             let pools = reachable_reaction_pools(
                 &cell_cfg.llm,
@@ -468,6 +482,9 @@ impl BenchSuiteSpec {
                         }
                         if let Some(ceil) = task.mass_ceiling_loc {
                             trial_cfg.morphogens.mass_ceiling_loc = ceil.max(120);
+                        }
+                        if trial_cfg.distill.enabled {
+                            trial_cfg.distill.task_id_override = Some(task.id.clone());
                         }
 
                         planned.push(PlannedBenchTrial {
@@ -522,6 +539,9 @@ impl BenchSuiteSpec {
                         }
                         if let Some(ceil) = task.mass_ceiling_loc {
                             trial_cfg.morphogens.mass_ceiling_loc = ceil.max(120);
+                        }
+                        if trial_cfg.distill.enabled {
+                            trial_cfg.distill.task_id_override = Some(task.id.clone());
                         }
 
                         planned.push(PlannedBenchTrial {

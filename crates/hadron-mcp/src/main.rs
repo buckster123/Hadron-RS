@@ -303,6 +303,19 @@ fn parse_focus_paths(args: &Value) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+fn apply_mcp_harvest_override(cfg: &mut HadronConfig, args: &Value) {
+    if let Some(hdir) = args["harvest_dir"].as_str().map(str::trim) {
+        if !hdir.is_empty() {
+            cfg.distill.enabled = true;
+            if !hdir.eq_ignore_ascii_case("auto") {
+                cfg.distill.harvest_dir = Some(hadron_core::config::expand_tilde(Path::new(hdir)));
+            }
+        }
+    } else if args["harvest"].as_bool() == Some(true) {
+        cfg.distill.enabled = true;
+    }
+}
+
 fn parse_reaction(args: &Value) -> Option<String> {
     args["reaction"]
         .as_str()
@@ -434,6 +447,7 @@ async fn launch_async_job(
     if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
         cfg.morphogens.mass_ceiling_loc = (ceiling as usize).max(20);
     }
+    apply_mcp_harvest_override(&mut cfg, args);
 
     let run_id = Uuid::new_v4();
     let workspace_path = PathBuf::from(ws);
@@ -522,6 +536,7 @@ async fn handle_accelerate(
     if let Some(ceiling) = args["mass_ceiling_loc"].as_u64() {
         cfg.morphogens.mass_ceiling_loc = (ceiling as usize).max(20);
     }
+    apply_mcp_harvest_override(&mut cfg, args);
 
     let (coord, bus) = match build_coordinator_for_job(&cfg) {
         Ok(pair) => pair,
@@ -1039,6 +1054,12 @@ fn handle_status(state: &ServerState, id: &Value, args: &Value) -> Value {
                 "data_dir": state.config.data_dir,
                 "run_count": snaps.len(),
                 "latest_run": snaps.first(),
+                "distill": {
+                    "enabled": state.config.distill.enabled,
+                    "harvest_dir": state.config.distill.harvest_dir,
+                    "default_envelope": state.config.distill.default_envelope,
+                    "export_bundles": state.config.distill.export_bundles,
+                }
             }),
         ),
         Err(e) => tool_err(id, e.to_string()),
@@ -1224,6 +1245,7 @@ fn advertised_tools() -> Value {
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
                     "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" },
+                    "harvest_dir": { "type": "string", "description": "Optional opt-in directory for D25 RLVR trajectory & RolloutBundle harvesting (pass \"auto\" for .hadron/runs/<run_id>/harvest)" },
                     "wait": { "type": "boolean", "description": "Stream progress and wait for completion (default true)" }
                 },
                 "required": ["task", "workspace_path"]
@@ -1244,7 +1266,8 @@ fn advertised_tools() -> Value {
                     "reaction": { "type": "string", "description": "Optional nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)" },
                     "target_ring": { "type": "string", "enum": ["linac", "ps", "sps", "lhc"] },
                     "apply_on_extract": { "type": "boolean" },
-                    "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" }
+                    "mass_ceiling_loc": { "type": "integer", "description": "Optional single-file LOC ceiling before Stage-1 Subtree Cytokinesis unlocks (default 600)" },
+                    "harvest_dir": { "type": "string", "description": "Optional opt-in directory for D25 RLVR trajectory & RolloutBundle harvesting (pass \"auto\" for .hadron/runs/<run_id>/harvest)" }
                 },
                 "required": ["task", "workspace_path"]
             }
