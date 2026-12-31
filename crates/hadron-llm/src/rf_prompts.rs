@@ -1795,6 +1795,8 @@ mod go_prompt_tests {
             extra_body: BTreeMap::new(),
             active_num_loops: None,
             envelope_format: EnvelopeFormat::HadronRfJson,
+            max_think_chars: None,
+            gotcha_reflex: None,
         }
     }
 

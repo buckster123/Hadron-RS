@@ -164,6 +164,10 @@ pub struct ElementEndpointConfig {
     /// Optional per-orbit `reasoning_effort` escalation schedule (e.g. `["none", "low", "high"]`, `PF-01`).
     #[serde(default)]
     pub effort_schedule: Vec<String>,
+    /// Optional `<think>` UTF-8 byte ceiling (`0` = unlimited; `None` defaults to `1,400` on `Local`
+    /// `OpenAiCompat` pools whenever `reasoning_effort != "none"`, `D25.1`).
+    #[serde(default)]
+    pub max_think_chars: Option<u32>,
     /// Preferred wire envelope format for RF Cavity code mutations (`"hadron_rf"` | `"fenced_files"`, `PF-03`).
     #[serde(default)]
     pub envelope_format: EnvelopeFormat,
@@ -181,6 +185,7 @@ impl Default for ElementEndpointConfig {
             loop_schedule: Vec::new(),
             loop_param: default_loop_param(),
             effort_schedule: Vec::new(),
+            max_think_chars: None,
             envelope_format: EnvelopeFormat::HadronRfJson,
         }
     }
@@ -232,6 +237,13 @@ impl ElementBinding {
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| !v.is_empty()),
+        }
+    }
+
+    pub fn max_think_chars(&self) -> Option<u32> {
+        match self {
+            Self::Slug(_) => None,
+            Self::Detailed(d) => d.max_think_chars,
         }
     }
 
@@ -550,12 +562,45 @@ pub struct ResolvedTierBinding {
     #[serde(default)]
     pub effort_schedule: Vec<String>,
     #[serde(default)]
+    pub max_think_chars: Option<u32>,
+    #[serde(default)]
     pub envelope_format: EnvelopeFormat,
     #[serde(default)]
     pub active_num_loops: Option<u32>,
 }
 
+/// Returns `true` when `reasoning_effort` enables an explicit CoT `<think>` budget (`"low"`, `"medium"`, `"high"`).
+#[must_use]
+pub fn reasoning_effort_is_active(effort: Option<&str>) -> bool {
+    effort.map(str::trim).is_some_and(|e| {
+        !e.is_empty() && !matches!(e.to_ascii_lowercase().as_str(), "none" | "off" | "0")
+    })
+}
+
 impl ResolvedTierBinding {
+    /// Effective `<think>` byte ceiling for the active spin state (`D25.1`):
+    /// - `None` whenever `reasoning_effort` is unset or `"none"` (`Orbit 1` fast direct-code baseline).
+    /// - `None` when `max_think_chars == Some(0)` (explicitly unlimited).
+    /// - `Some(n)` when explicitly configured to `n > 0`.
+    /// - `Some(1_400)` (`DEFAULT_LOCAL_MAX_THINK_CHARS`) by default on `EndpointLocality::Local`
+    ///   `ProviderKind::OpenAiCompat` repair orbits (`reasoning_effort != "none"`).
+    #[must_use]
+    pub fn effective_max_think_chars(&self) -> Option<u32> {
+        if !reasoning_effort_is_active(self.reasoning_effort.as_deref()) {
+            return None;
+        }
+        match self.max_think_chars {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None if self.locality == EndpointLocality::Local
+                && self.provider == ProviderKind::OpenAiCompat =>
+            {
+                Some(crate::distill::DEFAULT_LOCAL_MAX_THINK_CHARS)
+            }
+            None => None,
+        }
+    }
+
     /// Total number of configured local spin steps (`max(loop_schedule.len(), effort_schedule.len())`, `PF-01`/`PF-02`).
     pub fn spin_schedule_len(&self) -> usize {
         self.loop_schedule.len().max(self.effort_schedule.len())
@@ -647,6 +692,7 @@ impl ResolvedReactionPlan {
             loop_schedule: Vec::new(),
             loop_param: default_loop_param(),
             effort_schedule: Vec::new(),
+            max_think_chars: None,
             envelope_format: EnvelopeFormat::HadronRfJson,
             active_num_loops: None,
         }
@@ -937,6 +983,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
             loop_schedule,
             loop_param,
             effort_schedule,
+            max_think_chars: binding_cfg.and_then(ElementBinding::max_think_chars),
             envelope_format,
             active_num_loops: None,
         }
@@ -988,6 +1035,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
                 loop_schedule: Vec::new(),
                 loop_param: default_loop_param(),
                 effort_schedule: Vec::new(),
+                max_think_chars: None,
                 envelope_format: EnvelopeFormat::HadronRfJson,
                 active_num_loops: None,
             },
@@ -1523,5 +1571,72 @@ mod tests {
             resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn d25_1_local_student_effort_schedule_disarms_orbit1_and_caps_orbit2_think_at_1400() {
+        use crate::config::HadronConfig;
+
+        let toml_src = r#"
+            [llm]
+            provider = "gemini"
+            base_url = "https://generativelanguage.googleapis.com/v1beta"
+            api_key_env = "GEMINI_API_KEY"
+            default_model = "gemini-helium"
+
+            [llm.pools.local_npu]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:52625/v1"
+            locality = "local"
+            max_concurrent = 1
+
+            [topology]
+            default_reaction = "cno_cycle"
+
+            [topology.elements.hydrogen]
+            pool = "local_npu"
+            model = "dory2-loopdraft:4b"
+            temperature = 0.6
+            max_output_tokens = 4096
+            envelope_format = "fenced_files"
+            effort_schedule = ["none", "low"]
+        "#;
+        let cfg = HadronConfig::from_toml_str(toml_src).unwrap();
+        let mut catalogs = BTreeMap::new();
+        catalogs.insert(None, live_gemini_fixture());
+        catalogs.insert(
+            Some("local_npu".to_string()),
+            vec![ModelDescriptor {
+                id: "dory2-loopdraft:4b".to_string(),
+                display_name: None,
+                provider: ProviderKind::OpenAiCompat,
+                owned_by: Some("flm".to_string()),
+            }],
+        );
+        let plan =
+            resolve_and_validate_multi_pool_reaction_plan(&cfg.llm, &cfg.topology, None, &catalogs)
+                .unwrap();
+        let ground = plan.select_role_binding(ModelRole::MatterCoder, false, false, false);
+
+        // Orbit 1 (`spin_idx = 0`): `effort = "none"` -> zero `<think>` ceiling (`None`).
+        let orb1 = ground.with_spin_index(0);
+        assert_eq!(orb1.reasoning_effort.as_deref(), Some("none"));
+        assert_eq!(orb1.effective_max_think_chars(), None);
+
+        // Orbit 2+ repair (`spin_idx = 1`): `effort = "low"` -> auto-armed `1,400`-char ceiling!
+        let orb2 = ground.with_spin_index(1);
+        assert_eq!(orb2.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(orb2.effective_max_think_chars(), Some(1_400));
+
+        // Explicit custom ceiling (`800`) and explicit disable (`0`) survive spin transitions.
+        let mut custom = ground.clone();
+        custom.max_think_chars = Some(800);
+        assert_eq!(custom.with_spin_index(0).effective_max_think_chars(), None);
+        assert_eq!(
+            custom.with_spin_index(1).effective_max_think_chars(),
+            Some(800)
+        );
+        custom.max_think_chars = Some(0);
+        assert_eq!(custom.with_spin_index(1).effective_max_think_chars(), None);
     }
 }

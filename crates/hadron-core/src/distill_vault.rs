@@ -5,8 +5,8 @@
 
 use crate::config::HadronConfig;
 use crate::distill::{
-    DistillRecord, EnvelopeFormat, PromptSnapshot, RewardInput, RolloutBundleManifest,
-    compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
+    DistillRecord, EnvelopeFormat, GOTCHA_REFLEX_SECTION_HEADER, PromptSnapshot, RewardInput,
+    RolloutBundleManifest, compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
     normalize_declarative_summary,
 };
 use crate::error::{HadronError, Result};
@@ -676,6 +676,7 @@ pub fn adapt_prompt_to_envelope(
                     "Respond ONLY using the Required Fenced-Files Output Format (`### SUMMARY:` + `### FILE: <path>` blocks).",
                 );
             let usr = if let Some(idx) = prompt.user.find("## Required JSON Output Schema") {
+                let reflex_tail = extract_gotcha_reflex_tail(&prompt.user[idx..]);
                 format!(
                     "{}## Required Fenced-Files Output Format (Zero JSON String Escaping — Obey Strictly!)\n\
                      Do NOT wrap your response in JSON. Emit headers and raw code blocks strictly in this exact format:\n\
@@ -684,7 +685,7 @@ pub fn adapt_prompt_to_envelope(
                      ### FILE: relative/owned/path.{ext}\n\
                      ```{fence}\n\
                      // full valid {lang_name} file source (touch ONLY your Allowed Owned Mutation Scope!)\n\
-                     ```\n",
+                     ```\n{reflex_tail}",
                     &prompt.user[..idx]
                 )
             } else {
@@ -699,8 +700,9 @@ pub fn adapt_prompt_to_envelope(
             );
             let usr = if let Some(idx) = prompt.user.find("## Required Fenced-Files Output Format")
             {
+                let reflex_tail = extract_gotcha_reflex_tail(&prompt.user[idx..]);
                 format!(
-                    "{}## Required JSON Output Schema\n```json\n{{\n  \"summary\": \"Brief 1-sentence technical summary of mutation\",\n  \"applied_skill_id\": null,\n  \"contract_amendment_requested\": null,\n  \"contract_compliant\": false,\n  \"bunch_plan\": null,\n  \"delete_files\": [],\n  \"files\": [\n    {{ \"path\": \"relative/owned/path.{ext}\", \"content\": \"full valid {lang_name} file source\" }}\n  ]\n}}\n```\n",
+                    "{}## Required JSON Output Schema\n```json\n{{\n  \"summary\": \"Brief 1-sentence technical summary of mutation\",\n  \"applied_skill_id\": null,\n  \"contract_amendment_requested\": null,\n  \"contract_compliant\": false,\n  \"bunch_plan\": null,\n  \"delete_files\": [],\n  \"files\": [\n    {{ \"path\": \"relative/owned/path.{ext}\", \"content\": \"full valid {lang_name} file source\" }}\n  ]\n}}\n```\n{reflex_tail}",
                     &prompt.user[..idx]
                 )
             } else {
@@ -709,6 +711,13 @@ pub fn adapt_prompt_to_envelope(
             (sys, usr)
         }
     }
+}
+
+fn extract_gotcha_reflex_tail(suffix: &str) -> String {
+    let Some(pos) = suffix.find(GOTCHA_REFLEX_SECTION_HEADER) else {
+        return String::new();
+    };
+    format!("\n{}", suffix[pos..].trim_end().to_string() + "\n")
 }
 
 /// Renders structured file mutations into `target_envelope` (`HadronRfJson` or `FencedFiles`).
@@ -859,6 +868,8 @@ pub fn export_distill_dataset(opts: &DistillExportOptions) -> Result<DistillExpo
                         "k_star": k_star,
                         "btsp_plateau": traj.iter().any(|r| r.btsp_plateau),
                         "coulomb_rescued": traj.iter().any(|r| r.coulomb_ignited),
+                        "think_circuit_broken": winner.think_circuit_broken || winner.capture.think_circuit_broken,
+                        "gotcha_reflex_id": winner.gotcha_reflex_id.as_ref().or(winner.capture.gotcha_reflex_id.as_ref()),
                     }
                 }));
             }
@@ -921,10 +932,12 @@ pub fn export_distill_dataset(opts: &DistillExportOptions) -> Result<DistillExpo
                         "loss_mask": loss_mask,
                         "train": loss_mask == 1,
                         "reward": step.reward.raw_reward,
+                        "think_circuit_broken": step.think_circuit_broken || step.capture.think_circuit_broken,
+                        "gotcha_reflex_id": step.gotcha_reflex_id.as_ref().or(step.capture.gotcha_reflex_id.as_ref()),
                     }));
 
                     if !is_last {
-                        let feedback = format!(
+                        let mut feedback = format!(
                             "Collimator/Detector Verification Feedback (Ring `{}`, Orbit `{}`): compiled={}, errors={}, warnings={}, passed_tests={}, failed_tests={}, betrayals={:?}, diag_codes={:?}. Repair `owned_files` cleanly with zero S3* betrayals.",
                             step.ring.as_str(),
                             step.orbit,
@@ -936,6 +949,13 @@ pub fn export_distill_dataset(opts: &DistillExportOptions) -> Result<DistillExpo
                             step.betrayals,
                             step.diag_codes,
                         );
+                        if let Some(nxt) = traj.get(idx + 1) {
+                            let reflex_tail = extract_gotcha_reflex_tail(&nxt.prompt.user);
+                            if !reflex_tail.is_empty() {
+                                feedback.push('\n');
+                                feedback.push_str(reflex_tail.trim());
+                            }
+                        }
                         messages.push(json!({
                             "role": "user",
                             "content": feedback,
@@ -955,6 +975,8 @@ pub fn export_distill_dataset(opts: &DistillExportOptions) -> Result<DistillExpo
                             "envelope": opts.envelope.as_str(),
                             "turns": traj.len(),
                             "final_reward": last.reward.raw_reward,
+                            "any_think_circuit_broken": traj.iter().any(|r| r.think_circuit_broken || r.capture.think_circuit_broken),
+                            "gotcha_reflex_ids": traj.iter().filter_map(|r| r.gotcha_reflex_id.as_ref().or(r.capture.gotcha_reflex_id.as_ref())).collect::<Vec<_>>(),
                         }
                     }));
                 }
@@ -1053,6 +1075,9 @@ pub fn export_distill_dataset(opts: &DistillExportOptions) -> Result<DistillExpo
                             "margin": margin,
                             "chosen_tier": best.element_tier.as_str(),
                             "rejected_tier": cand.element_tier.as_str(),
+                            "chosen_think_circuit_broken": best.think_circuit_broken || best.capture.think_circuit_broken,
+                            "rejected_think_circuit_broken": cand.think_circuit_broken || cand.capture.think_circuit_broken,
+                            "gotcha_reflex_id": best.gotcha_reflex_id.as_ref().or(best.capture.gotcha_reflex_id.as_ref()),
                             "diag_codes": cand.diag_codes,
                         }
                     }));
@@ -1539,7 +1564,11 @@ mod tests {
                 tokens_used: 200,
                 active_num_loops: num_loops,
                 active_reasoning_effort: Some("low".into()),
+                think_circuit_broken: false,
+                gotcha_reflex_id: None,
             },
+            think_circuit_broken: false,
+            gotcha_reflex_id: None,
             compiled,
             error_count: u32::from(!compiled),
             warning_count: 0,
@@ -1776,5 +1805,122 @@ mod tests {
         assert_eq!(stats.btsp_records, 1);
         assert_eq!(stats.coulomb_records, 1);
         assert!(stats.to_markdown().contains("`rust`"));
+    }
+
+    #[test]
+    fn adapt_prompt_and_sft_repair_preserve_post_hint_gotcha_reflex_and_circuit_breaker_provenance()
+    {
+        use crate::distill::append_gotcha_reflex_tail;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = HadronConfig::default();
+        cfg.distill.enabled = true;
+        cfg.distill.harvest_dir = Some(tmp.path().join("harvest_reflex"));
+        let run_id = Uuid::new_v4();
+        let pid = Uuid::new_v4();
+        let vault = TrajectoryVault::open_if_enabled(&cfg, run_id, tmp.path())
+            .unwrap()
+            .unwrap();
+
+        let base_user = "## Task Goal\nImplement byte framing\n\n## Required JSON Output Schema\n```json\n{\"files\":[]}\n```\n";
+        let hinted_user = append_gotcha_reflex_tail(
+            base_user,
+            "proc_to_be_bytes_val",
+            "[lang:rust] Iterate `seq.to_be_bytes()` by value (`for b in seq.to_be_bytes()`) in Rust 2024.",
+        );
+        let p_orb1 = PromptSnapshot::new(
+            "You are Hadron-RS MatterCoder. Respond ONLY with a single JSON object.".into(),
+            base_user.into(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        let p_orb2 = PromptSnapshot::new(
+            "You are Hadron-RS MatterCoder. Respond ONLY with a single JSON object.".into(),
+            hinted_user,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+
+        // Envelope adaptation (`HadronRfJson -> FencedFiles -> HadronRfJson`) MUST preserve trailing Gotcha Reflex!
+        let (_, adapted_fenced) =
+            adapt_prompt_to_envelope(&p_orb2, LanguageKind::Rust, EnvelopeFormat::FencedFiles);
+        assert!(adapted_fenced.contains("## Required Fenced-Files Output Format"));
+        assert!(adapted_fenced.contains("[PRE-FLIGHT GOTCHA REFLEX id=`proc_to_be_bytes_val`]"));
+        let roundtrip_snap = PromptSnapshot::new(
+            p_orb2.system.clone(),
+            adapted_fenced,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        let (_, adapted_json) = adapt_prompt_to_envelope(
+            &roundtrip_snap,
+            LanguageKind::Rust,
+            EnvelopeFormat::HadronRfJson,
+        );
+        assert!(adapted_json.contains("## Required JSON Output Schema"));
+        assert!(adapted_json.contains("[PRE-FLIGHT GOTCHA REFLEX id=`proc_to_be_bytes_val`]"));
+
+        let rec1 = sample_record(
+            run_id,
+            pid,
+            1,
+            p_orb1,
+            "Initial draft",
+            "pub fn bad() { for &b in 1u64.to_be_bytes() {} }",
+            false,
+            0,
+            0,
+            vec![],
+            Some(1),
+            false,
+            false,
+            false,
+        );
+        let mut rec2 = sample_record(
+            run_id,
+            pid,
+            2,
+            p_orb2,
+            "Fixed E0614 to_be_bytes iteration",
+            "pub fn good() -> u64 { 1u64.to_be_bytes().into_iter().map(u64::from).sum() }",
+            true,
+            6,
+            0,
+            vec![],
+            Some(2),
+            false,
+            false,
+            true,
+        );
+        rec2.think_circuit_broken = true;
+        rec2.capture.think_circuit_broken = true;
+        rec2.gotcha_reflex_id = Some("proc_to_be_bytes_val".into());
+        rec2.capture.gotcha_reflex_id = Some("proc_to_be_bytes_val".into());
+
+        vault.append_record(&rec1).unwrap();
+        vault.append_record(&rec2).unwrap();
+
+        let repair_out = tmp.path().join("reflex_sft_repair.jsonl");
+        let rep = export_distill_dataset(&DistillExportOptions {
+            in_dir: vault.harvest_dir().to_path_buf(),
+            out_file: repair_out.clone(),
+            format: DistillExportFormat::SftRepair,
+            envelope: EnvelopeFormat::FencedFiles,
+            priority_filter: DistillPriorityFilter::All,
+            min_dpo_margin: 0.25,
+        })
+        .unwrap();
+        assert_eq!(rep.exported_rows, 1);
+        let row: Value =
+            serde_json::from_str(std::fs::read_to_string(&repair_out).unwrap().trim()).unwrap();
+        // Feedback user message before Turn 2 must carry the Gotcha Reflex conditioning context!
+        let feedback_user = row["messages"][3]["content"].as_str().unwrap();
+        assert!(feedback_user.contains("[PRE-FLIGHT GOTCHA REFLEX id=`proc_to_be_bytes_val`]"));
+        assert_eq!(row["messages"][4]["think_circuit_broken"], json!(true));
+        assert_eq!(
+            row["messages"][4]["gotcha_reflex_id"],
+            json!("proc_to_be_bytes_val")
+        );
+        assert_eq!(row["metadata"]["any_think_circuit_broken"], json!(true));
     }
 }

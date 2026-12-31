@@ -587,6 +587,8 @@ async fn full_harvest_to_export_and_grade_pipeline_enforces_d3_loss_masks_and_dp
                 thinking: Some("Checking saturating_add bounds".to_string()),
                 reasoning_chars: 30,
                 envelope_used: ctx.envelope_format,
+                think_circuit_broken: false,
+                gotcha_reflex_id: None,
             })
         }
 
@@ -768,4 +770,197 @@ async fn full_harvest_to_export_and_grade_pipeline_enforces_d3_loss_masks_and_dp
     let stats_json: Value = serde_json::from_slice(&stats_out.stdout).unwrap();
     assert_eq!(stats_json["total_records"], 2);
     assert_eq!(stats_json["total_bundles"], 1);
+}
+
+#[ignore = "requires live local 10W XDNA 2 NPU (:52625 / :8888 dory2-loopdraft:4b) + cerebro-mcp v1.4.0"]
+#[tokio::test]
+async fn live_npu_dory2_order_a_cerebro_v14_reflex_and_think_circuit_breaker() {
+    use hadron_cerebro::{McpStdioAdapter, discover_cerebro_binary};
+    use hadron_core::{
+        DiagnosticLevel, EndpointLocality, GotchaReflexProbe, MemoryPort, MorphogenState, Polarity,
+        StoreSkillRequest, StructuredDiagnostic,
+    };
+    use hadron_llm::MultiProviderLlmClient;
+    use std::collections::BTreeSet;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cerebro_bin =
+        discover_cerebro_binary(None).expect("~/.local/bin/cerebro-mcp v1.4.0 must be installed");
+    let cerebro = Arc::new(McpStdioAdapter::new(
+        cerebro_bin,
+        tmp.path().join("cerebro_v14"),
+    ));
+
+    // Seed a real `bge-small-en-v1.5` RaBitQ + FTS5 Shared Rust repair procedure in Cerebro v1.4.0!
+    let proc_id = cerebro
+        .store_repair_skill(StoreSkillRequest {
+            content: "[lang:rust] [diag:error:e0614] In Rust 2024 `u64::to_be_bytes()` iterates by value (`u8`), so write `for b in seq.to_be_bytes()` without `&b`.".to_string(),
+            tags: vec![
+                "hadron:repair".to_string(),
+                "lang:rust".to_string(),
+                "diag:error:e0614".to_string(),
+            ],
+            derived_from: Vec::new(),
+        })
+        .await
+        .expect("live Cerebro v1.4.0 store_repair_skill");
+    cerebro
+        .record_skill_outcome(&proc_id, true)
+        .await
+        .expect("live Cerebro v1.4.0 record_skill_outcome");
+
+    // 1. Live `:52625` (`dory2-loopdraft:4b`): Orbit-2 repair (`effort = "low"`, `max_think_chars = 500`)
+    //    crosses 240 `<think>` chars -> fires Order-A `Cerebro v1.4.0` reflex -> aborts Phase 1 ->
+    //    retries once with `[PRE-FLIGHT GOTCHA REFLEX]` at tail of `prompt.user` -> emits FencedFiles!
+    let mut cfg_flm = HadronConfig::default();
+    cfg_flm.llm.provider = ProviderKind::OpenAiCompat;
+    cfg_flm.llm.base_url = "http://127.0.0.1:52625/v1".to_string();
+    cfg_flm.llm.locality = Some(EndpointLocality::Local);
+    let client_flm = MultiProviderLlmClient::new(cfg_flm.llm).unwrap();
+
+    let mut owned = BTreeMap::new();
+    owned.insert(
+        PathBuf::from("src/frame_hash.rs"),
+        "pub fn fnv1a_u64(seq: u64) -> u64 {\n    let mut h = 0xcbf29ce484222325_u64;\n    for &b in seq.to_be_bytes() {\n        h ^= u64::from(b);\n        h = h.wrapping_mul(0x100000001b3);\n    }\n    h\n}\n".to_string(),
+    );
+    let mut contracts = BTreeMap::new();
+    contracts.insert(
+        PathBuf::from("src/lib.rs"),
+        "pub mod frame_hash;\npub use frame_hash::fnv1a_u64;\n".to_string(),
+    );
+    let diags = vec![StructuredDiagnostic {
+        code: Some("E0614".to_string()),
+        level: DiagnosticLevel::Error,
+        file: PathBuf::from("src/frame_hash.rs"),
+        line: 3,
+        message: "type `u8` cannot be dereferenced".to_string(),
+        rendered_span:
+            "┌─ src/frame_hash.rs:3:9\n│  for &b in seq.to_be_bytes() → cannot dereference `u8`"
+                .to_string(),
+    }];
+
+    let probe = GotchaReflexProbe {
+        memory: cerebro.clone(),
+        language: LanguageKind::Rust,
+        module_name: "frame_hash".to_string(),
+        active_diagnostics: diags.clone(),
+        excluded_ids: BTreeSet::new(),
+        min_score: 0.15,
+    };
+
+    let ctx_reflex = RfPromptContext {
+        role: ModelRole::Healer,
+        model_id: "dory2-loopdraft:4b".to_string(),
+        temperature: 0.6,
+        diff_line_cap: 80,
+        task_goal: "Analyze every Rust 2024 array IntoIterator rule carefully before repairing E0614 in `fnv1a_u64`.".to_string(),
+        module_name: "frame_hash".to_string(),
+        ring: RingKind::Ps,
+        polarity: Polarity::Matter,
+        contract_files: contracts.clone(),
+        owned_files: owned.clone(),
+        active_diagnostics: diags,
+        recalled_memories: Vec::new(),
+        morphogens: MorphogenState::default(),
+        request_mitosis: false,
+        cytokinesis_stem: None,
+        allowed_owned_paths: vec![PathBuf::from("src/frame_hash.rs")],
+        mass_ceiling_loc: 400,
+        target_package: None,
+        crate_rel_dir: PathBuf::new(),
+        language: LanguageKind::Rust,
+        target_kind: CrateTargetKind::default(),
+        repo_skeleton_summary: None,
+        upstream_delta_skeletons: None,
+        focus_files: BTreeMap::new(),
+        s4_binding_ruling: None,
+        pool_name: None,
+        max_output_tokens_override: Some(1536),
+        reasoning_effort: Some("low".to_string()),
+        l5_it_context: None,
+        l5_pt_directives: None,
+        extra_body: BTreeMap::new(),
+        active_num_loops: None,
+        envelope_format: EnvelopeFormat::FencedFiles,
+        max_think_chars: Some(480),
+        gotcha_reflex: Some(probe),
+    };
+
+    let t1 = std::time::Instant::now();
+    let cap_reflex = client_flm
+        .execute_rf_impulse_captured(&ctx_reflex)
+        .await
+        .expect("live :52625 RF impulse with Cerebro v1.4.0 reflex");
+    let dt1 = t1.elapsed().as_secs_f64();
+    eprintln!(
+        "[LIVE :52625 + Cerebro v1.4.0] elapsed={dt1:.2}s tokens={} reasoning_chars={} gotcha_reflex_id={:?} think_circuit_broken={} files={}",
+        cap_reflex.response.tokens_used,
+        cap_reflex.reasoning_chars,
+        cap_reflex.gotcha_reflex_id,
+        cap_reflex.think_circuit_broken,
+        cap_reflex.response.files.len(),
+    );
+    assert_eq!(cap_reflex.response.files.len(), 1);
+    assert!(
+        !cap_reflex.response.files[0].content.contains("for &b in"),
+        "repaired file must eliminate `for &b in`: {}",
+        cap_reflex.response.files[0].content
+    );
+    if cap_reflex.gotcha_reflex_id.is_some() {
+        assert_eq!(
+            cap_reflex.gotcha_reflex_id.as_deref(),
+            Some(proc_id.as_str())
+        );
+        assert!(
+            cap_reflex.prompt_user.contains("[PRE-FLIGHT GOTCHA REFLEX"),
+            "post-hint prompt.user must be preserved"
+        );
+    }
+
+    // 2. Live `:8888` (`ApexRouter` -> `dory-npu`): tight `max_think_chars = 240` forces Phase-1
+    //    socket abort -> Phase-2 `"continue_final_message": true` (`temperature = 0.2`) -> FencedFiles
+    //    on a clean Orbit-1/2 module synthesis (`think_circuit_broken == true`)!
+    let mut cfg_router = HadronConfig::default();
+    cfg_router.llm.provider = ProviderKind::OpenAiCompat;
+    cfg_router.llm.base_url = "http://127.0.0.1:8888/v1".to_string();
+    cfg_router.llm.locality = Some(EndpointLocality::Local);
+    let client_router = MultiProviderLlmClient::new(cfg_router.llm).unwrap();
+
+    let mut owned_p2 = BTreeMap::new();
+    owned_p2.insert(
+        PathBuf::from("src/frame_hash.rs"),
+        "pub fn fnv1a_u64(_seq: u64) -> u64 { todo!() }\n".to_string(),
+    );
+    let mut ctx_cap = ctx_reflex.clone();
+    ctx_cap.role = ModelRole::MatterCoder;
+    ctx_cap.model_id = "dory-npu".to_string();
+    ctx_cap.owned_files = owned_p2;
+    ctx_cap.active_diagnostics = Vec::new();
+    ctx_cap.task_goal = "Think step-by-step through all 64-bit boundary cases (0, 1, u64::MAX, big-endian byte order, FNV-1a offset basis 0xcbf29ce484222325, prime 0x100000001b3) and implement `pub fn fnv1a_u64(seq: u64) -> u64`.".to_string();
+    ctx_cap.max_think_chars = Some(240);
+    ctx_cap.gotcha_reflex = None;
+
+    let t2 = std::time::Instant::now();
+    let cap_breaker = client_router
+        .execute_rf_impulse_captured(&ctx_cap)
+        .await
+        .expect("live :8888 RF impulse with Phase-2 continue_final_message");
+    let dt2 = t2.elapsed().as_secs_f64();
+    eprintln!(
+        "[LIVE :8888 ApexRouter Phase-2] elapsed={dt2:.2}s tokens={} reasoning_chars={} think_circuit_broken={} files={}",
+        cap_breaker.response.tokens_used,
+        cap_breaker.reasoning_chars,
+        cap_breaker.think_circuit_broken,
+        cap_breaker.response.files.len(),
+    );
+    assert!(
+        cap_breaker.think_circuit_broken,
+        "expected tight 240-char cap to trigger Phase-2 continue_final_message!"
+    );
+    assert_eq!(cap_breaker.response.files.len(), 1);
+    assert!(
+        !cap_breaker.response.files[0].content.contains("todo!()"),
+        "Phase-2 completion must emit full implementation without todo!() stubs: {}",
+        cap_breaker.response.files[0].content
+    );
 }

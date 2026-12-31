@@ -835,4 +835,158 @@ mod tests {
             "closed port must fall back cleanly"
         );
     }
+
+    #[tokio::test]
+    async fn order_a_gotcha_reflex_enforces_d3_language_firewall_and_live_cerebro_v14_roundtrip() {
+        use hadron_core::{DiagnosticLevel, GotchaReflexProbe, StructuredDiagnostic};
+        use std::collections::BTreeSet;
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        let mock = Arc::new(InMemoryMockAdapter::new());
+
+        // 1. Seed a boot-injected Rust skill (must be excluded by `id ∉ boot_ids`), a foreign TypeScript
+        //    skill (must be excluded by language firewall), a Private Antimatter memory (must NEVER surface),
+        //    an RPE-demoted Rust skill (must be skipped), and a novel champion Rust skill!
+        let boot_id = mock
+            .store_repair_skill(StoreSkillRequest {
+                content: "[lang:rust] Boot skill already present in L5 PT block".into(),
+                tags: vec!["hadron:repair".into(), "lang:rust".into()],
+                derived_from: vec![],
+            })
+            .await
+            .unwrap();
+        let _foreign_ts = mock
+            .store_repair_skill(StoreSkillRequest {
+                content: "[lang:typescript] Use import type for erased interfaces in to_be_bytes"
+                    .into(),
+                tags: vec!["hadron:repair".into(), "lang:typescript".into()],
+                derived_from: vec![],
+            })
+            .await
+            .unwrap();
+        let demoted_id = mock
+            .store_repair_skill(StoreSkillRequest {
+                content: "[lang:rust] Demoted stale to_be_bytes rule".into(),
+                tags: vec![
+                    "hadron:repair".into(),
+                    "lang:rust".into(),
+                    "diag:error:e0614".into(),
+                ],
+                derived_from: vec![],
+            })
+            .await
+            .unwrap();
+        mock.record_skill_outcome(&demoted_id, false).await.unwrap();
+
+        let _private_anti = mock
+            .remember(RememberRequest {
+                content: "PRIVATE_ANTIMATTER_TO_BE_BYTES_ORACLE_SECRET".into(),
+                memory_type: CerebroMemoryType::Procedural,
+                salience: Some(0.25),
+                tags: vec!["procedure".into(), "lang:rust".into()],
+                scope: MemoryScope::BeamIsolated {
+                    bunch_id: Uuid::new_v4(),
+                    polarity: Polarity::Antimatter,
+                },
+                link_to_ids: vec![],
+            })
+            .await
+            .unwrap();
+
+        let novel_rust_id = mock
+            .store_repair_skill(StoreSkillRequest {
+                content: "[lang:rust] [diag:error:e0614] In Rust 2021/2024 `u64::to_be_bytes()` iterates by value (`u8`), so write `for b in seq.to_be_bytes()` without `&b`.".into(),
+                tags: vec![
+                    "hadron:repair".into(),
+                    "lang:rust".into(),
+                    "diag:error:e0614".into(),
+                ],
+                derived_from: vec![],
+            })
+            .await
+            .unwrap();
+        mock.record_skill_outcome(&novel_rust_id, true)
+            .await
+            .unwrap();
+
+        let probe = GotchaReflexProbe {
+            memory: mock.clone(),
+            language: LanguageKind::Rust,
+            module_name: "replay_guard".to_string(),
+            active_diagnostics: vec![StructuredDiagnostic {
+                code: Some("E0614".to_string()),
+                level: DiagnosticLevel::Error,
+                file: PathBuf::from("src/replay_guard.rs"),
+                line: 42,
+                message: "type `u8` cannot be dereferenced".to_string(),
+                rendered_span: "┌─ src/replay_guard.rs:42:9 ── for &b in seq.to_be_bytes()"
+                    .to_string(),
+            }],
+            excluded_ids: BTreeSet::from([boot_id]),
+            min_score: 0.45,
+        };
+
+        let hit = probe
+            .evaluate(
+                "## Task Goal\nImplement replay_guard FNV-1a u64 hash\n## Active Diagnostics\n- `E0614` (`src/replay_guard.rs:42`): type `u8` cannot be dereferenced",
+                "Looking at E0614 on `for &b in seq.to_be_bytes()`: `[u8; 8]` into_iter yields `u8` by value rather than `&u8`...",
+            )
+            .await
+            .expect("novel champion Rust procedure must hit");
+        assert_eq!(hit.procedure_id, novel_rust_id);
+        assert!(!hit.hint_text.contains("PRIVATE_ANTIMATTER"));
+
+        // Excluding `novel_rust_id` too ensures zero duplicate re-injection (`None`).
+        let mut exhausted_probe = probe.clone();
+        exhausted_probe.excluded_ids.insert(novel_rust_id);
+        assert!(
+            exhausted_probe
+                .evaluate("replay_guard E0614", "to_be_bytes deref error")
+                .await
+                .is_none()
+        );
+
+        // 2. Live `CerebroCortex-RS v1.4.0` (`cerebro-mcp`) subprocess roundtrip when installed locally!
+        if let Some(bin) = discover_cerebro_binary(None) {
+            let tmp = tempfile::tempdir().unwrap();
+            let live = Arc::new(McpStdioAdapter::with_env(
+                bin,
+                tmp.path().to_path_buf(),
+                vec![("CEREBRO_EMBED_MODEL".to_string(), String::new())],
+            ));
+            let live_proc_id = live
+                .store_repair_skill(StoreSkillRequest {
+                    content: "[lang:rust] [diag:error:e0614] Iterate `u64::to_be_bytes()` by value (`for b in seq.to_be_bytes()`) instead of `&b` pattern.".into(),
+                    tags: vec![
+                        "hadron:repair".into(),
+                        "lang:rust".into(),
+                        "diag:error:e0614".into(),
+                    ],
+                    derived_from: vec![],
+                })
+                .await
+                .unwrap();
+            live.record_skill_outcome(&live_proc_id, true)
+                .await
+                .unwrap();
+
+            let live_probe = GotchaReflexProbe {
+                memory: live,
+                language: LanguageKind::Rust,
+                module_name: "replay_guard".to_string(),
+                active_diagnostics: probe.active_diagnostics.clone(),
+                excluded_ids: BTreeSet::new(),
+                min_score: 0.10,
+            };
+            let live_hit = live_probe
+                .evaluate(
+                    "## Task Goal\nImplement replay_guard u64 frame hash\n- `E0614`: type `u8` cannot be dereferenced on `to_be_bytes`",
+                    "Checking `for &b in seq.to_be_bytes()` dereference failure E0614 in Rust 2024...",
+                )
+                .await
+                .expect("live Cerebro v1.4.0 FTS5/RaBitQ procedure reflex must hit");
+            assert_eq!(live_hit.procedure_id, live_proc_id);
+        }
+    }
 }
