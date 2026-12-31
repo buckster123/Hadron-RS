@@ -343,7 +343,7 @@ impl PromptSnapshot {
     }
 }
 
-/// Captured assistant completion, extracted reasoning trace, and active spin state (`D25`).
+/// Captured assistant completion, extracted reasoning trace, and active spin state (`D25` & `D25.1`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpulseCapture {
     pub raw_completion: String,
@@ -365,9 +365,15 @@ pub struct ImpulseCapture {
     pub active_num_loops: Option<u32>,
     #[serde(default)]
     pub active_reasoning_effort: Option<String>,
+    /// `true` when Phase-1 `<think>` hit `max_think_chars` and completed via Phase-2 `continue_final_message` (`D25.1`).
+    #[serde(default)]
+    pub think_circuit_broken: bool,
+    /// `Shared` `Cerebro v1.4` `Procedural` memory ID injected via early-`<think>` `Order A` reflex (`D25.1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gotcha_reflex_id: Option<String>,
 }
 
-/// Single trajectory row written to `<harvest_dir>/harvest.jsonl` when `--harvest` or `[distill] enabled = true` is active (`D25`).
+/// Single trajectory row written to `<harvest_dir>/harvest.jsonl` when `--harvest` or `[distill] enabled = true` is active (`D25` & `D25.1`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DistillRecord {
     pub record_id: Uuid,
@@ -396,6 +402,10 @@ pub struct DistillRecord {
     pub coulomb_ignited: bool,
     pub prompt: PromptSnapshot,
     pub capture: ImpulseCapture,
+    #[serde(default)]
+    pub think_circuit_broken: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gotcha_reflex_id: Option<String>,
     pub compiled: bool,
     pub error_count: u32,
     pub warning_count: u32,
@@ -733,6 +743,135 @@ pub fn normalize_declarative_summary(
     format!("Implement `{module_name}` {lang_label} module satisfying all contract invariants.")
 }
 
+/// Early-`<think>` byte threshold (`~60` tokens) triggering the single `Order A` `Cerebro v1.4`
+/// `find_relevant_procedures` reflex probe on `Polarity::Matter` repair orbits (`D25.1`).
+pub const GOTCHA_REFLEX_PROBE_CHARS: usize = 240;
+
+/// Default `<think>` byte ceiling (`~350` tokens) on `EndpointLocality::Local` `OpenAiCompat`
+/// student bindings when `reasoning_effort != "none"` (`D25.1`).
+pub const DEFAULT_LOCAL_MAX_THINK_CHARS: u32 = 1_400;
+
+/// `Order A` prompt-head UTF-8 byte budget (`<= 130` WordPiece tokens) keeping `BGE-small` `[CLS]`
+/// anchored on the task & module subject (`D25.1`).
+pub const ORDER_A_HEAD_MAX_BYTES: usize = 525;
+
+/// `Order A` contract & compiler-diagnostic tail UTF-8 byte budget (`<= 130` WordPiece tokens, `D25.1`).
+pub const ORDER_A_TAIL_MAX_BYTES: usize = 525;
+
+/// `Order A` early-`<think>` suffix UTF-8 byte budget (`~64` WordPiece tokens, `D25.1`).
+pub const ORDER_A_THINK_MAX_BYTES: usize = 260;
+
+/// Canonical tail section marker appended to `prompt.user` on a single `GotchaReflex` retry (`D25.1`),
+/// preserving `99.5%` `FastFlowLM` `flm_prefix_cache` byte identity and surviving envelope adaptation.
+pub const GOTCHA_REFLEX_SECTION_HEADER: &str =
+    "## Pre-Flight Gotcha Reflex (Cerebro v1.4 Shared PT)";
+
+/// Builds a `<= 340`-token (`< 512` `BGE-small` WordPiece limit) **`Order A`** query:
+/// `[BoundedDigest(head[:525] + "\n...\n" + tail[-525:]) + "\n" + streamed_think[..260]]`.
+///
+/// Uses `str::floor_char_boundary` and `str::ceil_char_boundary` exclusively so multi-byte
+/// `rustc` box-drawing glyphs (`┌─`, `│`, `──`, `→`), em-dashes (`—`), and Unicode identifiers
+/// never panic mid-codepoint (`D25.1` Guard #1).
+#[must_use]
+pub fn build_order_a_gotcha_query(prompt_user: &str, streamed_think: &str) -> String {
+    let trimmed_user = prompt_user.trim();
+    let bounded_digest = if trimmed_user.len() <= ORDER_A_HEAD_MAX_BYTES + ORDER_A_TAIL_MAX_BYTES {
+        trimmed_user.to_string()
+    } else {
+        let head_end = trimmed_user.floor_char_boundary(ORDER_A_HEAD_MAX_BYTES);
+        let raw_tail_start = trimmed_user.len().saturating_sub(ORDER_A_TAIL_MAX_BYTES);
+        let tail_start = trimmed_user
+            .ceil_char_boundary(raw_tail_start)
+            .max(head_end);
+        format!(
+            "{}\n...\n{}",
+            trimmed_user[..head_end].trim_end(),
+            trimmed_user[tail_start..].trim_start()
+        )
+    };
+
+    let trimmed_cot = streamed_think.trim();
+    if trimmed_cot.is_empty() {
+        return bounded_digest;
+    }
+    let cot_end = trimmed_cot.floor_char_boundary(ORDER_A_THINK_MAX_BYTES);
+    let cot_slice = trimmed_cot[..cot_end].trim_end();
+    if bounded_digest.is_empty() {
+        cot_slice.to_string()
+    } else if cot_slice.is_empty() {
+        bounded_digest
+    } else {
+        format!("{bounded_digest}\n{cot_slice}")
+    }
+}
+
+/// Appends a single `[PRE-FLIGHT GOTCHA REFLEX]` directive at the very tail of `prompt_user` (`D25.1`).
+#[must_use]
+pub fn append_gotcha_reflex_tail(prompt_user: &str, procedure_id: &str, hint_text: &str) -> String {
+    let clean_hint = hint_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "{}\n\n{GOTCHA_REFLEX_SECTION_HEADER}\n- [PRE-FLIGHT GOTCHA REFLEX id=`{procedure_id}`]: {clean_hint}\n",
+        prompt_user.trim_end()
+    )
+}
+
+/// Snaps unclosed `<think>` reasoning to at most `max_bytes` UTF-8 bytes on a clean newline or
+/// clause boundary without ever slicing mid-codepoint (`D25.1` Guard #1).
+#[must_use]
+pub fn snap_think_to_clause_boundary(reasoning: &str, max_bytes: usize) -> &str {
+    if max_bytes == 0 || reasoning.is_empty() {
+        return "";
+    }
+    if reasoning.len() <= max_bytes {
+        return reasoning.trim_end();
+    }
+    let hard_end = reasoning.floor_char_boundary(max_bytes);
+    if hard_end == 0 {
+        return "";
+    }
+    let prefix = &reasoning[..hard_end];
+    let search_floor = prefix.floor_char_boundary(hard_end / 2);
+
+    if let Some(rel_nl) = prefix[search_floor..].rfind('\n') {
+        let cut = search_floor + rel_nl;
+        let trimmed = prefix[..cut].trim_end();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+
+    for punct in [". ", "; ", ": ", "! ", "? ", ", "] {
+        if let Some(rel_p) = prefix[search_floor..].rfind(punct) {
+            let cut = search_floor + rel_p + 1;
+            if prefix.is_char_boundary(cut) {
+                let trimmed = prefix[..cut].trim_end();
+                if !trimmed.is_empty() {
+                    return trimmed;
+                }
+            }
+        }
+    }
+
+    if let Some((byte_idx, _)) = prefix[search_floor..]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+    {
+        let cut = search_floor + byte_idx;
+        let trimmed = prefix[..cut].trim_end();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+
+    prefix.trim_end()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,5 +1069,50 @@ mod tests {
             ),
             "Sliding-window FNV-1a replay detector with O(1) bitmask"
         );
+    }
+
+    #[test]
+    fn order_a_gotcha_query_and_clause_snapper_are_utf8_safe_across_box_drawing_and_s50_prompts() {
+        let diag_heavy_prompt = format!(
+            "## Task Goal\nImplement sliding-window replay guard (`blåbær_æøå`) — zero unsafe!\n{}\n\
+             ┌── error[E0308]: mismatched types ──┐\n\
+             │  src/guard.rs:42:18 → expected `u64`, found `&u8` │\n\
+             └── help: in Rust 2024 `seq.to_be_bytes()` iterates by value 🦀 ──┘",
+            "const FILLER_CONTRACT_LINE: &str = \"0123456789abcdef\";\n".repeat(160)
+        );
+        let streamed_cot = "┌─ Analyzing E0308 borrow edge — `for &b in seq.to_be_bytes()` fails because `[u8; 8]::into_iter` yields `u8` by value → remove `&` pattern; verify saturating_sub window boundary next. ".repeat(3);
+
+        // 1. Order A leads with prompt head + "..." + diagnostic tail, followed by `<= 260` byte CoT suffix,
+        //    staying strictly under `< 1,350` UTF-8 bytes (~330 < 512 BGE-small WordPiece tokens).
+        let q = build_order_a_gotcha_query(&diag_heavy_prompt, &streamed_cot);
+        assert!(q.starts_with("## Task Goal\nImplement sliding-window replay guard"));
+        assert!(q.contains("\n...\n"));
+        assert!(q.contains("error[E0308]"));
+        assert!(
+            q.len()
+                <= ORDER_A_HEAD_MAX_BYTES + ORDER_A_TAIL_MAX_BYTES + ORDER_A_THINK_MAX_BYTES + 16
+        );
+        let head_idx = q.find("## Task Goal").unwrap();
+        let cot_idx = q.find("Analyzing E0308").unwrap();
+        assert!(
+            head_idx < cot_idx,
+            "Order A must place BoundedDigest ahead of CoT for BGE-small [CLS]!"
+        );
+
+        // 2. Sweep arbitrary multi-byte truncation offsets to prove zero mid-codepoint UTF-8 panics.
+        for cut in (1..streamed_cot.len()).step_by(3) {
+            let safe_cot = &streamed_cot[..streamed_cot.floor_char_boundary(cut)];
+            let _ = build_order_a_gotcha_query(&diag_heavy_prompt, safe_cot);
+            let snapped = snap_think_to_clause_boundary(&streamed_cot, cut);
+            assert!(snapped.len() <= cut);
+        }
+
+        let tailed = append_gotcha_reflex_tail(
+            "## Task\nFix borrow\n",
+            "proc_e0614",
+            "Iterate `seq.to_be_bytes()` by value (`for b in ...`) in Rust 2021/2024.",
+        );
+        assert!(tailed.contains(GOTCHA_REFLEX_SECTION_HEADER));
+        assert!(tailed.contains("[PRE-FLIGHT GOTCHA REFLEX id=`proc_e0614`]"));
     }
 }

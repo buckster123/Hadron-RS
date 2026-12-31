@@ -36,7 +36,7 @@ ARCHITECTURE.md     # v1.0.0 cybernetic physics, VSM S1-S5, cno_cycle & benchmar
 docs/CHARTER.md     # Binding decisions D1-D25, scope fence, phase gates
 docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle, Observatory, Bench, Polyglot, JEPA/L5, RLVR Distill)
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching a subsystem
-BACKLOG.md          # Slice ledger S0-S50 + post-v1.4 parking
+BACKLOG.md          # Slice ledger S0-S51 + post-v1.4 parking
 ```
 
 ---
@@ -59,7 +59,7 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D25` holds full rationa
 - **Hybrid Multi-Provider Pools, `cno_cycle` & `hadron bench` (`D21`, `D21.1`, `D22`):** Per-pool `[llm.pools.<name>]` (`Cloud | Local`, semaphores, `Retry-After`/`RetryInfo` `429` cooldown, `OpenAiCompatSse`), asymmetric `cno_cycle` (`Carbon` `Linac`/Coulomb + local `Hydrogen` `Matter` + cloud `Helium` `Antimatter`), `Cloud`/`Local` offload telemetry, and isolated `/tmp/hadron-bench-*` matrix evaluations (`hadron bench`).
 - **4/4 Pure-Rust Polyglot `ToolchainDriver`s & `S3*` Auditors (`D23`, `D23.1`):** Zero-C-linking `Rust` (`syn`), `TypeScript` (`oxc_*` + Node 22), `Python` (`ruff_python_*` + Python 3.14), and `Go` (pure-Rust `go_ast` + external `package <pkg>_test` same-dir `D3` blindness) under `Landlock` `ABI v1..v4` `CompatLevel::BestEffort` (`ETC_SAFE_RO_ENTRIES`) and `[workspace.polyglot]` mixed wavefronts.
 - **`CerebroCortex-RS` Micro-JEPA, Layer-5 `IT`/`PT` & BTSP/RPE (`D24`):** 4-identity `D3` isolation (`hadron:matter:<bunch>` / `hadron:antimatter:<bunch>` `Private`; `hadron:cortex` `Shared` BTSP/episodes/RPE; `hadron:dream` mandatory on `$0` `max_llm_calls=0` dreams), `IT` schemas $\rightarrow$ `Linac`/`S4`/`LHC`, language-firewalled `PT` procedures $\rightarrow$ `PS`/`SPS`, and `episode_chain` lift benchmarks.
-- **Opt-In Polyglot RLVR, Trajectory Vault & Recurrent-Loop Distillation (`D25`):** Strictly opt-in (`[distill] enabled = false` default, `--harvest [<dir>]`, MCP `harvest_dir`, zero `events.jsonl` bloat) pure-Rust trajectory foundry & `GRPO` verifier across `rs`/`ts`/`py`/`go`; smooth anti-betrayal `RewardVector` ($R \in [-1.0, +1.0]$); `extra_body` + `loop_schedule`/`effort_schedule` local spin escalation before Coulomb ignition + `Local -> Carbon⚡` SSE-stall failover & cross-fingerprint ceiling; live/offline `FencedFiles`; and `hadron distill export | stats | grade [--stdio-worker]`.
+- **Opt-In Polyglot RLVR, Trajectory Vault, SSE Gotcha Reflex & `<think>` Cap (`D25`, `D25.1`):** Strictly opt-in (`[distill] enabled = false` default, `--harvest [<dir>]`, MCP `harvest_dir`, zero `events.jsonl` bloat) pure-Rust trajectory foundry & `GRPO` verifier across `rs`/`ts`/`py`/`go`; smooth anti-betrayal `RewardVector` ($R \in [-1.0, +1.0]$); `extra_body` + `loop_schedule`/`effort_schedule` local spin escalation before Coulomb ignition + monotonic `Streaming -> ProbedAt240 -> CircuitBrokenAt1400` incremental `OpenAiCompat` SSE scanner (`Order A` `Cerebro v1.4.0` early-`<think>` `GotchaReflexProbe`, `max_think_chars = 1,400` Phase-2 `continue_final_message` completion, post-hint `prompt.user` + `think_circuit_broken`/`gotcha_reflex_id` harvest provenance) + `Local -> Carbon⚡` SSE-stall failover; live/offline `FencedFiles`; and `hadron distill export | stats | grade [--stdio-worker]`.
 
 ---
 
@@ -111,7 +111,7 @@ All builder Cerebro calls in this repo use **`agent_id="HADRON"`**:
 | [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D25`, scope fence, phase gates** |
 | [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow, Observatory, Bench, Polyglot, JEPA/L5, RLVR Distill |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
-| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S50` and post-`v1.4` parking |
+| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S51` and post-`v1.4` parking |
 | [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, domain models |
 | [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | VSM `S1–S5`, `S3*` AST audit rules, Morphogens, Landlock worktrees |
 | [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | `MemoryPort`, CLI commands, MCP tools (`ApexOS-RS`), ACP integration |

@@ -191,6 +191,8 @@ Here is the bounded RF mutation:
             extra_body: BTreeMap::new(),
             active_num_loops: None,
             envelope_format: hadron_core::EnvelopeFormat::HadronRfJson,
+            max_think_chars: None,
+            gotcha_reflex: None,
         };
 
         let built = build_rf_cavity_prompt(&ctx);
@@ -388,6 +390,8 @@ Here is the bounded RF mutation:
             extra_body: BTreeMap::new(),
             active_num_loops: None,
             envelope_format: hadron_core::EnvelopeFormat::HadronRfJson,
+            max_think_chars: None,
+            gotcha_reflex: None,
         };
 
         let linac_prompt = build_rf_cavity_prompt(&ctx);
@@ -1042,6 +1046,8 @@ Here is the bounded RF mutation:
             extra_body: extra,
             active_num_loops: Some(4),
             envelope_format: EnvelopeFormat::FencedFiles,
+            max_think_chars: Some(1_400),
+            gotcha_reflex: None,
         };
 
         let built = build_rf_cavity_prompt(&ctx);

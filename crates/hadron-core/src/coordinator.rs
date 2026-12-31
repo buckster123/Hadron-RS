@@ -842,6 +842,8 @@ impl OrganismCoordinator {
                 extra_body: linac_binding.extra_body.clone(),
                 active_num_loops: linac_binding.active_num_loops,
                 envelope_format: crate::distill::EnvelopeFormat::HadronRfJson,
+                max_think_chars: linac_binding.effective_max_think_chars(),
+                gotcha_reflex: None,
             };
 
             let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
@@ -1400,6 +1402,7 @@ impl OrganismCoordinator {
                         .then(|| skeleton.rendered_summary.clone()),
                     upstream_delta_skeletons: upstream_delta_skeletons.clone(),
                     l5_pt_directives: cortex.l5_pt_directives.clone(),
+                    boot_injected_ids: cortex.boot_injected_ids.clone(),
                 });
             }
 
@@ -2216,6 +2219,8 @@ impl OrganismCoordinator {
                         locality: pend.locality,
                         coulomb_ignited: pend.coulomb_ignited,
                         prompt: pend.prompt,
+                        think_circuit_broken: pend.capture.think_circuit_broken,
+                        gotcha_reflex_id: pend.capture.gotcha_reflex_id.clone(),
                         capture: pend.capture,
                         compiled: col.compiled,
                         error_count: col.error_count,
@@ -2787,6 +2792,25 @@ impl OrganismCoordinator {
                 let base_temp = healer_binding
                     .temperature
                     .unwrap_or(self.config.llm.default_temperature);
+                let sps_gotcha_reflex = if p.polarity == Polarity::Matter
+                    && crate::topology::reasoning_effort_is_active(
+                        healer_binding.reasoning_effort.as_deref(),
+                    ) {
+                    let mut excluded = cortex.boot_injected_ids.clone();
+                    for r in &remedies {
+                        excluded.insert(r.id.clone());
+                    }
+                    Some(crate::ports::GotchaReflexProbe {
+                        memory: self.memory.clone(),
+                        language: pkg_scope.language,
+                        module_name: p.module_name.clone(),
+                        active_diagnostics: p.active_diagnostics.clone(),
+                        excluded_ids: excluded,
+                        min_score: 0.45,
+                    })
+                } else {
+                    None
+                };
                 let ctx = RfPromptContext {
                     role: ModelRole::Healer,
                     model_id: model_id.clone(),
@@ -2826,6 +2850,8 @@ impl OrganismCoordinator {
                     extra_body: healer_binding.extra_body.clone(),
                     active_num_loops: healer_binding.active_num_loops,
                     envelope_format: healer_binding.envelope_format,
+                    max_think_chars: healer_binding.effective_max_think_chars(),
+                    gotcha_reflex: sps_gotcha_reflex,
                 };
 
                 let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
@@ -2897,6 +2923,18 @@ impl OrganismCoordinator {
                     }
                     Err(e) => return Err(e),
                 };
+                if let Some(ref proc_id) = captured.gotcha_reflex_id {
+                    self.emit(HadronEvent::CerebroActivity {
+                        run_id,
+                        op: "gotcha_reflex".to_string(),
+                        scope_label: format!("matter:{}", p.module_name),
+                        count: 1,
+                        has_champion: true,
+                        detail: format!(
+                            "Early-<think> Order-A reflex injected shared procedure `{proc_id}`"
+                        ),
+                    });
+                }
                 if p.polarity == Polarity::Matter && harvest_vault.is_some() {
                     let prompt_snap = PromptSnapshot::new(
                         captured.prompt_system.clone(),
@@ -2916,6 +2954,8 @@ impl OrganismCoordinator {
                         tokens_used: captured.response.tokens_used,
                         active_num_loops: ctx.active_num_loops,
                         active_reasoning_effort: ctx.reasoning_effort.clone(),
+                        think_circuit_broken: captured.think_circuit_broken,
+                        gotcha_reflex_id: captured.gotcha_reflex_id.clone(),
                     };
                     let recalled_btsp = ctx.recalled_memories.iter().any(|m| m.btsp_plateau);
                     let recalled_rpe = ctx.recalled_memories.iter().find_map(|m| m.last_rpe);
@@ -3798,6 +3838,24 @@ impl OrganismCoordinator {
                 inp.effective_diff_cap
             ),
         });
+        let ps_gotcha_reflex = if particle.polarity == Polarity::Matter
+            && crate::topology::reasoning_effort_is_active(binding.reasoning_effort.as_deref())
+        {
+            let mut excluded = inp.boot_injected_ids;
+            for r in &recalled {
+                excluded.insert(r.id.clone());
+            }
+            Some(crate::ports::GotchaReflexProbe {
+                memory: self.memory.clone(),
+                language: pkg_scope.language,
+                module_name: particle.module_name.clone(),
+                active_diagnostics: particle.active_diagnostics.clone(),
+                excluded_ids: excluded,
+                min_score: 0.45,
+            })
+        } else {
+            None
+        };
         let ctx = RfPromptContext {
             role,
             model_id: model_id.clone(),
@@ -3832,6 +3890,8 @@ impl OrganismCoordinator {
             extra_body: binding.extra_body.clone(),
             active_num_loops: binding.active_num_loops,
             envelope_format: binding.envelope_format,
+            max_think_chars: binding.effective_max_think_chars(),
+            gotcha_reflex: ps_gotcha_reflex,
         };
 
         let captured = match self.llm.execute_rf_impulse_captured(&ctx).await {
@@ -3892,6 +3952,18 @@ impl OrganismCoordinator {
             }
             Err(e) => return Err(e),
         };
+        if let Some(ref proc_id) = captured.gotcha_reflex_id {
+            self.emit(HadronEvent::CerebroActivity {
+                run_id: particle.run_id,
+                op: "gotcha_reflex".to_string(),
+                scope_label: format!("matter:{}", particle.module_name),
+                count: 1,
+                has_champion: true,
+                detail: format!(
+                    "Early-<think> Order-A reflex injected shared procedure `{proc_id}`"
+                ),
+            });
+        }
         let harvest_prompt_opt =
             (self.config.distill.enabled && particle.polarity == Polarity::Matter).then(|| {
                 (
@@ -3913,6 +3985,8 @@ impl OrganismCoordinator {
                         tokens_used: captured.response.tokens_used,
                         active_num_loops: ctx.active_num_loops,
                         active_reasoning_effort: ctx.reasoning_effort.clone(),
+                        think_circuit_broken: captured.think_circuit_broken,
+                        gotcha_reflex_id: captured.gotcha_reflex_id.clone(),
                     },
                     normalize_diag_tags_for_harvest(pkg_scope.language, &ctx.active_diagnostics),
                     ctx.recalled_memories.iter().any(|m| m.btsp_plateau),
@@ -4022,6 +4096,8 @@ impl OrganismCoordinator {
                             locality: ps_locality,
                             coulomb_ignited,
                             prompt,
+                            think_circuit_broken: capture.think_circuit_broken,
+                            gotcha_reflex_id: capture.gotcha_reflex_id.clone(),
                             capture,
                             compiled: false,
                             error_count: 1,
@@ -4130,6 +4206,8 @@ impl OrganismCoordinator {
                 locality: ps_locality,
                 coulomb_ignited,
                 prompt,
+                think_circuit_broken: capture.think_circuit_broken,
+                gotcha_reflex_id: capture.gotcha_reflex_id.clone(),
                 capture,
                 compiled: col.compiled,
                 error_count: col.error_count,
@@ -5694,6 +5772,7 @@ impl OrganismCoordinator {
                         .then(|| skeleton.rendered_summary.clone()),
                     upstream_delta_skeletons: upstream_delta_skeletons.cloned(),
                     l5_pt_directives: l5_pt_directives.cloned(),
+                    boot_injected_ids: std::collections::BTreeSet::new(),
                 });
             }
 
@@ -6924,6 +7003,8 @@ impl OrganismCoordinator {
                                 extra_body: matter_binding.extra_body.clone(),
                                 active_num_loops: matter_binding.active_num_loops,
                                 envelope_format: matter_binding.envelope_format,
+                                max_think_chars: matter_binding.effective_max_think_chars(),
+                                gotcha_reflex: None,
                             };
                             let captured = self.llm.execute_rf_impulse_captured(&ctx).await?;
                             let rf = captured.response;
@@ -7266,6 +7347,15 @@ impl OrganismCoordinator {
             .await
             .unwrap_or_default();
 
+        let mut boot_injected_ids: std::collections::BTreeSet<String> = boot
+            .pt_ids
+            .iter()
+            .chain(boot.it_ids.iter())
+            .chain(schemas.iter().map(|s| &s.id))
+            .cloned()
+            .collect();
+        boot_injected_ids.retain(|id| !id.trim().is_empty());
+
         let mut session = BunchCortexSession {
             bunch_id,
             run_id,
@@ -7274,6 +7364,7 @@ impl OrganismCoordinator {
             episode_id,
             l5_it_context,
             l5_pt_directives,
+            boot_injected_ids,
             last_step_mem_id: None,
             step_mem_ids: Vec::new(),
             contract_mem_id: None,
@@ -7951,6 +8042,7 @@ struct BunchCortexSession {
     episode_id: String,
     l5_it_context: Option<String>,
     l5_pt_directives: Option<String>,
+    boot_injected_ids: std::collections::BTreeSet<String>,
     last_step_mem_id: Option<String>,
     step_mem_ids: Vec<String>,
     contract_mem_id: Option<String>,
@@ -7995,6 +8087,7 @@ struct PsOrbitInput {
     repo_skeleton_summary: Option<String>,
     upstream_delta_skeletons: Option<String>,
     l5_pt_directives: Option<String>,
+    boot_injected_ids: std::collections::BTreeSet<String>,
 }
 
 fn evaluate_ps_particle_tier_selection(
@@ -8190,6 +8283,8 @@ fn build_ps_failed_envelope_record(
         locality,
         coulomb_ignited,
         prompt,
+        think_circuit_broken: false,
+        gotcha_reflex_id: None,
         capture: ImpulseCapture {
             raw_completion: err_msg.to_string(),
             summary: err_msg.to_string(),
@@ -8276,6 +8371,8 @@ fn build_failed_envelope_distill_record(
         locality,
         coulomb_ignited,
         prompt,
+        think_circuit_broken: false,
+        gotcha_reflex_id: None,
         capture: ImpulseCapture {
             raw_completion: err_msg.to_string(),
             summary: err_msg.to_string(),
@@ -12087,6 +12184,7 @@ mod tests {
             loop_schedule: Vec::new(),
             loop_param: "num_loops".into(),
             effort_schedule: vec!["none".into(), "low".into()],
+            max_think_chars: None,
             envelope_format: EnvelopeFormat::FencedFiles,
         }));
         cfg.distill.enabled = true;

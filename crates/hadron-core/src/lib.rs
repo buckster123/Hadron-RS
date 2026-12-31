@@ -44,10 +44,13 @@ pub use coordinator::{
 };
 pub use digest::{FleetDigest, IsotopeDigestRow, ReactionDigestRow, build_fleet_digest};
 pub use distill::{
-    DistillConfig, DistillRecord, EnvelopeFormat, GradeRequest, GradeResponse, ImpulseCapture,
+    DEFAULT_LOCAL_MAX_THINK_CHARS, DistillConfig, DistillRecord, EnvelopeFormat,
+    GOTCHA_REFLEX_PROBE_CHARS, GOTCHA_REFLEX_SECTION_HEADER, GradeRequest, GradeResponse,
+    ImpulseCapture, ORDER_A_HEAD_MAX_BYTES, ORDER_A_TAIL_MAX_BYTES, ORDER_A_THINK_MAX_BYTES,
     ParsedFencedEnvelope, PromptSnapshot, RewardDisqualifier, RewardInput, RewardVector,
-    RolloutBundleManifest, compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
-    normalize_declarative_summary, parse_fenced_files_raw,
+    RolloutBundleManifest, append_gotcha_reflex_tail, build_order_a_gotcha_query,
+    compute_rlvr_reward, deterministic_prompt_hash, format_fenced_files,
+    normalize_declarative_summary, parse_fenced_files_raw, snap_think_to_clause_boundary,
 };
 pub use distill_vault::{
     BundleMaterializeRequest, DistillExportFormat, DistillExportOptions, DistillExportReport,
@@ -100,20 +103,21 @@ pub use ports::{
     BootstrapPayload, BroadcastEventBus, BunchWorktrees, CapturedRfImpulse, CerebroMemoryType,
     CoherenceRequest, CoherenceVerdict, CortexStatsSnapshot, CreateSchemaRequest,
     CrossCrateAmendmentPetition, CrossCrateSystem4Request, CrossCrateSystem4Response,
-    CrossCrateSystem4Verdict, DreamReport, EventSink, HADRON_CORTEX_AGENT_ID,
-    HADRON_DREAM_AGENT_ID, JepaModelSummary, LandlockStatus, LanguageDoctorRow, LlmPort,
-    MemoryPort, MemoryScope, ModelDescriptor, ProcedureQuery, RecallQuery, RecalledMemory,
-    RememberOutcome, RememberRequest, RfImpulseResponse, RfPromptContext, SandboxPackageScope,
-    SandboxPort, SchemaQuery, StoreSkillRequest, SuperBunchPlannerRequest,
-    SuperBunchPlannerResponse, System4Request, estimate_jepa_maturity_gamma,
-    filter_and_rank_procedures_for_language, filter_schemas_for_language,
-    item_matches_language_firewall, norm_cerebro_tag, split_bootstrap_assembled_sections,
+    CrossCrateSystem4Verdict, DreamReport, EventSink, GotchaReflexHit, GotchaReflexProbe,
+    HADRON_CORTEX_AGENT_ID, HADRON_DREAM_AGENT_ID, JepaModelSummary, LandlockStatus,
+    LanguageDoctorRow, LlmPort, MemoryPort, MemoryScope, ModelDescriptor, ProcedureQuery,
+    RecallQuery, RecalledMemory, RememberOutcome, RememberRequest, RfImpulseResponse,
+    RfPromptContext, SandboxPackageScope, SandboxPort, SchemaQuery, StoreSkillRequest,
+    SuperBunchPlannerRequest, SuperBunchPlannerResponse, System4Request,
+    estimate_jepa_maturity_gamma, filter_and_rank_procedures_for_language,
+    filter_schemas_for_language, item_matches_language_firewall, norm_cerebro_tag,
+    split_bootstrap_assembled_sections,
 };
 pub use topology::{
     CustomReactionConfig, ElementBinding, ElementEndpointConfig, ElementTier, ElementsConfig,
     ReactionTopology, ResolvedReactionPlan, ResolvedTierBinding, TopologyConfig,
-    TopologyRolesConfig, reachable_reaction_pools, resolve_and_validate_multi_pool_reaction_plan,
-    resolve_and_validate_reaction_plan,
+    TopologyRolesConfig, reachable_reaction_pools, reasoning_effort_is_active,
+    resolve_and_validate_multi_pool_reaction_plan, resolve_and_validate_reaction_plan,
 };
 pub use vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,

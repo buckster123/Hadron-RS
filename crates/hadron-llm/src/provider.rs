@@ -13,10 +13,12 @@ use async_trait::async_trait;
 use hadron_core::config::LlmConfig;
 use hadron_core::{
     CapturedRfImpulse, CoherenceRequest, CoherenceVerdict, CrossCrateSystem4Request,
-    CrossCrateSystem4Response, EndpointLocality, EnvelopeFormat, HadronError, LlmPoolConfig,
-    LlmPort, ModelDescriptor, ModelRole, ProviderKind, Result, RfImpulseResponse, RfPromptContext,
+    CrossCrateSystem4Response, EndpointLocality, EnvelopeFormat, GOTCHA_REFLEX_PROBE_CHARS,
+    GotchaReflexHit, GotchaReflexProbe, HadronError, LlmPoolConfig, LlmPort, ModelDescriptor,
+    ModelRole, Polarity, ProviderKind, Result, RfImpulseResponse, RfPromptContext,
     SuperBunchPlannerRequest, SuperBunchPlannerResponse, System4ArbitrationResponse,
-    System4Request, is_loopback_base_url,
+    System4Request, append_gotcha_reflex_tail, is_loopback_base_url, reasoning_effort_is_active,
+    snap_think_to_clause_boundary,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -90,6 +92,25 @@ impl Drop for ActiveFlightGuard<'_> {
     }
 }
 
+/// Strictly monotonic per-orbit OpenAI-compatible SSE stream state machine (`D25.1` Guard #3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OrbitStreamPhase {
+    #[default]
+    Streaming,
+    ProbedAt240,
+    CircuitBrokenAt1400,
+}
+
+impl OrbitStreamPhase {
+    fn transition_to(&mut self, next: Self) {
+        debug_assert!(
+            next > *self,
+            "non-monotonic OrbitStreamPhase transition: {self:?} -> {next:?}"
+        );
+        *self = next;
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CompletionOverrides<'a> {
     pool_name: Option<&'a str>,
@@ -97,6 +118,9 @@ struct CompletionOverrides<'a> {
     reasoning_effort: Option<&'a str>,
     extra_body: Option<&'a BTreeMap<String, Value>>,
     force_json_mime: bool,
+    max_think_chars: Option<u32>,
+    gotcha_reflex: Option<&'a GotchaReflexProbe>,
+    initial_stream_phase: OrbitStreamPhase,
 }
 
 impl Default for CompletionOverrides<'_> {
@@ -107,6 +131,9 @@ impl Default for CompletionOverrides<'_> {
             reasoning_effort: None,
             extra_body: None,
             force_json_mime: true,
+            max_think_chars: None,
+            gotcha_reflex: None,
+            initial_stream_phase: OrbitStreamPhase::Streaming,
         }
     }
 }
@@ -116,6 +143,9 @@ struct CompletionOutput {
     text: String,
     thinking: Option<String>,
     tokens: u32,
+    effective_prompt_user: String,
+    think_circuit_broken: bool,
+    gotcha_reflex_id: Option<String>,
 }
 
 /// Production multi-provider & multi-pool HTTP client supporting dynamic `/models` discovery,
@@ -415,9 +445,16 @@ impl MultiProviderLlmClient {
                 let has_pool_extra = !rt.pool.extra_body.is_empty();
                 let has_override_extra = overrides.extra_body.is_some_and(|m| !m.is_empty());
                 let has_any_extra = has_pool_extra || has_override_extra;
+                let effort_active = reasoning_effort_is_active(overrides.reasoning_effort);
+                let effective_think_cap: Option<usize> = overrides
+                    .max_think_chars
+                    .filter(|&n| n > 0 && effort_active)
+                    .map(|n| n as usize);
+
                 let build_payload = |include_stream_opts: bool,
                                      include_effort: bool,
-                                     include_extra: bool|
+                                     include_extra: bool,
+                                     user_content: &str|
                  -> Value {
                     let mut obj = json!({
                         "model": model_id,
@@ -426,7 +463,7 @@ impl MultiProviderLlmClient {
                         "max_tokens": max_out,
                         "messages": [
                             { "role": "system", "content": prompt.system },
-                            { "role": "user", "content": prompt.user }
+                            { "role": "user", "content": user_content }
                         ]
                     });
                     if include_extra && let Some(map) = obj.as_object_mut() {
@@ -454,84 +491,286 @@ impl MultiProviderLlmClient {
                     obj
                 };
 
-                let mut resp = self
-                    .send_openai_stream_request(
-                        &url,
-                        key.as_deref(),
-                        build_payload(true, true, true),
+                let mut active_user_prompt = prompt.user.clone();
+                let mut stream_phase = overrides.initial_stream_phase;
+                let mut recorded_reflex_id: Option<String> = None;
+                let mut accumulated_abort_tokens: u32 = 0;
+
+                // At most 2 Phase-1 stream attempts per orbit: initial stream (`Streaming`) and
+                // at most 1 `[PRE-FLIGHT GOTCHA REFLEX]` tail-appended retry (`ProbedAt240`, `D25.1` Guard #3).
+                for attempt_idx in 0..2 {
+                    let mut include_stream_opts = true;
+                    let mut include_extra = true;
+                    let mut resp = self
+                        .send_openai_stream_request(
+                            &url,
+                            key.as_deref(),
+                            build_payload(true, true, true, &active_user_prompt),
+                        )
+                        .await?;
+                    if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+                        let err_body = resp.text().await.unwrap_or_default();
+                        let extra_rejected = has_any_extra
+                            && (rt.pool.extra_body.keys().any(|k| err_body.contains(k))
+                                || overrides
+                                    .extra_body
+                                    .is_some_and(|m| m.keys().any(|k| err_body.contains(k)))
+                                || err_body.to_ascii_lowercase().contains("unknown")
+                                || err_body.to_ascii_lowercase().contains("unrecognized")
+                                || err_body.to_ascii_lowercase().contains("unsupported")
+                                || err_body.to_ascii_lowercase().contains("extra inputs"));
+                        let unsupported_opt = err_body.contains("stream_options")
+                            || err_body.contains("reasoning_effort")
+                            || extra_rejected;
+                        if unsupported_opt {
+                            tracing::warn!(
+                                pool = %rt.label,
+                                model = %model_id,
+                                err_body = %err_body,
+                                "OpenAI-compat endpoint rejected optional request keys (HTTP 400); retrying with optional stream_options/reasoning_effort/extra_body stripped"
+                            );
+                            include_stream_opts = false;
+                            include_extra = !extra_rejected;
+                            resp = self
+                                .send_openai_stream_request(
+                                    &url,
+                                    key.as_deref(),
+                                    build_payload(false, false, include_extra, &active_user_prompt),
+                                )
+                                .await?;
+                        } else {
+                            return Err((
+                                HadronError::Llm(format!(
+                                    "OpenAI-compat HTTP 400 (pool '{}'): {err_body}",
+                                    rt.label
+                                )),
+                                false,
+                            )
+                                .into());
+                        }
+                    }
+
+                    let status = resp.status();
+                    if !status.is_success() {
+                        let headers = resp.headers().clone();
+                        let body = resp.text().await.unwrap_or_default();
+                        return Err(classify_http_failure(
+                            status,
+                            &headers,
+                            &body,
+                            format!("OpenAI-compat HTTP {status} (pool '{}'): {body}", rt.label),
+                        ));
+                    }
+
+                    let stream_tag =
+                        format!("OpenAI-compat SSE `{model_id}` (pool '{}')", rt.label);
+                    let reflex_for_stream = if attempt_idx == 0
+                        && effort_active
+                        && stream_phase == OrbitStreamPhase::Streaming
+                    {
+                        overrides.gotcha_reflex
+                    } else {
+                        None
+                    };
+
+                    let outcome = scan_openai_sse_stream_incremental(
+                        &mut resp,
+                        &stream_tag,
+                        &active_user_prompt,
+                        &mut stream_phase,
+                        reflex_for_stream,
+                        effective_think_cap,
                     )
                     .await?;
-                if resp.status() == reqwest::StatusCode::BAD_REQUEST {
-                    let err_body = resp.text().await.unwrap_or_default();
-                    let extra_rejected = has_any_extra
-                        && (rt.pool.extra_body.keys().any(|k| err_body.contains(k))
-                            || overrides
-                                .extra_body
-                                .is_some_and(|m| m.keys().any(|k| err_body.contains(k)))
-                            || err_body.to_ascii_lowercase().contains("unknown")
-                            || err_body.to_ascii_lowercase().contains("unrecognized")
-                            || err_body.to_ascii_lowercase().contains("unsupported")
-                            || err_body.to_ascii_lowercase().contains("extra inputs"));
-                    let unsupported_opt = err_body.contains("stream_options")
-                        || err_body.contains("reasoning_effort")
-                        || extra_rejected;
-                    if unsupported_opt {
-                        tracing::warn!(
-                            pool = %rt.label,
-                            model = %model_id,
-                            err_body = %err_body,
-                            "OpenAI-compat endpoint rejected optional request keys (HTTP 400); retrying with optional stream_options/reasoning_effort/extra_body stripped"
-                        );
-                        resp = self
-                            .send_openai_stream_request(
-                                &url,
-                                key.as_deref(),
-                                build_payload(false, false, !extra_rejected),
-                            )
-                            .await?;
-                    } else {
-                        return Err((
-                            HadronError::Llm(format!(
-                                "OpenAI-compat HTTP 400 (pool '{}'): {err_body}",
+
+                    match outcome {
+                        OpenAiStreamOutcome::Completed {
+                            text,
+                            thinking,
+                            tokens,
+                        } => {
+                            if let Some(th) = &thinking {
+                                tracing::debug!(
+                                    pool = %rt.label,
+                                    model = %model_id,
+                                    thinking_chars = th.len(),
+                                    "stripped reasoning block from OpenAiCompatSse response"
+                                );
+                            }
+                            let total_tok = accumulated_abort_tokens.saturating_add(tokens);
+                            self.total_tokens
+                                .fetch_add(u64::from(total_tok), Ordering::Relaxed);
+                            return Ok(CompletionOutput {
+                                text,
+                                thinking,
+                                tokens: total_tok,
+                                effective_prompt_user: active_user_prompt,
+                                think_circuit_broken: false,
+                                gotcha_reflex_id: recorded_reflex_id,
+                            });
+                        }
+                        OpenAiStreamOutcome::ReflexTriggered {
+                            hit,
+                            partial_tokens,
+                        } => {
+                            // Drop Phase-1 HTTP socket immediately so FastFlowLM `is_cancelled()` halts NPU decode.
+                            drop(resp);
+                            accumulated_abort_tokens =
+                                accumulated_abort_tokens.saturating_add(partial_tokens);
+                            tracing::info!(
+                                pool = %rt.label,
+                                model = %model_id,
+                                procedure_id = %hit.procedure_id,
+                                phase = ?stream_phase,
+                                "early-<think> Order-A Cerebro v1.4 reflex hit; aborting Phase 1 and retrying once with tail directive"
+                            );
+                            active_user_prompt = append_gotcha_reflex_tail(
+                                &active_user_prompt,
+                                &hit.procedure_id,
+                                &hit.hint_text,
+                            );
+                            recorded_reflex_id = Some(hit.procedure_id);
+                            continue;
+                        }
+                        OpenAiStreamOutcome::ThinkCapReached {
+                            snapped_reasoning,
+                            partial_tokens,
+                        } => {
+                            // Drop Phase-1 HTTP socket immediately and execute Phase 2 via `continue_final_message: true`
+                            // (`temperature = 0.2`, reflex bypassed because `stream_phase == CircuitBrokenAt1400`, Guard #3).
+                            drop(resp);
+                            accumulated_abort_tokens =
+                                accumulated_abort_tokens.saturating_add(partial_tokens);
+                            let cap_val = effective_think_cap.unwrap_or(1_400);
+                            tracing::info!(
+                                pool = %rt.label,
+                                model = %model_id,
+                                max_think_chars = cap_val,
+                                snapped_len = snapped_reasoning.len(),
+                                "Phase-1 <think> ceiling reached; switching to Phase-2 continue_final_message completion"
+                            );
+                            let closed_think = format!(
+                                "<think>\n{snapped_reasoning}\nConcluding analysis: emit the complete solution envelope now.\n</think>\n"
+                            );
+                            let mut phase2_payload = json!({
+                                "model": model_id,
+                                "stream": true,
+                                "continue_final_message": true,
+                                "temperature": 0.2_f32,
+                                "top_p": 0.95_f32,
+                                "max_tokens": max_out,
+                                "messages": [
+                                    { "role": "system", "content": prompt.system },
+                                    { "role": "user", "content": active_user_prompt },
+                                    { "role": "assistant", "content": closed_think }
+                                ]
+                            });
+                            if include_extra && let Some(map) = phase2_payload.as_object_mut() {
+                                for (k, v) in &rt.pool.extra_body {
+                                    if !matches!(
+                                        k.as_str(),
+                                        "model"
+                                            | "messages"
+                                            | "stream"
+                                            | "continue_final_message"
+                                            | "add_generation_prompt"
+                                            | "reasoning_effort"
+                                    ) {
+                                        map.insert(k.clone(), v.clone());
+                                    }
+                                }
+                                if let Some(ext) = overrides.extra_body {
+                                    for (k, v) in ext {
+                                        if !matches!(
+                                            k.as_str(),
+                                            "model"
+                                                | "messages"
+                                                | "stream"
+                                                | "continue_final_message"
+                                                | "add_generation_prompt"
+                                                | "reasoning_effort"
+                                        ) {
+                                            map.insert(k.clone(), v.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            if include_stream_opts {
+                                phase2_payload["stream_options"] = json!({ "include_usage": true });
+                            }
+
+                            let mut p2_resp = self
+                                .send_openai_stream_request(&url, key.as_deref(), phase2_payload)
+                                .await?;
+
+                            // Guard #2: Graceful HTTP 400 / 422 fallback if a strict non-flm/vLLM server
+                            // rejects `continue_final_message: true`.
+                            if matches!(
+                                p2_resp.status(),
+                                reqwest::StatusCode::BAD_REQUEST
+                                    | reqwest::StatusCode::UNPROCESSABLE_ENTITY
+                            ) {
+                                let mut fallback = build_payload(
+                                    include_stream_opts,
+                                    false,
+                                    include_extra,
+                                    &active_user_prompt,
+                                );
+                                fallback["temperature"] = json!(0.2_f32);
+                                fallback["reasoning_effort"] = json!("none");
+                                p2_resp = self
+                                    .send_openai_stream_request(&url, key.as_deref(), fallback)
+                                    .await?;
+                            }
+
+                            let p2_status = p2_resp.status();
+                            if !p2_status.is_success() {
+                                let headers = p2_resp.headers().clone();
+                                let body = p2_resp.text().await.unwrap_or_default();
+                                return Err(classify_http_failure(
+                                    p2_status,
+                                    &headers,
+                                    &body,
+                                    format!(
+                                        "OpenAI-compat Phase-2 HTTP {p2_status} (pool '{}'): {body}",
+                                        rt.label
+                                    ),
+                                ));
+                            }
+
+                            let p2_tag = format!(
+                                "OpenAI-compat Phase-2 SSE `{model_id}` (pool '{}')",
                                 rt.label
-                            )),
-                            false,
-                        )
-                            .into());
+                            );
+                            let p2_bytes =
+                                read_sse_stream_with_idle_ceiling(&mut p2_resp, &p2_tag).await?;
+                            let p2_body = String::from_utf8_lossy(&p2_bytes);
+                            let (p2_text, _p2_thinking, p2_tokens) =
+                                parse_openai_sse_or_json_body(&p2_body)?;
+                            let total_tok = accumulated_abort_tokens.saturating_add(p2_tokens);
+                            self.total_tokens
+                                .fetch_add(u64::from(total_tok), Ordering::Relaxed);
+                            let combined_thinking = format!(
+                                "{snapped_reasoning}\n[think circuit-breaker: capped at {cap_val} chars]"
+                            );
+                            return Ok(CompletionOutput {
+                                text: p2_text,
+                                thinking: Some(combined_thinking),
+                                tokens: total_tok,
+                                effective_prompt_user: active_user_prompt,
+                                think_circuit_broken: true,
+                                gotcha_reflex_id: recorded_reflex_id,
+                            });
+                        }
                     }
                 }
-
-                let status = resp.status();
-                if !status.is_success() {
-                    let headers = resp.headers().clone();
-                    let body = resp.text().await.unwrap_or_default();
-                    return Err(classify_http_failure(
-                        status,
-                        &headers,
-                        &body,
-                        format!("OpenAI-compat HTTP {status} (pool '{}'): {body}", rt.label),
-                    ));
-                }
-
-                let stream_tag = format!("OpenAI-compat SSE `{model_id}` (pool '{}')", rt.label);
-                let raw_bytes = read_sse_stream_with_idle_ceiling(&mut resp, &stream_tag).await?;
-                let body = String::from_utf8_lossy(&raw_bytes);
-                let (text, thinking, tokens) = parse_openai_sse_or_json_body(&body)?;
-                if let Some(th) = &thinking {
-                    tracing::debug!(
-                        pool = %rt.label,
-                        model = %model_id,
-                        thinking_chars = th.len(),
-                        "stripped reasoning block from OpenAiCompatSse response"
-                    );
-                }
-                self.total_tokens
-                    .fetch_add(u64::from(tokens), Ordering::Relaxed);
-                Ok(CompletionOutput {
-                    text,
-                    thinking,
-                    tokens,
-                })
+                Err((
+                    HadronError::Llm(format!(
+                        "OpenAI-compat orbit stream loop exhausted unexpectedly on `{model_id}`"
+                    )),
+                    false,
+                )
+                    .into())
             }
             ProviderKind::Anthropic => {
                 let k = key.ok_or_else(|| {
@@ -603,6 +842,9 @@ impl MultiProviderLlmClient {
                     text,
                     thinking: None,
                     tokens,
+                    effective_prompt_user: prompt.user.clone(),
+                    think_circuit_broken: false,
+                    gotcha_reflex_id: None,
                 })
             }
             ProviderKind::Gemini => {
@@ -687,6 +929,9 @@ impl MultiProviderLlmClient {
                     text,
                     thinking: None,
                     tokens,
+                    effective_prompt_user: prompt.user.clone(),
+                    think_circuit_broken: false,
+                    gotcha_reflex_id: None,
                 })
             }
         }
@@ -720,6 +965,399 @@ impl MultiProviderLlmClient {
                 )
             })
     }
+}
+
+enum OpenAiStreamOutcome {
+    Completed {
+        text: String,
+        thinking: Option<String>,
+        tokens: u32,
+    },
+    ReflexTriggered {
+        hit: GotchaReflexHit,
+        partial_tokens: u32,
+    },
+    ThinkCapReached {
+        snapped_reasoning: String,
+        partial_tokens: u32,
+    },
+}
+
+struct IncrementalOpenAiScanner {
+    out_text: String,
+    reasoning_buf: String,
+    in_inline_think: bool,
+    inline_scan_buf: String,
+    saw_think_close: bool,
+    saw_visible_output: bool,
+    saw_tool_calls: bool,
+    max_tokens: u64,
+    frames_seen: usize,
+}
+
+impl IncrementalOpenAiScanner {
+    fn new() -> Self {
+        Self {
+            out_text: String::new(),
+            reasoning_buf: String::new(),
+            in_inline_think: false,
+            inline_scan_buf: String::new(),
+            saw_think_close: false,
+            saw_visible_output: false,
+            saw_tool_calls: false,
+            max_tokens: 0,
+            frames_seen: 0,
+        }
+    }
+
+    fn think_disarmed(&self) -> bool {
+        self.saw_think_close || self.saw_visible_output || self.saw_tool_calls
+    }
+
+    fn estimated_partial_tokens(&self) -> u32 {
+        if self.max_tokens > 0 {
+            self.max_tokens as u32
+        } else {
+            ((self.reasoning_buf.len() as u32) / 4).max(1)
+        }
+    }
+
+    fn feed_sse_line(&mut self, raw_line: &str) -> std::result::Result<(), (HadronError, bool)> {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+            return Ok(());
+        }
+        let Some(data_str) = line.strip_prefix("data:") else {
+            return Ok(());
+        };
+        let payload = data_str.trim();
+        if payload.is_empty() || payload == "[DONE]" {
+            return Ok(());
+        }
+        let val: Value = serde_json::from_str(payload).map_err(|e| {
+            (
+                HadronError::Llm(format!("invalid OpenAI-compat SSE JSON frame: {e}")),
+                false,
+            )
+        })?;
+        self.frames_seen += 1;
+
+        if let Some(err_obj) = val.get("error")
+            && !err_obj.is_null()
+        {
+            return Err((
+                HadronError::Llm(format!("OpenAI-compat stream error frame: {err_obj}")),
+                true,
+            ));
+        }
+        if let Some(usage) = val.get("usage") {
+            if let Some(tot) = usage["total_tokens"].as_u64() {
+                self.max_tokens = self.max_tokens.max(tot);
+            } else {
+                let pt = usage["prompt_tokens"].as_u64().unwrap_or(0);
+                let ct = usage["completion_tokens"].as_u64().unwrap_or(0);
+                self.max_tokens = self.max_tokens.max(pt.saturating_add(ct));
+            }
+        }
+
+        if let Some(choice) = val["choices"].as_array().and_then(|c| c.first()) {
+            let delta = &choice["delta"];
+            if !delta.is_null() {
+                if let Some(rc) = delta["reasoning_content"]
+                    .as_str()
+                    .or_else(|| delta["reasoning"].as_str())
+                    .or_else(|| delta["thinking"].as_str())
+                    && !rc.is_empty()
+                {
+                    self.reasoning_buf.push_str(rc);
+                }
+                if let Some(tcs) = delta["tool_calls"].as_array()
+                    && !tcs.is_empty()
+                {
+                    self.saw_tool_calls = true;
+                }
+                if let Some(c) = delta["content"].as_str()
+                    && !c.is_empty()
+                {
+                    self.feed_inline_content(c);
+                }
+            } else {
+                let msg = &choice["message"];
+                if let Some(rc) = msg["reasoning_content"]
+                    .as_str()
+                    .or_else(|| msg["reasoning"].as_str())
+                    .or_else(|| msg["thinking"].as_str())
+                    && !rc.is_empty()
+                {
+                    self.reasoning_buf.push_str(rc);
+                }
+                if let Some(tcs) = msg["tool_calls"].as_array()
+                    && !tcs.is_empty()
+                {
+                    self.saw_tool_calls = true;
+                }
+                if let Some(c) = msg["content"].as_str()
+                    && !c.is_empty()
+                {
+                    self.feed_inline_content(c);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn feed_inline_content(&mut self, chunk: &str) {
+        self.inline_scan_buf.push_str(chunk);
+        loop {
+            if !self.in_inline_think {
+                if let Some(pos) = self.inline_scan_buf.find("<think>") {
+                    let before = &self.inline_scan_buf[..pos];
+                    if !before.is_empty() {
+                        if !before.trim().is_empty() {
+                            self.saw_visible_output = true;
+                        }
+                        self.out_text.push_str(before);
+                    }
+                    self.inline_scan_buf.drain(..pos + "<think>".len());
+                    self.in_inline_think = true;
+                    continue;
+                }
+                let hold = partial_tag_hold_len(&self.inline_scan_buf, "<think>");
+                let safe_len = self.inline_scan_buf.len() - hold;
+                if safe_len > 0 {
+                    let emit = &self.inline_scan_buf[..safe_len];
+                    if !self.reasoning_buf.is_empty() || !emit.trim().is_empty() {
+                        self.saw_visible_output = true;
+                    }
+                    self.out_text.push_str(emit);
+                    self.inline_scan_buf.drain(..safe_len);
+                }
+                break;
+            } else {
+                if let Some(pos) = self.inline_scan_buf.find("</think>") {
+                    let thought = &self.inline_scan_buf[..pos];
+                    if !thought.is_empty() {
+                        self.reasoning_buf.push_str(thought);
+                    }
+                    self.inline_scan_buf.drain(..pos + "</think>".len());
+                    self.in_inline_think = false;
+                    self.saw_think_close = true;
+                    continue;
+                }
+                let hold = partial_tag_hold_len(&self.inline_scan_buf, "</think>");
+                let safe_len = self.inline_scan_buf.len() - hold;
+                if safe_len > 0 {
+                    self.reasoning_buf
+                        .push_str(&self.inline_scan_buf[..safe_len]);
+                    self.inline_scan_buf.drain(..safe_len);
+                }
+                break;
+            }
+        }
+    }
+
+    fn finish(mut self) -> std::result::Result<(String, Option<String>, u32), (HadronError, bool)> {
+        if !self.inline_scan_buf.is_empty() {
+            if self.in_inline_think {
+                self.reasoning_buf.push_str(&self.inline_scan_buf);
+            } else {
+                self.out_text.push_str(&self.inline_scan_buf);
+            }
+            self.inline_scan_buf.clear();
+        }
+        if self.frames_seen == 0 {
+            return Err((
+                HadronError::Llm("no valid OpenAI-compat SSE frames found in response".into()),
+                true,
+            ));
+        }
+        let (clean_slice, inline_thought) = strip_leading_reasoning_slice(&self.out_text);
+        if let Some(th) = inline_thought {
+            if !self.reasoning_buf.is_empty() {
+                self.reasoning_buf.push('\n');
+            }
+            self.reasoning_buf.push_str(th);
+        }
+        if clean_slice.is_empty() {
+            return Err((
+                HadronError::Llm(format!(
+                    "missing non-thought assistant content across {} OpenAI-compat frame(s) (reasoning_chars={})",
+                    self.frames_seen,
+                    self.reasoning_buf.len()
+                )),
+                true,
+            ));
+        }
+        let extracted_reasoning =
+            (!self.reasoning_buf.trim().is_empty()).then_some(self.reasoning_buf);
+        Ok((
+            clean_slice.to_string(),
+            extracted_reasoning,
+            self.max_tokens as u32,
+        ))
+    }
+}
+
+fn partial_tag_hold_len(buf: &str, tag: &str) -> usize {
+    let max_check = (tag.len() - 1).min(buf.len());
+    for len in (1..=max_check).rev() {
+        let start = buf.len() - len;
+        if buf.is_char_boundary(start) && tag.starts_with(&buf[start..]) {
+            return len;
+        }
+    }
+    0
+}
+
+/// Incremental OpenAI-compat SSE reader enforcing `180s` idle / `900s` total ceilings (`D18`/`D21`)
+/// alongside the monotonic `Streaming -> ProbedAt240 -> CircuitBrokenAt1400` state machine (`D25.1`).
+async fn scan_openai_sse_stream_incremental(
+    resp: &mut reqwest::Response,
+    stream_tag: &str,
+    prompt_user: &str,
+    phase: &mut OrbitStreamPhase,
+    gotcha_reflex: Option<&GotchaReflexProbe>,
+    max_think_chars: Option<usize>,
+) -> std::result::Result<OpenAiStreamOutcome, (HadronError, bool)> {
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") && !content_type.contains("event-stream") {
+        let raw_bytes = read_sse_stream_with_idle_ceiling(resp, stream_tag).await?;
+        let body = String::from_utf8_lossy(&raw_bytes);
+        let (text, thinking, tokens) = parse_openai_sse_or_json_body(&body)?;
+        return Ok(OpenAiStreamOutcome::Completed {
+            text,
+            thinking,
+            tokens,
+        });
+    }
+
+    let stream_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(900);
+    let mut raw_fallback: Vec<u8> = Vec::new();
+    let mut mode_decided = content_type.contains("event-stream");
+    let mut is_single_json = false;
+    let mut line_buf = String::new();
+    let mut scanner = IncrementalOpenAiScanner::new();
+    let mut bytes_received = 0usize;
+
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= stream_deadline {
+            return Err((
+                HadronError::Llm(format!(
+                    "{stream_tag} exceeded 900s safety ceiling ({bytes_received} bytes received)"
+                )),
+                false,
+            ));
+        }
+        let wait = (stream_deadline - now).min(std::time::Duration::from_secs(180));
+        match tokio::time::timeout(wait, resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                bytes_received += chunk.len();
+                if !mode_decided {
+                    raw_fallback.extend_from_slice(&chunk);
+                    let preview = String::from_utf8_lossy(&raw_fallback);
+                    let trimmed = preview.trim_start();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    mode_decided = true;
+                    if trimmed.starts_with('{') {
+                        is_single_json = true;
+                        continue;
+                    }
+                    line_buf.push_str(&preview);
+                    raw_fallback.clear();
+                } else if is_single_json {
+                    raw_fallback.extend_from_slice(&chunk);
+                    continue;
+                } else {
+                    line_buf.push_str(&String::from_utf8_lossy(&chunk));
+                }
+
+                while let Some(nl) = line_buf.find('\n') {
+                    let line = line_buf[..nl].trim_end_matches('\r').to_string();
+                    line_buf.drain(..=nl);
+                    scanner.feed_sse_line(&line)?;
+
+                    if !scanner.think_disarmed() {
+                        // Monotonic Transition 1: `Streaming -> ProbedAt240` (at most once per orbit, Guard #3)
+                        if *phase == OrbitStreamPhase::Streaming
+                            && scanner.reasoning_buf.len() >= GOTCHA_REFLEX_PROBE_CHARS
+                        {
+                            phase.transition_to(OrbitStreamPhase::ProbedAt240);
+                            if let Some(probe) = gotcha_reflex
+                                && let Some(hit) =
+                                    probe.evaluate(prompt_user, &scanner.reasoning_buf).await
+                            {
+                                return Ok(OpenAiStreamOutcome::ReflexTriggered {
+                                    hit,
+                                    partial_tokens: scanner.estimated_partial_tokens(),
+                                });
+                            }
+                        }
+
+                        // Monotonic Transition 2: `{Streaming | ProbedAt240} -> CircuitBrokenAt1400` (Guard #2 & #3)
+                        if *phase < OrbitStreamPhase::CircuitBrokenAt1400
+                            && let Some(cap) = max_think_chars
+                            && scanner.reasoning_buf.len() >= cap
+                        {
+                            phase.transition_to(OrbitStreamPhase::CircuitBrokenAt1400);
+                            let snapped =
+                                snap_think_to_clause_boundary(&scanner.reasoning_buf, cap)
+                                    .to_string();
+                            return Ok(OpenAiStreamOutcome::ThinkCapReached {
+                                snapped_reasoning: snapped,
+                                partial_tokens: scanner.estimated_partial_tokens(),
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                let retryable = !e.is_timeout();
+                return Err((
+                    HadronError::Llm(format!("{stream_tag} read failed: {e}")),
+                    retryable,
+                ));
+            }
+            Err(_) => {
+                return Err((
+                    HadronError::Llm(format!(
+                        "{stream_tag} went idle for >180s ({bytes_received} bytes received)"
+                    )),
+                    false,
+                ));
+            }
+        }
+    }
+
+    if is_single_json || (!mode_decided && !raw_fallback.is_empty()) {
+        let body = String::from_utf8_lossy(&raw_fallback);
+        let (text, thinking, tokens) = parse_openai_sse_or_json_body(&body)?;
+        return Ok(OpenAiStreamOutcome::Completed {
+            text,
+            thinking,
+            tokens,
+        });
+    }
+
+    if !line_buf.trim().is_empty() {
+        let tail = line_buf.trim_end_matches('\r').to_string();
+        scanner.feed_sse_line(&tail)?;
+    }
+
+    let (text, thinking, tokens) = scanner.finish()?;
+    Ok(OpenAiStreamOutcome::Completed {
+        text,
+        thinking,
+        tokens,
+    })
 }
 
 /// Streams HTTP response chunks enforcing a `180s` between-chunk idle timeout and a `900s`
@@ -1290,6 +1928,10 @@ impl LlmPort for MultiProviderLlmClient {
                 ctx.role,
                 ModelRole::SpecArchitect | ModelRole::System4Architect
             );
+        let reflex_override = (ctx.polarity == Polarity::Matter
+            && reasoning_effort_is_active(ctx.reasoning_effort.as_deref()))
+        .then_some(ctx.gotcha_reflex.as_ref())
+        .flatten();
         let out = self
             .complete_prompt_routed(
                 &ctx.model_id,
@@ -1301,6 +1943,9 @@ impl LlmPort for MultiProviderLlmClient {
                     reasoning_effort: ctx.reasoning_effort.as_deref(),
                     extra_body: (!ctx.extra_body.is_empty()).then_some(&ctx.extra_body),
                     force_json_mime,
+                    max_think_chars: ctx.max_think_chars,
+                    gotcha_reflex: reflex_override,
+                    initial_stream_phase: OrbitStreamPhase::Streaming,
                 },
             )
             .await?;
@@ -1324,11 +1969,13 @@ impl LlmPort for MultiProviderLlmClient {
         Ok(CapturedRfImpulse {
             response,
             prompt_system: prompt.system,
-            prompt_user: prompt.user,
+            prompt_user: out.effective_prompt_user,
             raw_completion: out.text,
             thinking: out.thinking,
             reasoning_chars,
             envelope_used,
+            think_circuit_broken: out.think_circuit_broken,
+            gotcha_reflex_id: out.gotcha_reflex_id,
         })
     }
 
@@ -1491,6 +2138,8 @@ impl LlmPort for ScriptedMockLlmClient {
             thinking,
             reasoning_chars,
             envelope_used,
+            think_circuit_broken: false,
+            gotcha_reflex_id: None,
         })
     }
 
@@ -1500,5 +2149,314 @@ impl LlmPort for ScriptedMockLlmClient {
             rationale: "Scripted deterministic coherence pass".to_string(),
             tokens_used: 120,
         })
+    }
+}
+
+#[cfg(test)]
+mod d25_1_sse_tests {
+    use super::*;
+    use hadron_core::{
+        CerebroMemoryType, CrateTargetKind, DreamReport, LanguageKind, MorphogenState,
+        ProcedureQuery, RecallQuery, RecalledMemory, RememberRequest, RingKind, StoreSkillRequest,
+    };
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct CountingReflexMemory {
+        calls: AtomicUsize,
+        procedure: Option<RecalledMemory>,
+        last_queries: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl hadron_core::MemoryPort for CountingReflexMemory {
+        async fn bootstrap_session(&self, _q: &str, _a: &str) -> Result<String> {
+            Ok(String::new())
+        }
+        async fn remember(&self, _r: RememberRequest) -> Result<String> {
+            Ok("mem_1".into())
+        }
+        async fn recall(&self, _q: RecallQuery) -> Result<Vec<RecalledMemory>> {
+            Ok(Vec::new())
+        }
+        async fn store_repair_skill(&self, _r: StoreSkillRequest) -> Result<String> {
+            Ok("proc_1".into())
+        }
+        async fn record_skill_outcome(&self, _id: &str, _won: bool) -> Result<()> {
+            Ok(())
+        }
+        async fn ingest_reference_file(&self, _p: &Path, _t: Vec<String>) -> Result<usize> {
+            Ok(0)
+        }
+        async fn trigger_dream(&self, _a: Option<&str>) -> Result<DreamReport> {
+            Ok(DreamReport::default())
+        }
+        async fn find_relevant_procedures(
+            &self,
+            query: ProcedureQuery,
+        ) -> Result<Vec<RecalledMemory>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.last_queries.lock().unwrap().push(query.query);
+            Ok(self.procedure.iter().cloned().collect())
+        }
+    }
+
+    async fn read_mock_http_json(sock: &mut TcpStream) -> Value {
+        let mut buf = Vec::with_capacity(8192);
+        let mut tmp = [0u8; 2048];
+        let mut hdr_end_opt = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if hdr_end_opt.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                hdr_end_opt = Some(end);
+                for line in String::from_utf8_lossy(&buf[..pos]).lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = hdr_end_opt
+                && buf.len() >= end + content_len
+            {
+                return serde_json::from_slice(&buf[end..end + content_len]).unwrap();
+            }
+        }
+        panic!("incomplete HTTP JSON request");
+    }
+
+    fn sample_matter_ctx(
+        effort: &str,
+        max_think_chars: Option<u32>,
+        gotcha_reflex: Option<GotchaReflexProbe>,
+    ) -> RfPromptContext {
+        let mut owned = BTreeMap::new();
+        owned.insert(
+            PathBuf::from("src/guard.rs"),
+            "pub fn hash_seq(seq: u64) -> u64 { todo!() }\n".to_string(),
+        );
+        RfPromptContext {
+            role: ModelRole::MatterCoder,
+            model_id: "dory2-loopdraft:4b".to_string(),
+            temperature: 0.6,
+            diff_line_cap: 120,
+            task_goal: "Implement FNV-1a u64 hash".to_string(),
+            module_name: "guard".to_string(),
+            ring: RingKind::Ps,
+            polarity: Polarity::Matter,
+            contract_files: BTreeMap::new(),
+            owned_files: owned,
+            active_diagnostics: Vec::new(),
+            recalled_memories: Vec::new(),
+            morphogens: MorphogenState::default(),
+            request_mitosis: false,
+            cytokinesis_stem: None,
+            allowed_owned_paths: vec![PathBuf::from("src/guard.rs")],
+            mass_ceiling_loc: 400,
+            target_package: None,
+            crate_rel_dir: PathBuf::new(),
+            language: LanguageKind::Rust,
+            target_kind: CrateTargetKind::default(),
+            repo_skeleton_summary: None,
+            upstream_delta_skeletons: None,
+            focus_files: BTreeMap::new(),
+            s4_binding_ruling: None,
+            pool_name: None,
+            max_output_tokens_override: Some(2048),
+            reasoning_effort: Some(effort.to_string()),
+            l5_it_context: None,
+            l5_pt_directives: None,
+            extra_body: BTreeMap::new(),
+            active_num_loops: Some(1),
+            envelope_format: EnvelopeFormat::FencedFiles,
+            max_think_chars,
+            gotcha_reflex,
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_reflex_aborts_at_240_chars_retries_once_with_tail_hint_and_persists_post_hint_prompt()
+     {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Attempt 1: stream >240 chars of `<think>` -> aborted by client when reflex hits!
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let req1 = read_mock_http_json(&mut s1).await;
+            let u1 = req1["messages"][1]["content"].as_str().unwrap();
+            assert!(!u1.contains("PRE-FLIGHT GOTCHA REFLEX"));
+
+            let hdr =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = s1.write_all(hdr.as_bytes()).await;
+            let long_cot = "┌─ Analyzing E0614 borrow failure on `for &b in seq.to_be_bytes()` — in Rust 2024 fixed arrays iterate by value (`u8`), let me double-check every trait impl and loop invariant across 300+ characters so we cross the 240-byte early-think reflex gate cleanly. ";
+            let frame1 = format!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"reasoning_content": long_cot}}]})
+            );
+            let _ = s1.write_all(frame1.as_bytes()).await;
+            let _ = s1.flush().await;
+
+            // Attempt 2 (post-reflex retry): MUST carry `[PRE-FLIGHT GOTCHA REFLEX]` at tail of `user`
+            // and MUST NOT re-trigger reflex even when `<think>` crosses 240 chars again!
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let req2 = read_mock_http_json(&mut s2).await;
+            let u2 = req2["messages"][1]["content"].as_str().unwrap();
+            assert!(u2.contains("[PRE-FLIGHT GOTCHA REFLEX id=`proc_e0614`]"));
+            assert!(
+                u2.trim_end()
+                    .ends_with("Iterate `seq.to_be_bytes()` by value (`for b in ...`).")
+            );
+
+            let fenced = "### SUMMARY: Implemented FNV-1a hash\n### CONTRACT_COMPLIANT: false\n### FILE: src/guard.rs\n```rust\npub fn hash_seq(seq: u64) -> u64 {\n    let mut h = 0xcbf29ce484222325_u64;\n    for b in seq.to_be_bytes() {\n        h ^= u64::from(b);\n        h = h.wrapping_mul(0x100000001b3);\n    }\n    h\n}\n```\n";
+            let sse2 = format!(
+                "{hdr}data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"reasoning_content": long_cot}}]}),
+                json!({"choices":[{"delta":{"content": fenced},"finish_reason":"stop"}],"usage":{"total_tokens":180}})
+            );
+            s2.write_all(sse2.as_bytes()).await.unwrap();
+        });
+
+        let mem = Arc::new(CountingReflexMemory {
+            calls: AtomicUsize::new(0),
+            procedure: Some(RecalledMemory {
+                id: "proc_e0614".to_string(),
+                content: "Iterate `seq.to_be_bytes()` by value (`for b in ...`).".to_string(),
+                memory_type: CerebroMemoryType::Procedural,
+                score: 0.91,
+                tags: vec!["lang:rust".to_string(), "hadron:repair".to_string()],
+                is_skill_champion: true,
+                btsp_plateau: false,
+                rpe_alert: false,
+                last_rpe: None,
+            }),
+            last_queries: Mutex::new(Vec::new()),
+        });
+        let probe = GotchaReflexProbe {
+            memory: mem.clone(),
+            language: LanguageKind::Rust,
+            module_name: "guard".to_string(),
+            active_diagnostics: Vec::new(),
+            excluded_ids: BTreeSet::new(),
+            min_score: 0.45,
+        };
+        let cfg = LlmConfig {
+            provider: ProviderKind::OpenAiCompat,
+            base_url: format!("http://{addr}"),
+            locality: Some(EndpointLocality::Local),
+            ..Default::default()
+        };
+        let client = MultiProviderLlmClient::new(cfg).unwrap();
+        let ctx = sample_matter_ctx("low", Some(1_400), Some(probe));
+        let captured = client.execute_rf_impulse_captured(&ctx).await.unwrap();
+
+        server.await.unwrap();
+        // Reflex probe MUST fire at most ONCE across the entire orbit (`Streaming -> ProbedAt240`)!
+        assert_eq!(mem.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(captured.gotcha_reflex_id.as_deref(), Some("proc_e0614"));
+        assert!(!captured.think_circuit_broken);
+        assert!(
+            captured
+                .prompt_user
+                .contains("[PRE-FLIGHT GOTCHA REFLEX id=`proc_e0614`]"),
+            "CapturedRfImpulse.prompt_user must persist effective post-hint prompt for RLVR/SFT!"
+        );
+        assert_eq!(captured.response.files.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sse_think_cap_transitions_to_phase2_continue_final_message_and_bypasses_reflex_on_phase2()
+     {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Phase 1: stream >320 chars of unclosed `<think>` (reflex returns None at 240, cap trips at 320).
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let req1 = read_mock_http_json(&mut s1).await;
+            assert!(req1.get("continue_final_message").is_none());
+
+            let hdr =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = s1.write_all(hdr.as_bytes()).await;
+            let spiral =
+                "Step 1: check u64 overflow — æøå.\nStep 2: verify wrapping_mul constant.\n"
+                    .repeat(6);
+            let frame1 = format!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"content": format!("<think>{spiral}")}}]})
+            );
+            let _ = s1.write_all(frame1.as_bytes()).await;
+            let _ = s1.flush().await;
+
+            // Phase 2: verify `continue_final_message: true`, `temperature: 0.2`, and closed `<think>...</think>\n`.
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let req2 = read_mock_http_json(&mut s2).await;
+            assert_eq!(req2["continue_final_message"], json!(true));
+            assert!((req2["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-5);
+            let msgs = req2["messages"].as_array().unwrap();
+            assert_eq!(msgs.len(), 3);
+            assert_eq!(msgs[2]["role"], "assistant");
+            let closed = msgs[2]["content"].as_str().unwrap();
+            assert!(closed.starts_with("<think>\n"));
+            assert!(closed.ends_with("</think>\n"));
+
+            let fenced = "### SUMMARY: Clean Phase-2 code\n### CONTRACT_COMPLIANT: false\n### FILE: src/guard.rs\n```rust\npub fn hash_seq(seq: u64) -> u64 { seq }\n```\n";
+            let sse2 = format!(
+                "{hdr}data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content": fenced},"finish_reason":"stop"}],"usage":{"total_tokens":140}})
+            );
+            s2.write_all(sse2.as_bytes()).await.unwrap();
+        });
+
+        let mem = Arc::new(CountingReflexMemory {
+            calls: AtomicUsize::new(0),
+            procedure: None,
+            last_queries: Mutex::new(Vec::new()),
+        });
+        let probe = GotchaReflexProbe {
+            memory: mem.clone(),
+            language: LanguageKind::Rust,
+            module_name: "guard".to_string(),
+            active_diagnostics: Vec::new(),
+            excluded_ids: BTreeSet::new(),
+            min_score: 0.45,
+        };
+        let cfg = LlmConfig {
+            provider: ProviderKind::OpenAiCompat,
+            base_url: format!("http://{addr}"),
+            locality: Some(EndpointLocality::Local),
+            ..Default::default()
+        };
+        let client = MultiProviderLlmClient::new(cfg).unwrap();
+        let ctx = sample_matter_ctx("low", Some(320), Some(probe));
+        let captured = client.execute_rf_impulse_captured(&ctx).await.unwrap();
+
+        server.await.unwrap();
+        // Probed once at 240 chars during Phase 1, NEVER probed during Phase 2 (`Streaming -> ProbedAt240 -> CircuitBrokenAt1400`)!
+        assert_eq!(mem.calls.load(Ordering::SeqCst), 1);
+        assert!(captured.think_circuit_broken);
+        assert!(captured.gotcha_reflex_id.is_none());
+        assert!(
+            captured
+                .thinking
+                .as_deref()
+                .unwrap_or("")
+                .contains("capped at 320 chars")
+        );
+        assert_eq!(captured.response.files.len(), 1);
     }
 }

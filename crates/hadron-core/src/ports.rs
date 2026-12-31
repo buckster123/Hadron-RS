@@ -1243,6 +1243,90 @@ pub struct ModelDescriptor {
     pub owned_by: Option<String>,
 }
 
+/// Matched `Visibility::Shared` `Cerebro v1.4` `Procedural` repair directive surfaced at `~240`
+/// `<think>` chars via `Order A` retrieval (`D25.1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GotchaReflexHit {
+    pub procedure_id: String,
+    pub hint_text: String,
+}
+
+/// Runtime probe handle attached to `Polarity::Matter` repair `RfPromptContext`s (`effort != "none"`, `D25.1`).
+///
+/// Queries `MemoryPort::find_relevant_procedures` (`Visibility::Shared` `"hadron:cortex"`, language-firewalled
+/// for `D3` `Antimatter` blindness) using `build_order_a_gotcha_query` (`<= 340 < 512` `BGE-small` tokens)
+/// and rejects any procedure already injected at boot/pre-orbit (`id ∈ excluded_ids`) or flagged with `rpe_alert`.
+#[derive(Clone)]
+pub struct GotchaReflexProbe {
+    pub memory: std::sync::Arc<dyn MemoryPort>,
+    pub language: LanguageKind,
+    pub module_name: String,
+    pub active_diagnostics: Vec<StructuredDiagnostic>,
+    pub excluded_ids: std::collections::BTreeSet<String>,
+    pub min_score: f32,
+}
+
+impl std::fmt::Debug for GotchaReflexProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GotchaReflexProbe")
+            .field("language", &self.language)
+            .field("module_name", &self.module_name)
+            .field("excluded_ids_len", &self.excluded_ids.len())
+            .field("min_score", &self.min_score)
+            .finish()
+    }
+}
+
+impl GotchaReflexProbe {
+    pub async fn evaluate(
+        &self,
+        prompt_user: &str,
+        streamed_think: &str,
+    ) -> Option<GotchaReflexHit> {
+        let query = crate::distill::build_order_a_gotcha_query(prompt_user, streamed_think);
+        if query.trim().is_empty() {
+            return None;
+        }
+        let lang_tag = format!("lang:{}", self.language.as_str());
+        let mut tags = vec![lang_tag, "hadron:repair".to_string()];
+        let mut concepts = vec![self.module_name.clone()];
+        if !self.active_diagnostics.is_empty() {
+            let niche = crate::immune::compute_polyglot_failure_niche(
+                self.language,
+                &self.active_diagnostics,
+                "reflex",
+            );
+            tags.push(niche.diag_tag);
+            if !niche.normalized_code.is_empty() {
+                concepts.push(niche.normalized_code);
+            }
+        }
+        let hits = self
+            .memory
+            .find_relevant_procedures(ProcedureQuery {
+                query,
+                tags,
+                concepts,
+                target_language: Some(self.language),
+                limit: 5,
+            })
+            .await
+            .ok()?;
+
+        hits.into_iter()
+            .find(|cand| {
+                !self.excluded_ids.contains(&cand.id)
+                    && !cand.rpe_alert
+                    && !cand.content.trim().is_empty()
+                    && (cand.is_skill_champion || cand.btsp_plateau || cand.score >= self.min_score)
+            })
+            .map(|hit| GotchaReflexHit {
+                procedure_id: hit.id,
+                hint_text: hit.content,
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RfPromptContext {
     pub role: ModelRole,
@@ -1306,6 +1390,12 @@ pub struct RfPromptContext {
     /// Preferred RF completion envelope format (`HadronRfJson` default or `FencedFiles`, `PF-03`).
     #[serde(default)]
     pub envelope_format: EnvelopeFormat,
+    /// Optional `<think>` UTF-8 byte ceiling before Phase-2 `continue_final_message` completion (`D25.1`).
+    #[serde(default)]
+    pub max_think_chars: Option<u32>,
+    /// Optional early-`<think>` (`~240` chars) `Cerebro v1.4` `Order A` reflex probe (`Polarity::Matter`, `D25.1`).
+    #[serde(skip)]
+    pub gotcha_reflex: Option<GotchaReflexProbe>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1340,6 +1430,12 @@ pub struct CapturedRfImpulse {
     pub reasoning_chars: u32,
     #[serde(default)]
     pub envelope_used: EnvelopeFormat,
+    /// `true` when Phase-1 `<think>` reached `max_think_chars` and completed via Phase-2 `continue_final_message` (`D25.1`).
+    #[serde(default)]
+    pub think_circuit_broken: bool,
+    /// `Shared` `Cerebro v1.4` `Procedural` memory ID injected via early-`<think>` `Order A` reflex (`D25.1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gotcha_reflex_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
