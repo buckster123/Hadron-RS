@@ -42,10 +42,17 @@ pub enum LanguageKind {
     TypeScript,
     Python,
     Go,
+    C,
 }
 
 impl LanguageKind {
-    pub const ALL: [Self; 4] = [Self::Rust, Self::TypeScript, Self::Python, Self::Go];
+    pub const ALL: [Self; 5] = [
+        Self::Rust,
+        Self::TypeScript,
+        Self::Python,
+        Self::Go,
+        Self::C,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -53,6 +60,7 @@ impl LanguageKind {
             Self::TypeScript => "typescript",
             Self::Python => "python",
             Self::Go => "go",
+            Self::C => "c",
         }
     }
 
@@ -62,6 +70,7 @@ impl LanguageKind {
             Self::TypeScript => "ts",
             Self::Python => "py",
             Self::Go => "go",
+            Self::C => "c",
         }
     }
 
@@ -71,11 +80,15 @@ impl LanguageKind {
             Self::TypeScript => "TypeScript",
             Self::Python => "Python",
             Self::Go => "Go",
+            Self::C => "C",
         }
     }
 
     pub fn is_tier1_supported(self) -> bool {
-        matches!(self, Self::Rust | Self::TypeScript | Self::Python)
+        matches!(
+            self,
+            Self::Rust | Self::TypeScript | Self::Python | Self::Go | Self::C
+        )
     }
 
     pub fn from_extension(ext: &str) -> Option<Self> {
@@ -84,6 +97,7 @@ impl LanguageKind {
             "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => Some(Self::TypeScript),
             "py" => Some(Self::Python),
             "go" => Some(Self::Go),
+            "c" | "h" => Some(Self::C),
             _ => None,
         }
     }
@@ -131,7 +145,7 @@ pub fn go_module_short_name(module_path: &str) -> &str {
 }
 
 /// Matches a workspace-relative path against a directory root (`src`, `crates/foo/src`) or a
-/// Go polarity-filtered managed-root sentinel (`go_src:<rel_dir>` / `go_tests:<rel_dir>`, `D23.1`).
+/// Go/C polarity-filtered managed-root sentinel (`go_src:<rel_dir>` / `go_tests:<rel_dir>` / `c_src:<rel_dir>`).
 pub fn path_matches_managed_token(path: &Path, managed_token: &str) -> bool {
     if let Some(dir_rel) = managed_token.strip_prefix("go_src:") {
         let in_dir = dir_rel.is_empty() || path.starts_with(dir_rel);
@@ -142,6 +156,20 @@ pub fn path_matches_managed_token(path: &Path, managed_token: &str) -> bool {
     if let Some(dir_rel) = managed_token.strip_prefix("go_tests:") {
         let in_dir = dir_rel.is_empty() || path.starts_with(dir_rel);
         return in_dir && LanguageKind::is_go_test_path(path);
+    }
+    if let Some(dir_rel) = managed_token.strip_prefix("c_src:") {
+        let src_dir = if dir_rel.is_empty() {
+            PathBuf::from("src")
+        } else {
+            PathBuf::from(dir_rel).join("src")
+        };
+        let inc_dir = if dir_rel.is_empty() {
+            PathBuf::from("include")
+        } else {
+            PathBuf::from(dir_rel).join("include")
+        };
+        return (path.starts_with(&src_dir) || path.starts_with(&inc_dir))
+            && matches!(path.extension().and_then(|e| e.to_str()), Some("c" | "h"));
     }
     path.starts_with(managed_token)
 }
@@ -215,6 +243,17 @@ impl LanguageKind {
                 }
                 Some((parent.join(format!("_{stem}")), stem.to_string()))
             }
+            Self::C => {
+                let parent_name = parent.file_name().and_then(|s| s.to_str());
+                if parent_name != Some("src")
+                    || anchor_path.extension().and_then(|e| e.to_str()) != Some("c")
+                    || matches!(stem, "main" | "contract")
+                    || !is_valid_rust_ident(stem)
+                {
+                    return None;
+                }
+                Some((parent.join(stem), stem.to_string()))
+            }
             Self::Go => unreachable!(),
         }
     }
@@ -271,6 +310,7 @@ impl LanguageKind {
                     && stem != "__main__"
                     && is_valid_rust_ident(stem)
             }
+            Self::C => matches!(ext, "c" | "h") && stem != "main" && is_valid_rust_ident(stem),
             Self::Go => unreachable!(),
         }
     }
@@ -897,10 +937,12 @@ impl RepoSkeleton {
         }
     }
 
-    /// Managed snapshot/overlay token for source implementation files (`src` or `go_src:<dir>`, `D23.1`).
+    /// Managed snapshot/overlay token for source implementation files (`src`, `go_src:<dir>`, or `c_src:<dir>`).
     pub fn managed_src_token(&self) -> String {
         if self.language == LanguageKind::Go {
             format!("go_src:{}", self.crate_rel_dir.display())
+        } else if self.language == LanguageKind::C {
+            format!("c_src:{}", self.crate_rel_dir.display())
         } else {
             self.src_root().to_string_lossy().into_owned()
         }
@@ -922,8 +964,11 @@ impl RepoSkeleton {
         if self.crate_rel_dir.as_os_str().is_empty() || candidate.starts_with(&self.crate_rel_dir) {
             candidate.to_path_buf()
         } else if candidate.starts_with("src")
+            || candidate.starts_with("include")
             || candidate.starts_with("tests")
             || candidate == Path::new("Cargo.toml")
+            || candidate == Path::new("Makefile")
+            || candidate == Path::new("CMakeLists.txt")
             || (self.language == LanguageKind::Go
                 && (candidate == Path::new("go.mod")
                     || candidate.extension().and_then(|e| e.to_str()) == Some("go")))

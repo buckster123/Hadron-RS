@@ -662,6 +662,7 @@ pub fn adapt_prompt_to_envelope(
         LanguageKind::TypeScript => ("ts", "TypeScript", "ts"),
         LanguageKind::Python => ("py", "Python", "python"),
         LanguageKind::Go => ("go", "Go", "go"),
+        LanguageKind::C => ("c", "C", "c"),
     };
     match target_envelope {
         EnvelopeFormat::FencedFiles => {
@@ -1431,6 +1432,7 @@ pub fn compute_distill_stats(in_dir: &Path) -> Result<DistillStatsReport> {
         LanguageKind::TypeScript,
         LanguageKind::Python,
         LanguageKind::Go,
+        LanguageKind::C,
     ] {
         let (cnt, comp, sum_r) = rec_by_lang.get(&lang).copied().unwrap_or((0, 0, 0.0));
         let b_cnt = bundles_by_lang.get(&lang).copied().unwrap_or(0);

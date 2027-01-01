@@ -40,6 +40,39 @@ fn cached_go_env_roots() -> &'static (Option<PathBuf>, Option<PathBuf>) {
     })
 }
 
+/// Probes once per process whether `CGO_ENABLED=1 go test -race` is supported by the host Go + C
+/// toolchain (`MSG-070` Guard 4 — deterministic Go data-race detection in `run_detector`).
+fn host_supports_go_race() -> bool {
+    static GO_RACE_OK: OnceLock<bool> = OnceLock::new();
+    *GO_RACE_OK.get_or_init(|| {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return false;
+        };
+        if std::fs::write(
+            tmp.path().join("go.mod"),
+            "module example.com/raceprobe\ngo 1.22\n",
+        )
+        .is_err()
+        {
+            return false;
+        }
+        if std::fs::write(
+            tmp.path().join("probe_test.go"),
+            "package raceprobe_test\nimport \"testing\"\nfunc TestRaceProbe(t *testing.T) {}\n",
+        )
+        .is_err()
+        {
+            return false;
+        }
+        std::process::Command::new("go")
+            .args(["test", "-race", "-count=1", "./..."])
+            .current_dir(tmp.path())
+            .env("CGO_ENABLED", "1")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
 /// First-class Go (`go build` + `go vet` + `go test -json -count=1` + pure-Rust `GoAstAuditor` + `Landlock`) driver.
 pub struct GoToolchainDriver {
     config: SandboxConfig,
@@ -69,11 +102,18 @@ impl GoToolchainDriver {
     }
 
     fn build_go_env(shared_target_dir: &Path) -> Vec<(String, String)> {
+        Self::build_go_env_with_cgo(shared_target_dir, false)
+    }
+
+    fn build_go_env_with_cgo(shared_target_dir: &Path, enable_cgo: bool) -> Vec<(String, String)> {
         let gocache = shared_target_dir.join("go-build");
         let _ = std::fs::create_dir_all(&gocache);
         let abs_gocache = std::fs::canonicalize(&gocache).unwrap_or(gocache);
         let mut env = vec![
-            ("CGO_ENABLED".to_string(), "0".to_string()),
+            (
+                "CGO_ENABLED".to_string(),
+                if enable_cgo { "1" } else { "0" }.to_string(),
+            ),
             ("GOPROXY".to_string(), "off".to_string()),
             ("GOSUMDB".to_string(), "off".to_string()),
             ("GOTOOLCHAIN".to_string(), "local".to_string()),
@@ -444,16 +484,24 @@ impl ToolchainDriver for GoToolchainDriver {
             });
         }
 
+        let use_race = host_supports_go_race();
         let extra_ro = Self::collect_go_readonly_paths(worktree_dir, &pkg_dir);
-        let extra_env = Self::build_go_env(shared_target_dir);
+        let extra_env = Self::build_go_env_with_cgo(shared_target_dir, use_race);
+        let go_test_timeout_secs = self.config.detector_timeout_secs.saturating_sub(3).max(5);
+        let mut test_args = vec!["test".to_string()];
+        if use_race {
+            test_args.push("-race".to_string());
+        }
+        test_args.extend([
+            "-vet=all".to_string(),
+            format!("-timeout={go_test_timeout_secs}s"),
+            "-json".to_string(),
+            "-count=1".to_string(),
+            "./...".to_string(),
+        ]);
         let spec = runner::SandboxCommandSpec {
             program: "go".to_string(),
-            args: vec![
-                "test".to_string(),
-                "-json".to_string(),
-                "-count=1".to_string(),
-                "./...".to_string(),
-            ],
+            args: test_args,
             cwd: pkg_dir.clone(),
             shared_target_dir: shared_target_dir.to_path_buf(),
             extra_readonly_paths: extra_ro,
@@ -650,12 +698,17 @@ pub fn parse_go_test2json_output(
             .unwrap_or_else(|| stderr.to_string());
         let (file, line) = extract_go_test_location(&span, worktree_dir, pkg_dir, known_test_files)
             .unwrap_or_else(|| (default_test_file.clone(), 1));
+        let is_race = span.contains("WARNING: DATA RACE");
         diagnostics.push(StructuredDiagnostic {
-            code: Some("TEST_FAIL".to_string()),
+            code: Some(if is_race { "GO_DATA_RACE" } else { "TEST_FAIL" }.to_string()),
             level: DiagnosticLevel::TestFailure,
             file,
             line,
-            message: format!("test `{tname}` failed"),
+            message: if is_race {
+                format!("Go race detector caught data race in `{tname}`")
+            } else {
+                format!("test `{tname}` failed")
+            },
             rendered_span: span.trim().to_string(),
         });
     }
@@ -818,6 +871,62 @@ mod tests {
             rep.diagnostics[0]
                 .rendered_span
                 .contains("expected false for tampered frame")
+        );
+    }
+
+    #[tokio::test]
+    async fn go_detector_catches_goroutine_data_race_with_go_data_race_code() {
+        if !host_supports_go_race() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let wt = tmp.path().join("wt");
+        let target = tmp.path().join("target");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join("go.mod"), "module example.com/racy\n\ngo 1.22\n").unwrap();
+        std::fs::write(
+            wt.join("counter.go"),
+            "package racy\n\ntype Counter struct { N int }\nfunc (c *Counter) Add() { c.N++ }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            wt.join("counter_adversarial_test.go"),
+            "package racy_test\n\nimport (\n\t\"sync\"\n\t\"testing\"\n\t\"example.com/racy\"\n)\n\n\
+             func TestConcurrentIncrement(t *testing.T) {\n\
+             \tc := &racy.Counter{}\n\
+             \tvar wg sync.WaitGroup\n\
+             \tfor i := 0; i < 8; i++ {\n\
+             \t\twg.Add(1)\n\
+             \t\tgo func() {\n\
+             \t\t\tdefer wg.Done()\n\
+             \t\t\tfor j := 0; j < 200; j++ { c.Add() }\n\
+             \t\t}()\n\
+             \t}\n\
+             \twg.Wait()\n\
+             }\n",
+        )
+        .unwrap();
+
+        let driver =
+            GoToolchainDriver::new(SandboxConfig::default(), true, Arc::new(Mutex::new(())));
+        let scope = SandboxPackageScope {
+            language: LanguageKind::Go,
+            ..Default::default()
+        };
+        let det = driver
+            .run_detector(&wt, &target, RingKind::Sps, &scope)
+            .await
+            .unwrap();
+        assert!(
+            !det.passed,
+            "expected -race to catch concurrent Counter.N++ data race"
+        );
+        assert!(
+            det.diagnostics
+                .iter()
+                .any(|d| d.code.as_deref() == Some("GO_DATA_RACE")),
+            "expected GO_DATA_RACE diagnostic code: {:?}",
+            det.diagnostics
         );
     }
 }

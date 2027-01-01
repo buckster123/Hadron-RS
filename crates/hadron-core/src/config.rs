@@ -597,6 +597,8 @@ pub struct SandboxConfig {
     pub proptest_cases_ps: u32,
     pub proptest_cases_sps: u32,
     pub proptest_cases_lhc: u32,
+    /// Unlocks inline `asm` / `__asm__` in `LanguageKind::C` `S3*` auditing when `true` (`default = false`).
+    pub allow_inline_asm: bool,
 }
 
 impl Default for SandboxConfig {
@@ -608,6 +610,7 @@ impl Default for SandboxConfig {
             proptest_cases_ps: 32,
             proptest_cases_sps: 128,
             proptest_cases_lhc: 512,
+            allow_inline_asm: false,
         }
     }
 }

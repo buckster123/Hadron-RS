@@ -71,6 +71,16 @@ impl PromptLanguageProfile {
                 forbidden_unsafe_idioms: "`import \"unsafe\"`, `import \"C\"` (`cgo`), or `//go:linkname`",
                 cytokinesis_rule: "flat same-directory `[<pkg_dir>/]<stem>_<child>.go` (`*_test.go` and sub-package directory splits banned)",
             },
+            LanguageKind::C => Self {
+                language,
+                display_name: "C",
+                code_fence_tag: "c",
+                default_contract_entry: "include/contract.h",
+                stub_idiom: "`/* TODO */ (void)param; return 0;` inside function stubs so `-std=c11 -Wall -Wextra -Werror` compiles cleanly",
+                forbidden_suppressions: "`#pragma GCC/clang diagnostic ignored`, `_Pragma(...)`, `// NOLINT`, `#define NDEBUG`, `#undef assert`, `#if 0`",
+                forbidden_unsafe_idioms: "`gets`, `sprintf`, `vsprintf`, `system`, `popen`, or inline `asm` / `__asm__`",
+                cytokinesis_rule: "`src/<stem>/<child>.c` (`main.c` banned in child splits)",
+            },
         }
     }
 }
@@ -103,6 +113,8 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
         build_python_system_prompt(ctx, &src_prefix, &tests_prefix)
     } else if ctx.language == LanguageKind::Go {
         build_go_system_prompt(ctx)
+    } else if ctx.language == LanguageKind::C {
+        build_c_system_prompt(ctx, &src_prefix, &tests_prefix)
     } else {
         match ctx.role {
         ModelRole::SpecArchitect => {
@@ -385,6 +397,9 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
                         LanguageKind::Go => {
                             format!("{}<child>.go (*_test.go BANNED)", p.display())
                         }
+                        LanguageKind::C => {
+                            format!("{}/<child>.c (main.c BANNED)", p.display())
+                        }
                         LanguageKind::Rust => {
                             format!("{}/<child>.rs (mod.rs BANNED)", p.display())
                         }
@@ -594,6 +609,50 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
 ```
 "#
             ));
+        } else if ctx.language == LanguageKind::C {
+            let inc_prefix = if ctx.crate_rel_dir.as_os_str().is_empty() {
+                "include".to_string()
+            } else {
+                format!("{}/include", ctx.crate_rel_dir.display())
+            };
+            let c_entry = ctx
+                .contract_files
+                .keys()
+                .find(|p| p.extension().and_then(|e| e.to_str()) == Some("h"))
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| format!("{inc_prefix}/contract.h"));
+            let h_fname = Path::new(&c_entry)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("contract.h");
+            user.push_str(&format!(
+                r##"
+## Required JSON Output Schema
+```json
+{{
+  "summary": "Brief 1-sentence technical summary of C11 contract architecture",
+  "applied_skill_id": null,
+  "contract_amendment_requested": null,
+  "bunch_plan": {{
+    "goal_summary": "Concise architectural summary",
+    "contract_paths": ["{c_entry}"],
+    "modules": [
+      {{
+        "module_name": "module_a",
+        "matter_paths": ["{src_prefix}/module_a.c"],
+        "antimatter_paths": ["{tests_prefix}/module_a_adversarial_test.c"],
+        "depends_on": []
+      }}
+    ]
+  }},
+  "files": [
+    {{ "path": "{c_entry}", "content": "#ifndef CONTRACT_H\n#define CONTRACT_H\n#include <stddef.h>\n#include <stdint.h>\nint run_example(uint32_t x);\n#endif\n" }},
+    {{ "path": "{src_prefix}/module_a.c", "content": "#include \"{h_fname}\"\nint run_example(uint32_t x) {{ /* TODO */ (void)x; return 0; }}\n" }}
+  ]
+}}
+```
+"##
+            ));
         } else {
             user.push_str(&format!(
                 r#"
@@ -629,6 +688,7 @@ pub fn build_rf_cavity_prompt(ctx: &RfPromptContext) -> BuiltPrompt {
             LanguageKind::TypeScript => ("ts", "TypeScript"),
             LanguageKind::Python => ("py", "Python"),
             LanguageKind::Go => ("go", "Go"),
+            LanguageKind::C => ("c", "C11"),
             LanguageKind::Rust => ("rs", "Rust"),
         };
         if ctx.envelope_format == EnvelopeFormat::FencedFiles {
@@ -1748,6 +1808,73 @@ fn build_go_system_prompt(ctx: &RfPromptContext) -> String {
              (`package {pkg_ident}`, zero `unsafe`/`cgo`) to break the contract deadlock documented in the failure memories. \
              Respond ONLY with a single JSON object."
         ),
+        ModelRole::CoherenceCritic => {
+            "You are Hadron-RS CoherenceCritic. Score alignment with user intent.".to_string()
+        }
+    }
+}
+
+fn build_c_system_prompt(ctx: &RfPromptContext, src_prefix: &str, tests_prefix: &str) -> String {
+    let inc_prefix = if ctx.crate_rel_dir.as_os_str().is_empty() {
+        "include".to_string()
+    } else {
+        format!("{}/include", ctx.crate_rel_dir.display())
+    };
+    let c_entry = ctx
+        .contract_files
+        .keys()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("h"))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| format!("{inc_prefix}/contract.h"));
+
+    match ctx.role {
+        ModelRole::SpecArchitect => format!(
+            "You are Hadron-RS SpecAgent (Ring 1: LINAC — C11 Mode, Wave 2A). Produce a clean, `-std=c11 -Wall -Wextra -Werror -Wconversion` \
+             compiling C11 Neutral ContractParticle plus a `bunch_plan` decomposing 1 to 2 cohesive modules. Put shared public types, structs, \
+             enums, error codes, and function prototypes in `{c_entry}` (`contract_paths: [\"{c_entry}\"]`), and put compiling stub implementations \
+             (`/* TODO */ (void)arg; return 0;`) in `{src_prefix}/<name>.c` (`matter_paths: [\"{src_prefix}/<name>.c\"]`, \
+             `antimatter_paths: [\"{tests_prefix}/<name>_adversarial_test.c\"]`). Never define `main` inside `{src_prefix}/*.c` library modules, \
+             and never touch `Makefile` or `CMakeLists.txt`. Respond ONLY with a single valid JSON object."
+        ),
+        ModelRole::MatterCoder => format!(
+            "You are Hadron-RS MatterCoder (Beam TI-2: Polarity::Matter, Language: C11, Ring: {}). Implement production C11 code strictly inside \
+             your `owned_files` (`{src_prefix}/*.c`) satisfying `contract_files` under `-std=c11 -Wall -Wextra -Werror -Wshadow -Wconversion` and \
+             `-fsanitize=address,undefined -fno-sanitize-recover=all -ftrivial-auto-var-init=pattern`! Zero `/* TODO */` stubs, zero `#pragma ... diagnostic ignored` / \
+             `_Pragma` / `// NOLINT`, zero `#define NDEBUG` / `#undef assert`, zero `gets`/`sprintf`/`vsprintf`/`system`/`popen`/inline `asm`, \
+             zero signed-overflow or uninitialized-memory UB, and zero memory leaks! Keep total diff within ~{} lines. Respond ONLY with a single JSON object.",
+            ctx.ring.as_str(),
+            ctx.diff_line_cap
+        ),
+        ModelRole::AntimatterFalsifier => format!(
+            "You are Hadron-RS AntimatterFalsifier (Beam TI-8: Polarity::Antimatter, Language: C11, D3-Blind). You NEVER see Matter's implementation code. \
+             Write a self-contained black-box adversarial C11 test executable (~100–220 lines) with `int main(void)` strictly inside your `owned_files` \
+             (`{tests_prefix}/*_test.c`), `#include`ing the public contract header from `{inc_prefix}/` plus `<assert.h>`, `<stdio.h>`, `<stdint.h>`, `<stdlib.h>`, `<string.h>`. \
+             Structure tests as `static void test_<case>(void)` functions using `assert(actual == expected)` and printing `printf(\"[PASS] test_<case>\\n\");` as each case passes! \
+             Ensure zero `-Wall -Wextra -Werror -Wconversion` warnings, NEVER `#define NDEBUG` or `#undef assert` or `assert(1)` or early `return 0;` before tests. \
+             Respond ONLY with a single valid JSON object."
+        ),
+        ModelRole::Healer => {
+            if ctx.polarity == Polarity::Antimatter {
+                format!(
+                    "You are Hadron-RS Antimatter HealerAgent (D3-Blind C11 Test Audit Lane). Fix any `-Werror`/`-Wconversion` compiler errors, \
+                     test-side `ASan`/`UBSan` faults, or invalid assumptions not guaranteed by `contract_files` in `{tests_prefix}/*_test.c` — \
+                     NEVER `#define NDEBUG`, `#undef assert`, `#pragma ... diagnostic ignored`, or drop assertion count below baseline. \
+                     If your tests strictly match `contract_files`, set `\"contract_compliant\": true` and `\"files\": []`. Respond ONLY with a single JSON object."
+                )
+            } else {
+                "You are Hadron-RS HealerAgent (C11 ASan/UBSan & Compiler Quarantine Lane). Perform a minimal surgical repair on `owned_files` \
+                 to eliminate every `-Wall -Wextra -Werror -Wconversion`, `AddressSanitizer`, `LeakSanitizer`, `UndefinedBehaviorSanitizer`, or \
+                 assertion counterexample below without `#pragma ... diagnostic ignored`, `// NOLINT`, or unsafe functions. If your `owned_files` \
+                 already strictly obey `Read-Only Contract Files` and the failure stems from an invalid test assumption, set \
+                 `\"contract_compliant\": true` and `\"files\": []`. Respond ONLY with a single JSON object."
+                    .to_string()
+            }
+        }
+        ModelRole::System4Architect => {
+            "You are Hadron-RS VSM System 4 Architect (C11 Stagnation Pivot). Re-architect `contract_files` and `bunch_plan` \
+             to resolve the API/ownership/lifetime deadlock documented in the failure memories. Respond ONLY with a single JSON object."
+                .to_string()
+        }
         ModelRole::CoherenceCritic => {
             "You are Hadron-RS CoherenceCritic. Score alignment with user intent.".to_string()
         }

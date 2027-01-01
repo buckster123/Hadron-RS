@@ -33,17 +33,17 @@ crates/
   hadron-acp/       # `hadron-acp` Agent Client Protocol stdio server for Zed / JetBrains / ACP IDEs
 config/hadron.default.toml
 ARCHITECTURE.md     # v1.0.0 cybernetic physics, VSM S1-S5, cno_cycle & benchmark reference
-docs/CHARTER.md     # Binding decisions D1-D25, scope fence, phase gates
-docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle, Observatory, Bench, Polyglot, JEPA/L5, RLVR Distill)
+docs/CHARTER.md     # Binding decisions D1-D26 (incl. D23.2), scope fence, phase gates
+docs/design.md      # Wire/API/schema contract (MemoryPort, /models, MCP tools, ACP lifecycle, Observatory, Bench, 5-Lang Polyglot, JEPA/L5, RLVR Distill)
 docs/gotchas.md     # Failure-earned invariant ledger — grep BEFORE touching a subsystem
-BACKLOG.md          # Slice ledger S0-S51 + post-v1.4 parking
+BACKLOG.md          # Slice ledger S0-S53 + post-v1.5 parking
 ```
 
 ---
 
 ## 2. Locked Decisions
 
-Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D25` holds full rationale):
+Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D26` holds full rationale):
 
 - **Language & Baseline (`D1`):** Rust (`edition = "2024"`, MSRV `1.97+`), single 9-crate Cargo workspace, `rustfmt` and `clippy --all-targets -- -D warnings` clean from commit 0.
 - **Deterministic Physics, Bounded RF Impulses (`D2`):** `S2`, `S3`, `S3*`, `P3`/`P7` Collimator, `P6` Beam Dump, and `petgraph` morphogens use **zero LLM calls**. `EnergyVector::composite()` is multiplicatively gated by `kinetic` (and `luminosity` in `Sps`/`Lhc`).
@@ -57,9 +57,9 @@ Summary of load-bearing locks (`docs/CHARTER.md` `D1`–`D25` holds full rationa
 - **Flight Recorder, Async MCP, `--profile=slm`, `RFQ` Brownfield & `System 4` (`D12`, `D13`, `D15`–`D17`, `D26`):** Monotonic `FlightRecordEnvelope` JSONL (`events.jsonl` + `ORB=0` `HudState` backfill), non-blocking `hadron_start`/`hadron_poll`/`hadron_abort` (`--profile=full` 9 tools) + 3-verb `--profile=slm` (`HADRON_MCP_PROFILE=slm`: `hadron_dispatch`, event-driven `wait_secs=15` `hadron_watch` `<= 780`-byte card, `confirm_id`-gated `hadron_steer`) + `CerebroMode::Auto` (`:8765/health` probe), `< 100 ms` `RfqIndexer` (`RepoSkeleton` + `AmbientSymbolDeletion` `S3*` guard), and code-stripped `D3`-firewalled `System4Arbitrator` (`max_s4_amendments = 2`).
 - **Nucleosynthesis Topologies, Multi-Bunch Wavefronts & 3D Observatory (`D18`–`D20`):** Maps RF roles across `ElementTier::{Hydrogen..Argon}` ($Z \in \{1,2,6,10,18\}$) and presets (`triple_alpha`, `oxygen`, `cno_cycle`, `magnesium`, `heavy_ion`, `argon_forge`) with `t = 0` `/models` pre-flight & orbit-scoped `PS`/`SPS` Coulomb tunneling; plans Kahn `--packages` / `< 50 ms` BM25F `--wavefront auto` DAGs (`BinOnly` targets, `SuperBunchOverlay`, `max_wavefront_backtracks = 1`, `Super-LHC`); and serves the airgapped WebGPU/WebGL2 3D Observatory (`hadron viz` on `127.0.0.1:7520` + `resvg` PNG).
 - **Hybrid Multi-Provider Pools, `cno_cycle` & `hadron bench` (`D21`, `D21.1`, `D22`):** Per-pool `[llm.pools.<name>]` (`Cloud | Local`, semaphores, `Retry-After`/`RetryInfo` `429` cooldown, `OpenAiCompatSse`), asymmetric `cno_cycle` (`Carbon` `Linac`/Coulomb + local `Hydrogen` `Matter` + cloud `Helium` `Antimatter`), `Cloud`/`Local` offload telemetry, and isolated `/tmp/hadron-bench-*` matrix evaluations (`hadron bench`).
-- **4/4 Pure-Rust Polyglot `ToolchainDriver`s & `S3*` Auditors (`D23`, `D23.1`):** Zero-C-linking `Rust` (`syn`), `TypeScript` (`oxc_*` + Node 22), `Python` (`ruff_python_*` + Python 3.14), and `Go` (pure-Rust `go_ast` + external `package <pkg>_test` same-dir `D3` blindness) under `Landlock` `ABI v1..v4` `CompatLevel::BestEffort` (`ETC_SAFE_RO_ENTRIES`) and `[workspace.polyglot]` mixed wavefronts.
+- **5/5 Pure-Rust Polyglot `ToolchainDriver`s & `S3*` Auditors (`D23`, `D23.1`, `D23.2`):** Zero-C-linking `Rust` (`syn`), `TypeScript` (`oxc_*` + Node 22), `Python` (`ruff_python_*` + Python 3.14), `Go` (pure-Rust `go_ast` + external `package <pkg>_test` same-dir `D3` blindness + `-race -vet=all` `GO_DATA_RACE` Detector), and `C` (pure-Rust ISO C11/C23 `c_ast` w/ Phase-2 `\\\r?\n` line-splice normalization + header-only `include/*.h` `D3` blindness + `-std=c11 -O1 -Wall -Wextra -Werror -Wshadow -Wconversion -fno-common -ftrivial-auto-var-init=pattern` + `ASan/UBSan -fno-sanitize-recover=all` & `_IONBF` shim without `RLIMIT_AS`) under `Landlock` `ABI v1..v4` `CompatLevel::BestEffort` (`ETC_SAFE_RO_ENTRIES`) and `[workspace.polyglot]` mixed wavefronts.
 - **`CerebroCortex-RS` Micro-JEPA, Layer-5 `IT`/`PT` & BTSP/RPE (`D24`):** 4-identity `D3` isolation (`hadron:matter:<bunch>` / `hadron:antimatter:<bunch>` `Private`; `hadron:cortex` `Shared` BTSP/episodes/RPE; `hadron:dream` mandatory on `$0` `max_llm_calls=0` dreams), `IT` schemas $\rightarrow$ `Linac`/`S4`/`LHC`, language-firewalled `PT` procedures $\rightarrow$ `PS`/`SPS`, and `episode_chain` lift benchmarks.
-- **Opt-In Polyglot RLVR, Trajectory Vault, SSE Gotcha Reflex & `<think>` Cap (`D25`, `D25.1`):** Strictly opt-in (`[distill] enabled = false` default, `--harvest [<dir>]`, MCP `harvest_dir`, zero `events.jsonl` bloat) pure-Rust trajectory foundry & `GRPO` verifier across `rs`/`ts`/`py`/`go`; smooth anti-betrayal `RewardVector` ($R \in [-1.0, +1.0]$); `extra_body` + `loop_schedule`/`effort_schedule` local spin escalation before Coulomb ignition + monotonic `Streaming -> ProbedAt240 -> CircuitBrokenAt1400` incremental `OpenAiCompat` SSE scanner (`Order A` `Cerebro v1.4.0` early-`<think>` `GotchaReflexProbe`, `max_think_chars = 1,400` Phase-2 `continue_final_message` completion, post-hint `prompt.user` + `think_circuit_broken`/`gotcha_reflex_id` harvest provenance) + `Local -> Carbon⚡` SSE-stall failover; live/offline `FencedFiles`; and `hadron distill export | stats | grade [--stdio-worker]`.
+- **Opt-In Polyglot RLVR, Trajectory Vault, SSE Gotcha Reflex & `<think>` Cap (`D25`, `D25.1`):** Strictly opt-in (`[distill] enabled = false` default, `--harvest [<dir>]`, MCP `harvest_dir`, zero `events.jsonl` bloat) pure-Rust trajectory foundry & `GRPO` verifier across `rs`/`ts`/`py`/`go`/`c`; smooth anti-betrayal `RewardVector` ($R \in [-1.0, +1.0]$); `extra_body` + `loop_schedule`/`effort_schedule` local spin escalation before Coulomb ignition + monotonic `Streaming -> ProbedAt240 -> CircuitBrokenAt1400` incremental `OpenAiCompat` SSE scanner (`Order A` `Cerebro v1.4.0` early-`<think>` `GotchaReflexProbe`, `max_think_chars = 1,400` Phase-2 `continue_final_message` completion, post-hint `prompt.user` + `think_circuit_broken`/`gotcha_reflex_id` harvest provenance) + `Local -> Carbon⚡` SSE-stall failover; live/offline `FencedFiles`; and `hadron distill export | stats | grade [--stdio-worker]`.
 
 ---
 
@@ -108,10 +108,10 @@ All builder Cerebro calls in this repo use **`agent_id="HADRON"`**:
 | File | Load when working on |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | **`v1.0.0` cybernetic physics, VSM `S1–S5`, `cno_cycle`, wavefronts & empirical benchmarks** |
-| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D25`, scope fence, phase gates** |
-| [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow, Observatory, Bench, Polyglot, JEPA/L5, RLVR Distill |
+| [`docs/CHARTER.md`](docs/CHARTER.md) | **Binding decisions `D1`–`D26` (incl. `D23.2`), scope fence, phase gates** |
+| [`docs/design.md`](docs/design.md) | **Wire/API contract** — Cerebro schema mapping, `/models`, MCP tools, ACP session flow, Observatory, Bench, 5-Lang Polyglot, JEPA/L5, RLVR Distill |
 | [`docs/gotchas.md`](docs/gotchas.md) | **Failure-earned invariant ledger — grep before editing any subsystem** |
-| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S51` and post-`v1.4` parking |
+| [`BACKLOG.md`](BACKLOG.md) | Slice ledger `S0`–`S53` and post-`v1.5` parking |
 | [`docs/HADRON-01-MASTER-ARCHITECTURE.md`](docs/HADRON-01-MASTER-ARCHITECTURE.md) | Ring progression, Octant pipeline, domain models |
 | [`docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md`](docs/HADRON-02-CYBERNETICS-AND-SANDBOX.md) | VSM `S1–S5`, `S3*` AST audit rules, Morphogens, Landlock worktrees |
 | [`docs/HADRON-03-CEREBRO-AND-SURFACES.md`](docs/HADRON-03-CEREBRO-AND-SURFACES.md) | `MemoryPort`, CLI commands, MCP tools (`ApexOS-RS`), ACP integration |

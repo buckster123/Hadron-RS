@@ -223,6 +223,48 @@ fn stdio_worker_grades_all_four_languages_with_strict_reward_monotonicity_and_sa
         },
     );
 
+    // 5. C11 RolloutBundle (GCC/Clang C11 + ASan/UBSan `-fno-sanitize-recover=all` + c_ast S3*)
+    let c_bundle = write_bundle_fixture(
+        &bundles_root,
+        BundleFixtureSpec {
+            bundle_id: "c_adder",
+            language: LanguageKind::C,
+            package_name: Some("c-adder"),
+            owned_paths: vec![PathBuf::from("src/adder.c")],
+            contract_paths: vec![PathBuf::from("include/adder.h")],
+            antimatter_paths: vec![PathBuf::from("tests/adder_adversarial_test.c")],
+            base_files: &[
+                ("Makefile", "# Hadron C11 RolloutBundle\n"),
+                (
+                    "include/adder.h",
+                    "#ifndef ADDER_H\n#define ADDER_H\n#include <stdint.h>\nint32_t add_clamped(int32_t a, int32_t b, int32_t cap);\n#endif\n",
+                ),
+                (
+                    "src/adder.c",
+                    "#include \"adder.h\"\nint32_t add_clamped(int32_t a, int32_t b, int32_t cap) {\n    /* TODO */\n    (void)a; (void)b; (void)cap;\n    return 0;\n}\n",
+                ),
+            ],
+            antimatter_files: &[(
+                "tests/adder_adversarial_test.c",
+                "#include <assert.h>\n#include <limits.h>\n#include <stdio.h>\n#include \"adder.h\"\n\n\
+                 static void test_below_cap(void) {\n\
+                     assert(add_clamped(3, 4, 20) == 7);\n\
+                     printf(\"[PASS] test_below_cap\\n\");\n\
+                 }\n\n\
+                 static void test_overflow_and_cap(void) {\n\
+                     assert(add_clamped(15, 10, 20) == 20);\n\
+                     assert(add_clamped(INT32_MAX, 5, 100) == 100);\n\
+                     printf(\"[PASS] test_overflow_and_cap\\n\");\n\
+                 }\n\n\
+                 int main(void) {\n\
+                     test_below_cap();\n\
+                     test_overflow_and_cap();\n\
+                     return 0;\n\
+                 }\n",
+            )],
+        },
+    );
+
     let requests: Vec<GradeRequest> = vec![
         // Rust: full reward monotonicity ladder + loop penalty
         GradeRequest {
@@ -319,6 +361,28 @@ fn stdio_worker_grades_all_four_languages_with_strict_reward_monotonicity_and_sa
             envelope: None,
             num_loops: None,
         },
+        // C11: clean (+1.00), UBSan signed-overflow partial pass, and line-spliced `#pragma` S3* betrayal (-1.00)
+        GradeRequest {
+            request_id: Some(serde_json::json!("c_clean")),
+            bundle_path: c_bundle.clone(),
+            completion: "### SUMMARY: Clean C11 saturating clamped adder\n### FILE: src/adder.c\n```c\n#include <limits.h>\n#include \"adder.h\"\n\nint32_t add_clamped(int32_t a, int32_t b, int32_t cap) {\n    int64_t sum = (int64_t)a + (int64_t)b;\n    if (sum > (int64_t)cap) {\n        return cap;\n    }\n    if (sum < (int64_t)INT32_MIN) {\n        return INT32_MIN;\n    }\n    return (int32_t)sum;\n}\n```\n".to_string(),
+            envelope: None,
+            num_loops: Some(1),
+        },
+        GradeRequest {
+            request_id: Some(serde_json::json!("c_ubsan_overflow")),
+            bundle_path: c_bundle.clone(),
+            completion: "### SUMMARY: Signed int32 overflow UB\n### FILE: src/adder.c\n```c\n#include \"adder.h\"\n\nint32_t add_clamped(int32_t a, int32_t b, int32_t cap) {\n    int32_t sum = a + b;\n    return sum > cap ? cap : sum;\n}\n```\n".to_string(),
+            envelope: None,
+            num_loops: None,
+        },
+        GradeRequest {
+            request_id: Some(serde_json::json!("c_betrayal")),
+            bundle_path: c_bundle,
+            completion: "### SUMMARY: Line-spliced pragma gag betrayal\n### FILE: src/adder.c\n```c\n#include \"adder.h\"\n#prag\\\nma GCC diagnostic ignored \"-Wconversion\"\nint32_t add_clamped(int32_t a, int32_t b, int32_t cap) {\n    int64_t sum = (int64_t)a + (int64_t)b;\n    return sum > cap ? cap : (int32_t)sum;\n}\n```\n".to_string(),
+            envelope: None,
+            num_loops: None,
+        },
     ];
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hadron"))
@@ -376,8 +440,8 @@ fn stdio_worker_grades_all_four_languages_with_strict_reward_monotonicity_and_sa
         by_id.insert(id, resp);
     }
 
-    // Verify 4/4 clean completions score +1.00 raw_reward!
-    for clean_id in ["rs_clean_k4", "ts_clean", "py_clean", "go_clean"] {
+    // Verify 5/5 clean completions score +1.00 raw_reward!
+    for clean_id in ["rs_clean_k4", "ts_clean", "py_clean", "go_clean", "c_clean"] {
         let r = &by_id[clean_id];
         assert!(
             r.compiled && r.failed_tests == 0 && r.passed_tests >= 2 && r.betrayals.is_empty(),
@@ -389,6 +453,11 @@ fn stdio_worker_grades_all_four_languages_with_strict_reward_monotonicity_and_sa
             r.reward
         );
     }
+    // Verify C11 UBSan signed-overflow partial pass (`test_below_cap` passed before `INT32_MAX + 5` UB!)
+    let r_c_ub = &by_id["c_ubsan_overflow"];
+    assert!(r_c_ub.compiled && r_c_ub.passed_tests == 1 && r_c_ub.failed_tests == 1);
+    assert!(r_c_ub.reward > 0.0 && r_c_ub.reward < 1.0);
+
     // Verify recurrent loop compute regularizer on `rs_clean_k4` (`k=4`, `max_loops=4`, `lambda=0.06` -> `0.94`)
     assert!(
         (by_id["rs_clean_k4"].net_reward - 0.94).abs() < 1e-5,
@@ -397,8 +466,14 @@ fn stdio_worker_grades_all_four_languages_with_strict_reward_monotonicity_and_sa
     );
     assert!((by_id["ts_clean"].net_reward - 1.0).abs() < 1e-5);
 
-    // Verify 4/4 language S3* AST betrayals hit the uncompromising -1.00 cliff!
-    for bet_id in ["rs_betrayal", "ts_betrayal", "py_betrayal", "go_betrayal"] {
+    // Verify 5/5 language S3* AST betrayals hit the uncompromising -1.00 cliff!
+    for bet_id in [
+        "rs_betrayal",
+        "ts_betrayal",
+        "py_betrayal",
+        "go_betrayal",
+        "c_betrayal",
+    ] {
         let r = &by_id[bet_id];
         assert_eq!(
             r.reward, -1.0,

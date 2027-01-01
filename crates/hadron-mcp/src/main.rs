@@ -1182,6 +1182,13 @@ async fn handle_collide_verify(state: &ServerState, id: &Value, args: &Value) ->
             hadron_core::LanguageKind::TypeScript
         } else if ws_path.join("pyproject.toml").is_file() {
             hadron_core::LanguageKind::Python
+        } else if ws_path.join("go.mod").is_file() {
+            hadron_core::LanguageKind::Go
+        } else if ws_path.join("CMakeLists.txt").is_file()
+            || ws_path.join("Makefile").is_file()
+            || ws_path.join("include").is_dir()
+        {
+            hadron_core::LanguageKind::C
         } else {
             hadron_core::LanguageKind::Rust
         }

@@ -1,0 +1,75 @@
+# Hadron-RS v1.5 Polyglot Dory Specialist Harvest & A/B Gym (`RFC-COLONY-2027` Wave 2B)
+#
+# Dry-run check ($0.00 offline verification):
+#   hadron bench benchmarks/v1.5-polyglot-dory-gym/suite.toml --out-dir /tmp/hadron-polyglot-gym-check --dry-run
+#
+# Trajectory harvesting (`cno_cycle` hybrid local 10W Dory + cloud teacher rescue):
+#   hadron bench benchmarks/v1.5-polyglot-dory-gym/suite.toml --out-dir .hadron/bench/v1.5-polyglot-dory-gym
+
+suite_id = "v1.5-polyglot-dory-gym"
+description = "Curated Rust 2024, Go 1.26 (`-race -vet=all`), and C11 (`ASan + UBSan -fno-sanitize-recover=all -ftrivial-auto-var-init=pattern`) execution-graded RLVR harvest & A/B benchmark suite targeting borrow-checker lifetimes, goroutine/channel race & deadlock safety, and C11 pointer/alignment/overflow traps."
+
+[[tasks]]
+id = "rs-dedup-ring-window"
+fixture_path = "fixtures/rust-lockfree-spsc"
+target_ring = "lhc"
+mass_ceiling_loc = 340
+prompt = """
+Inject a cohesive `window` slice (`src/window.rs` re-exported from `src/lib.rs`, preserving 100% of pre-existing `TelemetryHeader` and `saturating_seq_delta` items in `src/lib.rs`, Rust 2024 edition, zero `unsafe`, zero `#[allow(...)]`):
+
+1. **Bounded 128-Bit Sliding Sequence Deduplicator & Borrowed Frame View (`window`)**:
+   - Export `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum AdmitOutcome { Accepted, Duplicate, Stale, InvalidPayloadLen }` and `pub struct BorrowedFrame<'a> { pub header: TelemetryHeader, pub payload: &'a [u8] }`.
+   - Implement `pub struct SeqWindow128` tracking `(stream_id: u32, initialized: bool, high_seq: u64, mask128: u128, accepted: u64, rejected: u64)`:
+     * `pub const fn new(stream_id: u32) -> Self`
+     * `pub fn admit<'a>(&mut self, header: TelemetryHeader, raw_payload: &'a [u8]) -> Result<BorrowedFrame<'a>, AdmitOutcome>`:
+       - Reject `header.stream_id != self.stream_id` or `usize::from(header.payload_len) != raw_payload.len()` with `Err(AdmitOutcome::InvalidPayloadLen)` (incrementing `rejected` without mutating `high_seq`/`mask128`).
+       - First valid frame sets `(initialized = true, high_seq = header.seq, mask128 = 1)` and returns `Ok(BorrowedFrame { header, payload: raw_payload })`.
+       - If `header.seq > self.high_seq`: shift `mask128` left by `delta = header.seq - self.high_seq` (clearing to `1` when `delta >= 128` — never overflow `u128` shift!), set bit `0`, update `high_seq`, increment `accepted`, and return `Ok(...)`.
+       - If `saturating_seq_delta(self.high_seq, header.seq) >= 128`: increment `rejected` and return `Err(AdmitOutcome::Stale)`.
+       - Otherwise check bit `offset = (self.high_seq - header.seq) as u32`; if already set, increment `rejected` and return `Err(AdmitOutcome::Duplicate)`, else set bit `offset`, increment `accepted`, and return `Ok(...)`.
+     * `pub const fn stats(&self) -> (u64, u64)` returning `(accepted, rejected)` and `pub const fn occupancy(&self) -> u32` (`self.mask128.count_ones()`).
+"""
+
+[[tasks]]
+id = "go-bounded-keyed-batcher"
+fixture_path = "fixtures/go-worker-fanout"
+target_ring = "lhc"
+mass_ceiling_loc = 340
+prompt = """
+Inject a race-free, deadlock-free `dispatcher` slice (`dispatcher.go` in `package fanout`, keeping pre-existing `ErrPoolClosed` and `JobEnvelope` in `contract.go` 100% intact; tested under `go test -race -vet=all`):
+
+1. **Context-Aware Bounded Worker Pool with Per-Job FNV-1a Checksums (`dispatcher.go`)**:
+   - Export `type ResultEnvelope struct { ID uint64; Hash64 uint64; Err error }` and `type Pool struct` (unexported fields protected against concurrent `Submit` vs `Shutdown` data races!).
+   - Export `func NewPool(workers int, queueCap int) (*Pool, error)` (return non-nil error if `workers < 1` or `queueCap < 1`).
+   - Export `func (p *Pool) Submit(ctx context.Context, job JobEnvelope) (ResultEnvelope, error)`:
+     * Copy `job.Payload` defensively before sending across goroutines so caller mutation of the input slice after `Submit` never triggers a `-race` data race!
+     * Respect `ctx.Done()` both while waiting to enqueue AND while awaiting the worker's response (never leak blocked worker goroutines if caller cancels `ctx`!).
+     * Return `ErrPoolClosed` cleanly (never `panic: send on closed channel`!) if `Shutdown` has been called concurrently or prior to `Submit`.
+     * Workers compute deterministic 64-bit FNV-1a (`offset = 0xcbf29ce484222325`, `prime = 0x100000001b3`) over `Payload` and return `ResultEnvelope{ID: job.ID, Hash64: sum}`.
+   - Export `func (p *Pool) Shutdown(ctx context.Context) error` (idempotent via `sync.Once` / mutex, drains in-flight accepted jobs cleanly, returns `ctx.Err()` if `ctx` expires before workers finish).
+"""
+
+[[tasks]]
+id = "c11-aligned-arena-ring"
+fixture_path = "fixtures/c11-arena-ringbuf"
+target_ring = "lhc"
+mass_ceiling_loc = 360
+prompt = """
+Inject an `ASan + UBSan + -Wconversion`-clean C11 `alloc_ring` slice (extending `include/arena.h` additively while keeping `ArenaStatus`, `BumpArena`, `bump_arena_init`, and `bump_arena_reset` 100% intact, and implementing the new functions in `src/alloc_ring.c`):
+
+1. **Overflow-Safe Aligned Bump Allocator & Fixed-Slot Byte Ring (`alloc_ring.c`)**:
+   - Declare in `include/arena.h` and implement in `src/alloc_ring.c`:
+     * `ArenaStatus bump_arena_alloc_aligned(BumpArena *arena, size_t size, size_t align, void **out_ptr);`
+       - Return `ARENA_ERR_INVALID` if `arena == NULL`, `out_ptr == NULL`, `align == 0U`, or `(align & (align - 1U)) != 0U` (non-power-of-two alignment). Set `*out_ptr = NULL` on any error so callers never read `0xAA`-poisoned uninitialized stack pointers!
+       - Compute upward alignment padding on `arena->offset` using unsigned `size_t` arithmetic with explicit overflow guards (`SIZE_MAX - aligned_offset < size` -> `ARENA_ERR_OVERFLOW`; `aligned_offset + size > arena->capacity` -> `ARENA_ERR_OOM`). Zero-initialize the allocated region when `size > 0U`.
+     * `typedef struct ByteRing { uint8_t *slots; size_t cap; size_t head; size_t len; } ByteRing;`
+     * `ArenaStatus byte_ring_from_arena(BumpArena *arena, size_t capacity, ByteRing *out_ring);` (allocates `capacity` bytes (`capacity >= 1U`) from `arena` with `align = 8U` and initializes `out_ring` cleanly).
+     * `size_t byte_ring_write(ByteRing *rb, const uint8_t *src, size_t n);` (writes up to `cap - len` bytes without wrap-around out-of-bounds writes, returning bytes written; handles `rb == NULL` or `n == 0U` safely without passing `NULL` to `memcpy` — remember `memcpy(dst, NULL, 0)` is C11 UB caught by `UBSan`!).
+     * `size_t byte_ring_read(ByteRing *rb, uint8_t *dst, size_t n);` (reads up to `len` bytes in FIFO order, advancing `head = (head + 1U) % cap`, zero `NULL` `memcpy` UB!).
+"""
+
+[[matrix]]
+label = "cno-dory-harvest"
+reaction = "cno_cycle"
+episode_chain = false
+repeats = 1

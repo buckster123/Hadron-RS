@@ -523,6 +523,7 @@ fn code_fence_tag_for_path(path: &Path) -> &'static str {
         Some(LanguageKind::TypeScript) => "ts",
         Some(LanguageKind::Python) => "python",
         Some(LanguageKind::Go) => "go",
+        Some(LanguageKind::C) => "c",
         None => "",
     }
 }
@@ -739,6 +740,7 @@ pub fn normalize_declarative_summary(
         LanguageKind::TypeScript => "TypeScript",
         LanguageKind::Python => "Python",
         LanguageKind::Go => "Go",
+        LanguageKind::C => "C",
     };
     format!("Implement `{module_name}` {lang_label} module satisfying all contract invariants.")
 }

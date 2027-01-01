@@ -310,6 +310,18 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.16 `v1.5.0` Pure-Rust `CToolchainDriver`, Go `-race` Detector Parity & Polyglot `Dory` Gym (`D23.2`, `Wave 2`)
+
+- **5th Polyglot Driver (`LanguageKind::C`, Zero C Linking in Hadron Binaries):**
+  - `CAstAuditor` (`crates/hadron-sandbox/src/c_ast.rs`): Pure-Rust ISO C11/C23 Phase-2 `normalize_c_line_splices` (`\\\r?\n` stripping preserving physical 1-indexed line offsets) + comment/string/char-aware lexer auditing all 6 `BetrayalKind` rules (`#pragma ... diagnostic ignored`, `_Pragma(...)`, `// NOLINT`, `#define NDEBUG`, `#undef assert`, `#define assert(...)`, vacuous `assert(1)`, `#if 0` / empty `test_*` / early `return 0;`, `gets`/`sprintf`/`vsprintf`/`system`/`popen`/inline `asm` gated by `[sandbox] allow_inline_asm = false`, `/* TODO */` stubs, and `typedef`/`struct`/`enum`/non-`static` `fn` `AmbientSymbolDeletion`).
+  - `CToolchainDriver` (`crates/hadron-sandbox/src/c_driver.rs`): Header-only `D3` blindness (`include/*.h` contract visible to `Antimatter`; `src/*.c` isolated via `c_src:<dir>` `LKG` snapshots and `src/<stem>/<child>.c` Stage-1 cytokinesis; `Makefile`/`CMakeLists.txt` manifest-locked). Probes `clang` $\rightarrow$ `gcc` $\rightarrow$ `cc`; runs `-fsyntax-only -std=c11 -O1 -Wall -Wextra -Werror -Wshadow -Wconversion -fno-common -Werror=implicit-function-declaration -Werror=incompatible-pointer-types -Werror=return-type -ftrivial-auto-var-init=pattern` (`-fdiagnostics-format=json` on GCC 15+ / Clang line fallback) in `Collimator`; compiles each `tests/*_test.c` with all `src/**/*.c` + `_hadron_unbuf.c` (`__attribute__((constructor))` `setvbuf(stdout, NULL, _IONBF, 0)`) inside `shared_target_dir` using `-g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -lm -lpthread` and runs under `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=0:disable_coredump=1` + `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1` (`C_ASAN_VIOLATION` / `C_UBSAN_VIOLATION` / `C_ASSERT_FAIL`, zero `RLIMIT_AS`).
+- **Go Concurrency Cliff Parity (`crates/hadron-sandbox/src/go_driver.rs`):**
+  - `host_supports_go_race()` (`OnceLock<bool>`) probes host `CGO_ENABLED=1 go test -race` once; when supported, `GoToolchainDriver::run_detector` runs `CGO_ENABLED=1 go test -race -vet=all -timeout=<bounded>s -json -count=1 ./...` and emits `GO_DATA_RACE` diagnostics on concurrent memory races while keeping `CGO_ENABLED=0` in `run_collimator` and `import "C"` banned in `GoAstAuditor`.
+- **5-Language Headless RLVR Grader & Polyglot Gym:**
+  - `hadron distill grade [--stdio-worker]` and `hadron doctor` cover all 5 languages (`Rust`, `TypeScript`, `Python`, `Go`, `C`), paired with `benchmarks/v1.5-polyglot-dory-gym/suite.toml` (`fixtures/rust-lockfree-spsc`, `fixtures/go-worker-fanout`, `fixtures/c11-arena-ringbuf`).
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
