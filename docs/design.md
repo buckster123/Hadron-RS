@@ -300,6 +300,16 @@ Every run executed by `OrganismCoordinator` streams newline-delimited `FlightRec
 
 ---
 
+## 4.15 `v1.4.2` Dual `--profile=full|slm` `hadron-mcp` Surface (`D26`, `Wave 1A`)
+
+- **Profile Selection:** CLI `--profile=full|slm` > `HADRON_MCP_PROFILE=full|slm` > `Full` default (`9` tools unchanged). Invalid values fail loudly at startup.
+- **3-Verb SLM Surface (`crates/hadron-mcp/src/slm_relay.rs`, `<= 175` schema tokens):**
+  1. `hadron_dispatch(goal, workspace?, packages?, reaction?, apply?, harvest?, confirm?, confirm_id?)`: defaults `workspace` to process `cwd`, maps `packages = "auto"` to `wavefront = "auto"`, and gates `apply = true` behind a 12-hex-char FNV-1a `pending_confirmation { confirm_id, preview_summary }` challenge compatible with `Axon-RS`.
+  2. `hadron_watch(run_id?, wait_secs?, detail?)`: defaults `run_id` to the active/latest run and `wait_secs` to `15` (`0..=30`), subscribing to `BroadcastEventBus` for instant wakeup on orbit/ring/detector/completion events and returning a UTF-8-safe `<= 780`-byte `answer` digest card.
+  3. `hadron_steer(action, run_id?, note?, confirm?, confirm_id?)`: executes `abort` and `$0` `dream` immediately; gates `amend`, `force_extract`, and `pivot` behind `confirm_id`.
+
+---
+
 ## 5. Environment Variables & Config Precedence
 
 Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > `~/.config/hadron/config.toml` > `config/hadron.default.toml`.
@@ -323,6 +333,7 @@ Precedence: CLI flags > Environment variables > Project `.hadron/config.toml` > 
 | `HADRON_ALLOW_COULOMB_ESCALATION` | `false` | Enables `Helium -> Carbon` Coulomb tunneling on `triple_alpha` (`true`/`false`) |
 | `HADRON_DISTILL_ENABLED` | `false` | Opt-in toggle for `[distill]` RLVR trajectory & `RolloutBundle` harvesting (`D25`) |
 | `HADRON_HARVEST_DIR` | `<data_dir>/runs/<run_id>/harvest` | Explicit output directory override when `[distill]` / `--harvest` is enabled (`D25`) |
+| `HADRON_MCP_PROFILE` | `full` | `hadron-mcp` tool surface profile (`full` = 9 tools, `slm` = 3 compact verbs for 4B–8B agents, `D26`) |
 
 ---
 
