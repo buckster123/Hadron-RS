@@ -367,7 +367,7 @@ pub fn apply_polyglot_auto_backend_first(
             selected_canon.contains(&p.name)
                 && matches!(
                     p.language,
-                    LanguageKind::Rust | LanguageKind::Python | LanguageKind::Go
+                    LanguageKind::Rust | LanguageKind::Python | LanguageKind::Go | LanguageKind::C
                 )
         })
         .map(|p| p.name.clone())

@@ -714,13 +714,14 @@ async fn probe_go_doctor_row() -> LanguageDoctorRow {
 
 /// Probes per-language AST auditor & external runtime/compiler readiness (`hadron doctor`, `D23`).
 pub async fn probe_polyglot_toolchains(workspace_hint: Option<&Path>) -> Vec<LanguageDoctorRow> {
-    let (rs, ts, py, go) = tokio::join!(
+    let (rs, ts, py, go, c_row) = tokio::join!(
         probe_rust_doctor_row(),
         probe_typescript_doctor_row(workspace_hint),
         probe_python_doctor_row(workspace_hint),
         probe_go_doctor_row(),
+        crate::c_driver::probe_c_doctor_row(),
     );
-    vec![rs, ts, py, go]
+    vec![rs, ts, py, go, c_row]
 }
 
 #[cfg(test)]
@@ -737,9 +738,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn polyglot_doctor_matrix_reports_all_four_languages_honestly() {
+    async fn polyglot_doctor_matrix_reports_all_five_languages_honestly() {
         let rows = probe_polyglot_toolchains(None).await;
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].language, LanguageKind::Rust);
         assert!(rows[0].ast_ready);
         assert!(rows[0].runtime_ready);
@@ -749,5 +750,7 @@ mod tests {
         assert!(rows[2].ast_ready);
         assert_eq!(rows[3].language, LanguageKind::Go);
         assert!(rows[3].ast_ready);
+        assert_eq!(rows[4].language, LanguageKind::C);
+        assert!(rows[4].ast_ready);
     }
 }

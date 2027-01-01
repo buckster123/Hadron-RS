@@ -1681,6 +1681,9 @@ impl OrganismCoordinator {
                             crate::model::LanguageKind::Go => {
                                 format!("{}/{s}_*.go", src_root.display())
                             }
+                            crate::model::LanguageKind::C => {
+                                format!("{}/{s}/*.c", src_root.display())
+                            }
                         }),
                         max_file_loc: p.max_single_file_loc,
                     });
@@ -7839,9 +7842,17 @@ fn render_upstream_delta_skeletons(
             continue;
         };
         let src_root = stage.skeleton.src_root();
+        let inc_root = if stage.skeleton.crate_rel_dir.as_os_str().is_empty() {
+            PathBuf::from("include")
+        } else {
+            stage.skeleton.crate_rel_dir.join("include")
+        };
         let mut changed_sources = BTreeMap::new();
         for (rel, bytes) in &stage.delta_files {
-            if rel.starts_with(&src_root)
+            let in_src_or_c_inc = rel.starts_with(&src_root)
+                || (stage.skeleton.language == crate::model::LanguageKind::C
+                    && rel.starts_with(&inc_root));
+            if in_src_or_c_inc
                 && crate::model::LanguageKind::from_path(rel).is_some()
                 && (!stage.skeleton.head_files.contains_key(rel)
                     || stage.touched_paths.contains(rel)
@@ -7879,6 +7890,9 @@ fn render_upstream_delta_skeletons(
             ),
             crate::model::LanguageKind::Go => {
                 (format!("### Upstream Go Module `{pkg_name}`\n"), "go")
+            }
+            crate::model::LanguageKind::C => {
+                (format!("### Upstream C Package `{pkg_name}`\n"), "c")
             }
         };
         out.push_str(&header);
@@ -8584,6 +8598,17 @@ fn snapshot_managed_tree_bytes(
             if dir.is_dir() {
                 walk(worktree_dir, &dir, Some(true), &mut out);
             }
+        } else if let Some(dir_rel) = root.strip_prefix("c_src:") {
+            for sub in ["include", "src"] {
+                let dir = if dir_rel.is_empty() {
+                    worktree_dir.join(sub)
+                } else {
+                    worktree_dir.join(dir_rel).join(sub)
+                };
+                if dir.is_dir() {
+                    walk(worktree_dir, &dir, None, &mut out);
+                }
+            }
         } else {
             let dir = worktree_dir.join(root);
             if dir.is_dir() {
@@ -8755,6 +8780,10 @@ fn default_entry_path_for_lang(lang: crate::model::LanguageKind, src_root: &Path
         crate::model::LanguageKind::TypeScript => src_root.join("index.ts"),
         crate::model::LanguageKind::Python => src_root.join("__init__.py"),
         crate::model::LanguageKind::Go => src_root.join("contract.go"),
+        crate::model::LanguageKind::C => match src_root.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join("include/contract.h"),
+            _ => PathBuf::from("include/contract.h"),
+        },
     }
 }
 
@@ -8767,6 +8796,7 @@ fn default_manifest_path_for_lang(
         crate::model::LanguageKind::TypeScript => "package.json",
         crate::model::LanguageKind::Python => "pyproject.toml",
         crate::model::LanguageKind::Go => "go.mod",
+        crate::model::LanguageKind::C => "Makefile",
     };
     if crate_rel_dir.as_os_str().is_empty() {
         PathBuf::from(fname)
@@ -8789,6 +8819,8 @@ fn is_readonly_project_manifest(path: &Path, manifest_rel: &Path) -> bool {
                 | "go.mod"
                 | "go.sum"
                 | "go.work"
+                | "Makefile"
+                | "CMakeLists.txt"
         )
     )
 }
@@ -8804,13 +8836,24 @@ fn default_bunch_plan_scoped(
         crate::model::LanguageKind::TypeScript => "adversarial.test.ts",
         crate::model::LanguageKind::Python => "test_adversarial.py",
         crate::model::LanguageKind::Go => "adversarial_test.go",
+        crate::model::LanguageKind::C => "adversarial_test.c",
+    };
+    let default_matter = if lang == crate::model::LanguageKind::C
+        && entry_rel.extension().and_then(|e| e.to_str()) == Some("h")
+    {
+        match tests_root.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join("src/core.c"),
+            _ => PathBuf::from("src/core.c"),
+        }
+    } else {
+        entry_rel.to_path_buf()
     };
     BunchPlan {
         goal_summary: task.to_string(),
         contract_paths: vec![entry_rel.to_path_buf()],
         modules: vec![PlannedModule {
             module_name: "core".to_string(),
-            matter_paths: vec![entry_rel.to_path_buf()],
+            matter_paths: vec![default_matter],
             antimatter_paths: vec![tests_root.join(default_test)],
             depends_on: Vec::new(),
         }],
@@ -8866,6 +8909,17 @@ fn restore_managed_root_from_snapshot(
             worktree_dir.join(dir_rel)
         };
         delete_go_polarity(&target, true);
+    } else if let Some(dir_rel) = root_str.strip_prefix("c_src:") {
+        for sub in ["include", "src"] {
+            let target = if dir_rel.is_empty() {
+                worktree_dir.join(sub)
+            } else {
+                worktree_dir.join(dir_rel).join(sub)
+            };
+            if target.exists() {
+                let _ = std::fs::remove_dir_all(&target);
+            }
+        }
     } else if !managed_root.as_os_str().is_empty() {
         let target = worktree_dir.join(managed_root);
         if target.exists() {
@@ -8902,6 +8956,11 @@ fn normalize_and_validate_linac_delta(
         if is_readonly_project_manifest(&norm, manifest_rel) {
             continue;
         }
+        let c_inc_root = if skeleton.crate_rel_dir.as_os_str().is_empty() {
+            PathBuf::from("include")
+        } else {
+            skeleton.crate_rel_dir.join("include")
+        };
         if skeleton.language == crate::model::LanguageKind::Go {
             let in_pkg = skeleton.crate_rel_dir.as_os_str().is_empty()
                 || norm.starts_with(&skeleton.crate_rel_dir);
@@ -8912,6 +8971,15 @@ fn normalize_and_validate_linac_delta(
                 return Err(HadronError::OwnershipViolation {
                     attempted: norm,
                     owned: vec![entry_rel.to_path_buf()],
+                });
+            }
+        } else if skeleton.language == crate::model::LanguageKind::C {
+            if (!norm.starts_with(&src_root) && !norm.starts_with(&c_inc_root))
+                || !matches!(norm.extension().and_then(|e| e.to_str()), Some("c" | "h"))
+            {
+                return Err(HadronError::OwnershipViolation {
+                    attempted: norm,
+                    owned: vec![c_inc_root, src_root],
                 });
             }
         } else if !norm.starts_with(&src_root) {
@@ -9175,6 +9243,16 @@ pub(crate) fn is_non_assertion_test_harness_panic(
                 }
             }
             true
+        }
+        crate::model::LanguageKind::C => {
+            if lower.contains("assertion")
+                || lower.contains("todo")
+                || lower.contains("/src/")
+                || lower.contains("src/")
+            {
+                return false;
+            }
+            lower.contains("runtime error:") || lower.contains("addresssanitizer:")
         }
     }
 }

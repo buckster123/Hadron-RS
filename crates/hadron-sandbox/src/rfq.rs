@@ -801,6 +801,9 @@ pub(crate) fn discover_non_rust_packages(ws_root: &Path) -> Vec<WorkspacePackage
         if let Some((go_meta, go_deps)) = try_build_go_package_meta(ws_root, &rel_dir, &abs_dir) {
             raw_pkgs.push((go_meta, go_deps));
         }
+        if let Some((c_meta, c_deps)) = try_build_c_package_meta(ws_root, &rel_dir, &abs_dir) {
+            raw_pkgs.push((c_meta, c_deps));
+        }
     }
 
     let known_names: BTreeMap<String, String> = raw_pkgs
@@ -1374,6 +1377,125 @@ fn try_build_go_package_meta(
     ))
 }
 
+fn try_build_c_package_meta(
+    ws_root: &Path,
+    crate_rel_dir: &Path,
+    abs_dir: &Path,
+) -> Option<(WorkspacePackageMeta, Vec<String>)> {
+    if abs_dir.join("Cargo.toml").is_file()
+        || abs_dir.join("package.json").is_file()
+        || abs_dir.join("tsconfig.json").is_file()
+        || abs_dir.join("pyproject.toml").is_file()
+        || abs_dir.join("go.mod").is_file()
+    {
+        return None;
+    }
+
+    let has_cmake = abs_dir.join("CMakeLists.txt").is_file();
+    let has_makefile = abs_dir.join("Makefile").is_file();
+    let inc_rel_dir = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("include")
+    } else {
+        crate_rel_dir.join("include")
+    };
+    let src_rel_dir = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("src")
+    } else {
+        crate_rel_dir.join("src")
+    };
+
+    let mut c_headers = Vec::new();
+    collect_ext_files_recursive(ws_root, &inc_rel_dir, &["h"], &mut c_headers);
+    c_headers.sort();
+    c_headers.dedup();
+
+    let mut c_sources = Vec::new();
+    collect_ext_files_recursive(ws_root, &src_rel_dir, &["c", "h"], &mut c_sources);
+    c_sources.sort();
+    c_sources.dedup();
+
+    if !has_cmake && !has_makefile && c_headers.is_empty() && c_sources.is_empty() {
+        return None;
+    }
+
+    let fallback_name = crate_rel_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .or_else(|| ws_root.file_name().and_then(|s| s.to_str()))
+        .unwrap_or("c-module")
+        .to_string();
+
+    let contract_cand = inc_rel_dir.join("contract.h");
+    let entry_rel_path = if c_headers.contains(&contract_cand) {
+        contract_cand
+    } else if let Some(first_h) = c_headers.first() {
+        first_h.clone()
+    } else if let Some(src_h) = c_sources
+        .iter()
+        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("h"))
+    {
+        src_h.clone()
+    } else {
+        contract_cand
+    };
+
+    let manifest_fname = if has_cmake {
+        "CMakeLists.txt"
+    } else {
+        "Makefile"
+    };
+    let manifest_rel_path = if crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from(manifest_fname)
+    } else {
+        crate_rel_dir.join(manifest_fname)
+    };
+
+    let mut exported_symbols = Vec::new();
+    let mut module_stems = Vec::new();
+    let mut entry_signature_stub = None;
+
+    for rel in c_headers.iter().chain(c_sources.iter()) {
+        if let Some(stem) = rel.file_stem().and_then(|s| s.to_str())
+            && !matches!(stem, "contract" | "main")
+        {
+            module_stems.push(stem.to_string());
+        }
+        let Ok(src) = std::fs::read_to_string(ws_root.join(rel)) else {
+            continue;
+        };
+        let base = crate::c_ast::extract_c_head_baseline(&src, rel);
+        if *rel == entry_rel_path {
+            entry_signature_stub = Some(base.signature_stub.clone());
+        }
+        for sym in base.pub_symbols {
+            let ident = sym.split_whitespace().last().unwrap_or(&sym);
+            exported_symbols.push(ident.to_string());
+        }
+    }
+    exported_symbols.sort();
+    exported_symbols.dedup();
+    module_stems.sort();
+    module_stems.dedup();
+
+    Some((
+        WorkspacePackageMeta {
+            name: fallback_name,
+            language: LanguageKind::C,
+            manifest_rel_path,
+            crate_rel_dir: crate_rel_dir.to_path_buf(),
+            entry_rel_path,
+            target_kind: CrateTargetKind::default(),
+            description: None,
+            workspace_deps: Vec::new(),
+            exported_symbols,
+            module_stems,
+            crate_doc: None,
+            entry_signature_stub,
+        },
+        Vec::new(),
+    ))
+}
+
 fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths: &[PathBuf]) {
     let src_root = skel.src_root();
     let tests_root = skel.tests_root();
@@ -1450,6 +1572,26 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
             let base = crate::go_ast::extract_go_head_baseline(&src, &rel);
             skel.head_files.insert(rel, base);
         }
+    } else if skel.language == LanguageKind::C {
+        let inc_root = if skel.crate_rel_dir.as_os_str().is_empty() {
+            PathBuf::from("include")
+        } else {
+            skel.crate_rel_dir.join("include")
+        };
+        let mut c_files = Vec::new();
+        collect_ext_files_recursive(&skel.workspace_root, &inc_root, &["h"], &mut c_files);
+        collect_ext_files_recursive(&skel.workspace_root, &src_root, &["c", "h"], &mut c_files);
+        collect_ext_files_recursive(&skel.workspace_root, &tests_root, &["c", "h"], &mut c_files);
+        c_files.sort();
+        c_files.dedup();
+        for rel in c_files {
+            let full = skel.workspace_root.join(&rel);
+            let Ok(src) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            let base = crate::c_ast::extract_c_head_baseline(&src, &rel);
+            skel.head_files.insert(rel, base);
+        }
     } else {
         let mut rs_files = Vec::new();
         collect_rs_files_recursive(&skel.workspace_root, &src_root, &mut rs_files);
@@ -1468,11 +1610,18 @@ fn populate_skeleton_from_disk(skel: &mut RepoSkeleton, task: &str, focus_paths:
         }
     }
 
+    let c_inc_root = if skel.crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("include")
+    } else {
+        skel.crate_rel_dir.join("include")
+    };
     let is_src_head_file = |k: &Path| -> bool {
         if skel.language == LanguageKind::Go {
             (skel.crate_rel_dir.as_os_str().is_empty() || k.starts_with(&skel.crate_rel_dir))
                 && k.extension().and_then(|e| e.to_str()) == Some("go")
                 && !LanguageKind::is_go_test_path(k)
+        } else if skel.language == LanguageKind::C {
+            k.starts_with(&src_root) || k.starts_with(&c_inc_root)
         } else {
             k.starts_with(&src_root)
         }
@@ -1711,12 +1860,20 @@ fn render_skeleton_markdown(skel: &RepoSkeleton, total_src_loc: usize) -> String
         LanguageKind::TypeScript => "ts",
         LanguageKind::Python => "python",
         LanguageKind::Go => "go",
+        LanguageKind::C => "c",
+    };
+    let c_inc_dir = if skel.crate_rel_dir.as_os_str().is_empty() {
+        PathBuf::from("include")
+    } else {
+        skel.crate_rel_dir.join("include")
     };
     out.push_str("\nPublic / Crate Signatures (`HEAD` `RepoSkeleton`):\n");
     for (rel, base) in &skel.head_files {
         let is_src = if skel.language == LanguageKind::Go {
             rel.extension().and_then(|e| e.to_str()) == Some("go")
                 && !LanguageKind::is_go_test_path(rel)
+        } else if skel.language == LanguageKind::C {
+            rel.starts_with(skel.src_root()) || rel.starts_with(&c_inc_dir)
         } else {
             rel.starts_with(skel.src_root())
         };

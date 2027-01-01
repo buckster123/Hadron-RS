@@ -2,6 +2,8 @@
 //! System 3* `syn` AST betrayal auditor, and rootless Linux Landlock execution.
 
 pub mod ast_audit;
+pub mod c_ast;
+pub mod c_driver;
 pub mod collimator;
 pub mod driver;
 pub mod go_ast;
@@ -12,6 +14,8 @@ pub mod runner;
 pub mod ts_driver;
 pub mod worktree;
 
+pub use c_ast::CAstAuditor;
+pub use c_driver::CToolchainDriver;
 pub use driver::{
     LanguageAstAuditor, RustAstAuditor, RustToolchainDriver, ToolchainDriver,
     probe_polyglot_toolchains,
@@ -51,6 +55,7 @@ pub struct LocalSandboxAdapter {
     ts_driver: Arc<TypeScriptToolchainDriver>,
     py_driver: Arc<PythonToolchainDriver>,
     go_driver: Arc<GoToolchainDriver>,
+    c_driver: Arc<CToolchainDriver>,
 }
 
 impl LocalSandboxAdapter {
@@ -79,6 +84,11 @@ impl LocalSandboxAdapter {
             forbid_unsafe,
             collimator_lock.clone(),
         ));
+        let c_driver = Arc::new(CToolchainDriver::new(
+            config.clone(),
+            forbid_unsafe,
+            collimator_lock.clone(),
+        ));
         Self {
             data_dir,
             config,
@@ -90,6 +100,7 @@ impl LocalSandboxAdapter {
             ts_driver,
             py_driver,
             go_driver,
+            c_driver,
         }
     }
 
@@ -109,6 +120,7 @@ impl LocalSandboxAdapter {
             LanguageKind::TypeScript => Ok(self.ts_driver.as_ref()),
             LanguageKind::Python => Ok(self.py_driver.as_ref()),
             LanguageKind::Go => Ok(self.go_driver.as_ref()),
+            LanguageKind::C => Ok(self.c_driver.as_ref()),
         }
     }
 
