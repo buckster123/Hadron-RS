@@ -1,5 +1,6 @@
 mod digest_tool;
 mod leaderboard_tool;
+mod slm_relay;
 
 use anyhow::Result;
 use chrono::Utc;
@@ -34,7 +35,9 @@ struct JobRecord {
 
 struct ServerState {
     config: HadronConfig,
+    profile: slm_relay::McpProfile,
     jobs: Mutex<HashMap<Uuid, JobRecord>>,
+    pending_confirms: Mutex<HashMap<String, slm_relay::PendingSlmConfirm>>,
     stdout_tx: Arc<Mutex<tokio::io::Stdout>>,
 }
 
@@ -49,10 +52,17 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let cli_args: Vec<String> = std::env::args().collect();
+    let env_prof = std::env::var("HADRON_MCP_PROFILE").ok();
+    let profile = slm_relay::McpProfile::from_args_and_env(&cli_args, env_prof.as_deref())
+        .map_err(|e| anyhow::anyhow!(e))?;
+
     let config = HadronConfig::load(None)?;
     let state = Arc::new(ServerState {
         config,
+        profile,
         jobs: Mutex::new(HashMap::new()),
+        pending_confirms: Mutex::new(HashMap::new()),
         stdout_tx: Arc::new(Mutex::new(tokio::io::stdout())),
     });
 
@@ -164,7 +174,10 @@ async fn main() -> Result<()> {
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
-                    "tools": advertised_tools()
+                    "tools": match state.profile {
+                        slm_relay::McpProfile::Full => advertised_tools(),
+                        slm_relay::McpProfile::Slm => slm_relay::advertised_slm_tools(),
+                    }
                 }
             }),
             "tools/call" => dispatch_tool_call(&state, &id, &msg["params"]).await,
@@ -227,6 +240,9 @@ async fn dispatch_tool_call(state: &Arc<ServerState>, id: &Value, params: &Value
     let progress_token = params["_meta"]["progressToken"].clone();
 
     match name {
+        "hadron_dispatch" => handle_slm_dispatch(state, id, args).await,
+        "hadron_watch" => handle_slm_watch(state, id, args).await,
+        "hadron_steer" => handle_slm_steer(state, id, args).await,
         "hadron_accelerate" => handle_accelerate(state, id, args, progress_token).await,
         "hadron_start" => handle_start(state, id, args).await,
         "hadron_poll" => handle_poll(state, id, args).await,
@@ -1225,6 +1241,261 @@ async fn handle_dream(state: &ServerState, id: &Value, args: &Value) -> Value {
         Ok(rep) => tool_ok(id, serde_json::to_value(rep).unwrap_or(Value::Null)),
         Err(e) => tool_err(id, e.to_string()),
     }
+}
+
+async fn resolve_slm_run_id(
+    state: &ServerState,
+    args: &Value,
+) -> std::result::Result<Uuid, String> {
+    if let Some(raw) = args["run_id"]
+        .as_str()
+        .or_else(|| args["bunch_id"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"))
+    {
+        return Uuid::parse_str(raw).map_err(|_| format!("invalid run_id UUID: '{raw}'"));
+    }
+
+    {
+        let jobs = state.jobs.lock().await;
+        if let Some((&uid, _)) = jobs.iter().find(|(_, rec)| rec.coordinator.is_some()) {
+            return Ok(uid);
+        }
+        if let Some(&uid) = jobs.keys().next() {
+            return Ok(uid);
+        }
+    }
+
+    if let Ok(snaps) = list_run_snapshots(&state.config.data_dir)
+        && let Some(first) = snaps.first()
+    {
+        return Ok(first.run_id);
+    }
+
+    Err("no active or recorded Hadron runs found; launch one with hadron_dispatch first".into())
+}
+
+async fn handle_slm_dispatch(state: &Arc<ServerState>, id: &Value, args: &Value) -> Value {
+    let cwd = std::env::current_dir().ok();
+    let norm = match slm_relay::normalize_slm_dispatch_args(args, cwd.as_deref()) {
+        Ok(v) => v,
+        Err(msg) => return tool_err(id, msg),
+    };
+
+    if norm["apply_on_extract"].as_bool() == Some(true) {
+        let ws = norm["workspace_path"].as_str().unwrap_or("");
+        let task = norm["task"].as_str().unwrap_or("");
+        let rx = norm["reaction"].as_str().unwrap_or("default");
+        let pkgs = args["packages"].as_str().unwrap_or("-");
+        let fp = format!("ws={ws}|task={task}|rx={rx}|pkgs={pkgs}|apply=true");
+        let preview = format!(
+            "hadron_dispatch(apply=true, workspace='{ws}', reaction='{rx}', packages='{pkgs}')"
+        );
+        let mut guard = state.pending_confirms.lock().await;
+        if let Some(challenge) =
+            slm_relay::check_or_issue_confirm(&mut guard, "hadron_dispatch", fp, preview, args)
+        {
+            return tool_ok(id, challenge);
+        }
+    }
+
+    match launch_async_job(state, &norm).await {
+        Ok(launched) => {
+            let run_id = launched["run_id"].as_str().unwrap_or("");
+            let ws = norm["workspace_path"].as_str().unwrap_or("");
+            tool_ok(
+                id,
+                json!({
+                    "status": "circulating",
+                    "run_id": run_id,
+                    "workspace": ws,
+                    "answer": format!(
+                        "Hadron run {run_id} started on '{ws}' (status=circulating). Call hadron_watch(run_id=\"{run_id}\") to monitor progress."
+                    )
+                }),
+            )
+        }
+        Err(msg) => tool_err(id, msg),
+    }
+}
+
+async fn handle_slm_watch(state: &ServerState, id: &Value, args: &Value) -> Value {
+    let run_id = match resolve_slm_run_id(state, args).await {
+        Ok(uid) => uid,
+        Err(msg) => return tool_err(id, msg),
+    };
+    let wait_secs = slm_relay::clamp_watch_wait_secs(args["wait_secs"].as_u64());
+    let detail = args["detail"].as_str().unwrap_or("summary");
+
+    // Subscribe to live coordinator events BEFORE reading current state so no transition is missed!
+    let live_rx_opt = {
+        let jobs = state.jobs.lock().await;
+        jobs.get(&run_id)
+            .and_then(|rec| rec.coordinator.as_ref().map(|c| c.events().subscribe()))
+    };
+
+    if wait_secs > 0
+        && let Some(mut rx) = live_rx_opt
+    {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(wait_secs), async {
+            while let Ok(ev) = rx.recv().await {
+                if matches!(
+                    ev,
+                    HadronEvent::OrbitCompleted { .. }
+                        | HadronEvent::RingTransition { .. }
+                        | HadronEvent::WavefrontTransition { .. }
+                        | HadronEvent::CoulombBarrierIgnited { .. }
+                        | HadronEvent::ContractAmended { .. }
+                        | HadronEvent::DetectorCompleted { .. }
+                        | HadronEvent::RunCompleted { .. }
+                ) {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
+    let (is_active, events_path_opt, terminal_result) = {
+        let jobs = state.jobs.lock().await;
+        if let Some(rec) = jobs.get(&run_id) {
+            let ev_path = rec
+                .workspace_events_path
+                .clone()
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| rec.data_events_path.clone());
+            (
+                rec.coordinator.is_some(),
+                Some(ev_path),
+                rec.terminal_result.clone(),
+            )
+        } else {
+            let resolved =
+                resolve_flight_jsonl_path(&state.config.data_dir, None, Some(&run_id.to_string()))
+                    .ok();
+            (false, resolved, None)
+        }
+    };
+
+    let snapshot_opt = load_run_snapshot(&state.config.data_dir, run_id).ok();
+    if events_path_opt.is_none() && snapshot_opt.is_none() {
+        return tool_err(id, format!("run '{run_id}' not found"));
+    }
+
+    let envelopes: Vec<FlightRecordEnvelope> = if let Some(ev_path) = events_path_opt {
+        let mut reader = FlightTailReader::new(ev_path);
+        reader.poll_next_batch().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let (hud, status) = slm_relay::fold_hud_from_envelopes_or_snapshot(
+        &envelopes,
+        snapshot_opt.as_ref(),
+        is_active,
+    );
+    let term_err = match &terminal_result {
+        Some(Err(e)) => Some(e.as_str()),
+        _ => None,
+    };
+    let card = slm_relay::format_slm_watch_card(run_id, &hud, &status, detail, term_err);
+
+    tool_ok(
+        id,
+        json!({
+            "status": status,
+            "run_id": run_id,
+            "ring": hud.current_ring,
+            "orbits": hud.total_orbits,
+            "answer": card,
+        }),
+    )
+}
+
+async fn handle_slm_steer(state: &ServerState, id: &Value, args: &Value) -> Value {
+    let Some(action) = args["action"].as_str().map(str::trim) else {
+        return tool_err(id, "missing required string parameter 'action'");
+    };
+
+    if action == "dream" {
+        let raw = handle_dream(state, id, &json!({})).await;
+        if raw["result"]["isError"].as_bool() == Some(true) {
+            return raw;
+        }
+        return tool_ok(
+            id,
+            json!({
+                "status": "ok",
+                "action": "dream",
+                "answer": "Hadron $0 memory consolidation (hadron:dream) completed."
+            }),
+        );
+    }
+
+    let run_id = match resolve_slm_run_id(state, args).await {
+        Ok(uid) => uid,
+        Err(msg) => return tool_err(id, msg),
+    };
+
+    if action == "abort" {
+        let mut abort_args = json!({ "run_id": run_id.to_string() });
+        if let Some(n) = args["note"].as_str() {
+            abort_args["note"] = Value::String(n.to_string());
+        }
+        let _ = handle_abort(state, id, &abort_args).await;
+        return tool_ok(
+            id,
+            json!({
+                "status": "aborted",
+                "run_id": run_id,
+                "answer": format!("Aborted Hadron run {run_id} and cleaned up ephemeral worktrees.")
+            }),
+        );
+    }
+
+    let mapped_action = match action {
+        "amend" | "amend_contract" => "amend_contract",
+        "force_extract" => "force_extract",
+        "pivot" | "trigger_s4_pivot" => "trigger_s4_pivot",
+        other => {
+            return tool_err(
+                id,
+                format!(
+                    "invalid action '{other}'; expected 'abort', 'amend', 'force_extract', 'pivot', or 'dream'"
+                ),
+            );
+        }
+    };
+
+    let note = args["note"].as_str().unwrap_or("");
+    let fp = format!("run={run_id}|act={mapped_action}|note={note}");
+    let preview = format!("hadron_steer(run_id='{run_id}', action='{mapped_action}')");
+    {
+        let mut guard = state.pending_confirms.lock().await;
+        if let Some(challenge) =
+            slm_relay::check_or_issue_confirm(&mut guard, "hadron_steer", fp, preview, args)
+        {
+            return tool_ok(id, challenge);
+        }
+    }
+
+    let mut int_args = json!({
+        "run_id": run_id.to_string(),
+        "action": mapped_action,
+    });
+    if !note.is_empty() {
+        int_args["note"] = Value::String(note.to_string());
+    }
+    let _ = handle_intervene(state, id, &int_args).await;
+    tool_ok(
+        id,
+        json!({
+            "status": "dispatched",
+            "run_id": run_id,
+            "action": mapped_action,
+            "answer": format!("Dispatched '{mapped_action}' intervention to Hadron run {run_id}.")
+        }),
+    )
 }
 
 fn advertised_tools() -> Value {
