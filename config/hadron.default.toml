@@ -54,7 +54,8 @@ max_429_retries = 5
 # max_concurrent = 2
 
 [topology]
-# Nucleosynthesis reaction preset (`D18` & `D21.1`): "triple_alpha" (default 100% Helium/default_model),
+# Nucleosynthesis reaction preset (`D18`, `D21.1` & `D25.1`): "triple_alpha" (default 100% Helium/default_model),
+# "dory_local" / "pp_chain" ($0.00 100% local Hydrogen w/ 3-orbit ["none", "low", "low"] closed-loop repair),
 # "oxygen" (C + He -> O), "cno_cycle" / "hybrid_oxygen" (C + local H -> cloud He), "magnesium" (Ne + He -> Mg),
 # "heavy_ion" (C + Ne -> S), or "argon_forge".
 default_reaction = "triple_alpha"
@@ -81,7 +82,10 @@ verify_ignition_models = true
 # max_output_tokens = 32768
 # reasoning_effort = "medium"
 #
-# Local 4B NPU worker example for `cno_cycle` (`D25` — e.g. Dory 2.0 4B on FastFlowLM :52625):
+# Local 4B NPU worker example for `dory_local` ($0.00 standalone) or `cno_cycle` (`D25` / `D25.1` —
+# e.g. Dory 2.0 4B on FastFlowLM :52625 or ApexRouter :8888).
+# Note: `locality = "local"` OpenAI-compat pools automatically inject `repetition_penalty = 1.04`
+# and `presence_penalty = 0.10` unless overridden in `extra_body` (with automatic HTTP 400 strip fallback).
 # [llm.pools.local_npu]
 # provider = "openai_compat"
 # base_url = "http://127.0.0.1:52625/v1"
@@ -94,10 +98,11 @@ verify_ignition_models = true
 # temperature = 0.6
 # max_output_tokens = 4096
 # envelope_format = "fenced_files"
-# effort_schedule = ["none", "low"]
+# # 3-orbit closed-loop repair: O1 fast direct draft ("none") -> O2 diagnostic fix ("low") -> O3 Clippy/test polish ("low")
+# effort_schedule = ["none", "low", "low"]
 # max_think_chars = 1400
 # # loop_schedule = [1, 2, 4]
-# # extra_body = { top_p = 0.95, top_k = 50 }
+# # extra_body = { top_p = 0.95, top_k = 50, repetition_penalty = 1.04, presence_penalty = 0.10 }
 
 # Optional per-role ElementTier overrides (`[topology.roles]`, `D21.1`):
 # [topology.roles]

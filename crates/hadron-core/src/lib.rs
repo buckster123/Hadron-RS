@@ -114,10 +114,11 @@ pub use ports::{
     split_bootstrap_assembled_sections,
 };
 pub use topology::{
-    CustomReactionConfig, ElementBinding, ElementEndpointConfig, ElementTier, ElementsConfig,
-    ReactionTopology, ResolvedReactionPlan, ResolvedTierBinding, TopologyConfig,
-    TopologyRolesConfig, reachable_reaction_pools, reasoning_effort_is_active,
-    resolve_and_validate_multi_pool_reaction_plan, resolve_and_validate_reaction_plan,
+    CustomReactionConfig, DORY_LOCAL_DEFAULT_EFFORT_SCHEDULE, ElementBinding,
+    ElementEndpointConfig, ElementTier, ElementsConfig, ReactionTopology, ResolvedReactionPlan,
+    ResolvedTierBinding, TopologyConfig, TopologyRolesConfig, reachable_reaction_pools,
+    reasoning_effort_is_active, resolve_and_validate_multi_pool_reaction_plan,
+    resolve_and_validate_reaction_plan,
 };
 pub use vsm::{
     AlgedonicChannel, AlgedonicKind, AlgedonicSeverity, AlgedonicSignal, AmendmentPetition,

@@ -92,6 +92,100 @@ impl Drop for ActiveFlightGuard<'_> {
     }
 }
 
+/// Default local OpenAI-compatible NPU/Vulkan sampling repetition penalty (`D25.1` `MSG-078`).
+pub const DEFAULT_LOCAL_REPETITION_PENALTY: f64 = 1.04;
+
+/// Default local OpenAI-compatible NPU/Vulkan sampling presence penalty (`D25.1` `MSG-078`).
+pub const DEFAULT_LOCAL_PRESENCE_PENALTY: f64 = 0.10;
+
+/// Minimum total UTF-8 byte length before the periodic multi-line block circuit-breaker arms (`D25.1`).
+const DEGENERATE_BLOCK_MIN_TEXT_BYTES: usize = 600;
+
+/// Detects degenerate periodic repetition at the tail of visible post-`<think>` output (`D25.1` `MSG-078`):
+/// 1. `>= 4` consecutive identical non-empty trimmed lines of `>= 18` Unicode scalar values each at the tail
+///    (including when a multi-token SSE delta has already begun streaming a prefix of the 5th identical line), OR
+/// 2. Once `text.len() >= 600`, `>= 3` consecutive identical `80`-byte or `140`-byte UTF-8-aligned
+///    (`str::floor_char_boundary`) non-whitespace blocks at the tail.
+#[must_use]
+pub fn has_degenerate_repetition(text: &str) -> bool {
+    if has_tail_identical_lines(text, 4, 18) {
+        return true;
+    }
+    if text.len() >= DEGENERATE_BLOCK_MIN_TEXT_BYTES
+        && (tail_has_repeated_utf8_block(text, 80, 3) || tail_has_repeated_utf8_block(text, 140, 3))
+    {
+        return true;
+    }
+    false
+}
+
+fn has_tail_identical_lines(text: &str, min_consecutive: usize, min_chars: usize) -> bool {
+    let mut rev_non_empty = text.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    let Some(first) = rev_non_empty.next() else {
+        return false;
+    };
+    let Some(second) = rev_non_empty.next() else {
+        return false;
+    };
+
+    if first == second {
+        if first.chars().count() < min_chars {
+            return false;
+        }
+        let mut run = 2usize;
+        for next in rev_non_empty {
+            if next == first {
+                run += 1;
+                if run >= min_consecutive {
+                    return true;
+                }
+            } else {
+                break;
+            }
+        }
+        run >= min_consecutive
+    } else if !text.ends_with('\n')
+        && second.chars().count() >= min_chars
+        && second.starts_with(first)
+    {
+        // Multi-token SSE chunks can deliver `...\n<prefix_of_5th_copy>` in one frame right after
+        // completing the 4th identical line.
+        let mut run = 1usize;
+        for next in rev_non_empty {
+            if next == second {
+                run += 1;
+                if run >= min_consecutive {
+                    return true;
+                }
+            } else {
+                break;
+            }
+        }
+        run >= min_consecutive
+    } else {
+        false
+    }
+}
+
+fn tail_has_repeated_utf8_block(text: &str, block_bytes: usize, min_repeats: usize) -> bool {
+    if block_bytes == 0 || min_repeats < 2 || text.len() < block_bytes.saturating_mul(min_repeats) {
+        return false;
+    }
+    let start = text.floor_char_boundary(text.len() - block_bytes);
+    let unit = &text[start..];
+    if unit.trim().is_empty() {
+        return false;
+    }
+    let mut rest = &text[..start];
+    for _ in 1..min_repeats {
+        let Some(stripped) = rest.strip_suffix(unit) else {
+            return false;
+        };
+        rest = stripped;
+    }
+    true
+}
+
 /// Strictly monotonic per-orbit OpenAI-compatible SSE stream state machine (`D25.1` Guard #3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OrbitStreamPhase {
@@ -442,14 +536,79 @@ impl MultiProviderLlmClient {
         match rt.pool.provider {
             ProviderKind::OpenAiCompat => {
                 let url = format!("{base}/v1/chat/completions");
+                let is_local_pool = rt.pool.effective_locality() == EndpointLocality::Local;
+                let user_has_extra_key = |key: &str| -> bool {
+                    rt.pool.extra_body.contains_key(key)
+                        || overrides.extra_body.is_some_and(|m| m.contains_key(key))
+                };
+                let inject_default_rep_penalty =
+                    is_local_pool && !user_has_extra_key("repetition_penalty");
+                let inject_default_pres_penalty =
+                    is_local_pool && !user_has_extra_key("presence_penalty");
+                let has_local_default_penalties =
+                    inject_default_rep_penalty || inject_default_pres_penalty;
                 let has_pool_extra = !rt.pool.extra_body.is_empty();
                 let has_override_extra = overrides.extra_body.is_some_and(|m| !m.is_empty());
-                let has_any_extra = has_pool_extra || has_override_extra;
+                let has_any_extra =
+                    has_pool_extra || has_override_extra || has_local_default_penalties;
                 let effort_active = reasoning_effort_is_active(overrides.reasoning_effort);
                 let effective_think_cap: Option<usize> = overrides
                     .max_think_chars
                     .filter(|&n| n > 0 && effort_active)
                     .map(|n| n as usize);
+
+                let inject_extra_fields =
+                    |map: &mut serde_json::Map<String, Value>, phase2_mode: bool| {
+                        if inject_default_rep_penalty {
+                            map.insert(
+                                "repetition_penalty".to_string(),
+                                json!(DEFAULT_LOCAL_REPETITION_PENALTY),
+                            );
+                        }
+                        if inject_default_pres_penalty {
+                            map.insert(
+                                "presence_penalty".to_string(),
+                                json!(DEFAULT_LOCAL_PRESENCE_PENALTY),
+                            );
+                        }
+                        let is_reserved = |k: &str| -> bool {
+                            matches!(k, "model" | "messages" | "stream")
+                                || (phase2_mode
+                                    && matches!(
+                                        k,
+                                        "continue_final_message"
+                                            | "add_generation_prompt"
+                                            | "reasoning_effort"
+                                    ))
+                        };
+                        for (k, v) in &rt.pool.extra_body {
+                            if !is_reserved(k.as_str()) {
+                                map.insert(k.clone(), v.clone());
+                            }
+                        }
+                        if let Some(ext) = overrides.extra_body {
+                            for (k, v) in ext {
+                                if !is_reserved(k.as_str()) {
+                                    map.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
+                    };
+
+                let is_extra_rejected_body = |err_body: &str| -> bool {
+                    has_any_extra
+                        && (rt.pool.extra_body.keys().any(|k| err_body.contains(k))
+                            || overrides
+                                .extra_body
+                                .is_some_and(|m| m.keys().any(|k| err_body.contains(k)))
+                            || (has_local_default_penalties
+                                && (err_body.contains("repetition_penalty")
+                                    || err_body.contains("presence_penalty")))
+                            || err_body.to_ascii_lowercase().contains("unknown")
+                            || err_body.to_ascii_lowercase().contains("unrecognized")
+                            || err_body.to_ascii_lowercase().contains("unsupported")
+                            || err_body.to_ascii_lowercase().contains("extra inputs"))
+                };
 
                 let build_payload = |include_stream_opts: bool,
                                      include_effort: bool,
@@ -467,18 +626,7 @@ impl MultiProviderLlmClient {
                         ]
                     });
                     if include_extra && let Some(map) = obj.as_object_mut() {
-                        for (k, v) in &rt.pool.extra_body {
-                            if !matches!(k.as_str(), "model" | "messages" | "stream") {
-                                map.insert(k.clone(), v.clone());
-                            }
-                        }
-                        if let Some(ext) = overrides.extra_body {
-                            for (k, v) in ext {
-                                if !matches!(k.as_str(), "model" | "messages" | "stream") {
-                                    map.insert(k.clone(), v.clone());
-                                }
-                            }
-                        }
+                        inject_extra_fields(map, false);
                     }
                     if include_stream_opts {
                         obj["stream_options"] = json!({ "include_usage": true });
@@ -510,15 +658,7 @@ impl MultiProviderLlmClient {
                         .await?;
                     if resp.status() == reqwest::StatusCode::BAD_REQUEST {
                         let err_body = resp.text().await.unwrap_or_default();
-                        let extra_rejected = has_any_extra
-                            && (rt.pool.extra_body.keys().any(|k| err_body.contains(k))
-                                || overrides
-                                    .extra_body
-                                    .is_some_and(|m| m.keys().any(|k| err_body.contains(k)))
-                                || err_body.to_ascii_lowercase().contains("unknown")
-                                || err_body.to_ascii_lowercase().contains("unrecognized")
-                                || err_body.to_ascii_lowercase().contains("unsupported")
-                                || err_body.to_ascii_lowercase().contains("extra inputs"));
+                        let extra_rejected = is_extra_rejected_body(&err_body);
                         let unsupported_opt = err_body.contains("stream_options")
                             || err_body.contains("reasoning_effort")
                             || extra_rejected;
@@ -582,6 +722,9 @@ impl MultiProviderLlmClient {
                         effective_think_cap,
                     )
                     .await?;
+                    // Drop Phase-1 HTTP socket immediately so FastFlowLM `is_cancelled()` halts NPU decode
+                    // whenever `scan_openai_sse_stream_incremental` completes or aborts early.
+                    drop(resp);
 
                     match outcome {
                         OpenAiStreamOutcome::Completed {
@@ -613,8 +756,6 @@ impl MultiProviderLlmClient {
                             hit,
                             partial_tokens,
                         } => {
-                            // Drop Phase-1 HTTP socket immediately so FastFlowLM `is_cancelled()` halts NPU decode.
-                            drop(resp);
                             accumulated_abort_tokens =
                                 accumulated_abort_tokens.saturating_add(partial_tokens);
                             tracing::info!(
@@ -636,9 +777,8 @@ impl MultiProviderLlmClient {
                             snapped_reasoning,
                             partial_tokens,
                         } => {
-                            // Drop Phase-1 HTTP socket immediately and execute Phase 2 via `continue_final_message: true`
-                            // (`temperature = 0.2`, reflex bypassed because `stream_phase == CircuitBrokenAt1400`, Guard #3).
-                            drop(resp);
+                            // Execute Phase 2 via `continue_final_message: true` (`temperature = 0.2`,
+                            // reflex bypassed because `stream_phase == CircuitBrokenAt1400`, Guard #3).
                             accumulated_abort_tokens =
                                 accumulated_abort_tokens.saturating_add(partial_tokens);
                             let cap_val = effective_think_cap.unwrap_or(1_400);
@@ -666,34 +806,7 @@ impl MultiProviderLlmClient {
                                 ]
                             });
                             if include_extra && let Some(map) = phase2_payload.as_object_mut() {
-                                for (k, v) in &rt.pool.extra_body {
-                                    if !matches!(
-                                        k.as_str(),
-                                        "model"
-                                            | "messages"
-                                            | "stream"
-                                            | "continue_final_message"
-                                            | "add_generation_prompt"
-                                            | "reasoning_effort"
-                                    ) {
-                                        map.insert(k.clone(), v.clone());
-                                    }
-                                }
-                                if let Some(ext) = overrides.extra_body {
-                                    for (k, v) in ext {
-                                        if !matches!(
-                                            k.as_str(),
-                                            "model"
-                                                | "messages"
-                                                | "stream"
-                                                | "continue_final_message"
-                                                | "add_generation_prompt"
-                                                | "reasoning_effort"
-                                        ) {
-                                            map.insert(k.clone(), v.clone());
-                                        }
-                                    }
-                                }
+                                inject_extra_fields(map, true);
                             }
                             if include_stream_opts {
                                 phase2_payload["stream_options"] = json!({ "include_usage": true });
@@ -704,20 +817,24 @@ impl MultiProviderLlmClient {
                                 .await?;
 
                             // Guard #2: Graceful HTTP 400 / 422 fallback if a strict non-flm/vLLM server
-                            // rejects `continue_final_message: true`.
+                            // rejects `continue_final_message: true` or optional penalty/extra keys.
                             if matches!(
                                 p2_resp.status(),
                                 reqwest::StatusCode::BAD_REQUEST
                                     | reqwest::StatusCode::UNPROCESSABLE_ENTITY
                             ) {
+                                let p2_err_body = p2_resp.text().await.unwrap_or_default();
+                                let p2_extra_rejected = is_extra_rejected_body(&p2_err_body);
                                 let mut fallback = build_payload(
-                                    include_stream_opts,
+                                    include_stream_opts && !p2_err_body.contains("stream_options"),
                                     false,
-                                    include_extra,
+                                    include_extra && !p2_extra_rejected,
                                     &active_user_prompt,
                                 );
                                 fallback["temperature"] = json!(0.2_f32);
-                                fallback["reasoning_effort"] = json!("none");
+                                if !p2_err_body.contains("reasoning_effort") {
+                                    fallback["reasoning_effort"] = json!("none");
+                                }
                                 p2_resp = self
                                     .send_openai_stream_request(&url, key.as_deref(), fallback)
                                     .await?;
@@ -742,11 +859,30 @@ impl MultiProviderLlmClient {
                                 "OpenAI-compat Phase-2 SSE `{model_id}` (pool '{}')",
                                 rt.label
                             );
-                            let p2_bytes =
-                                read_sse_stream_with_idle_ceiling(&mut p2_resp, &p2_tag).await?;
-                            let p2_body = String::from_utf8_lossy(&p2_bytes);
-                            let (p2_text, _p2_thinking, p2_tokens) =
-                                parse_openai_sse_or_json_body(&p2_body)?;
+                            let mut p2_phase = OrbitStreamPhase::CircuitBrokenAt1400;
+                            let p2_outcome = scan_openai_sse_stream_incremental(
+                                &mut p2_resp,
+                                &p2_tag,
+                                &active_user_prompt,
+                                &mut p2_phase,
+                                None,
+                                None,
+                            )
+                            .await?;
+                            drop(p2_resp);
+                            let (p2_text, _p2_thinking, p2_tokens) = match p2_outcome {
+                                OpenAiStreamOutcome::Completed {
+                                    text,
+                                    thinking,
+                                    tokens,
+                                } => (text, thinking, tokens),
+                                OpenAiStreamOutcome::ReflexTriggered { .. }
+                                | OpenAiStreamOutcome::ThinkCapReached { .. } => {
+                                    unreachable!(
+                                        "Phase-2 stream runs at CircuitBrokenAt1400 with reflex and think cap disarmed"
+                                    )
+                                }
+                            };
                             let total_tok = accumulated_abort_tokens.saturating_add(p2_tokens);
                             self.total_tokens
                                 .fetch_add(u64::from(total_tok), Ordering::Relaxed);
@@ -1014,12 +1150,33 @@ impl IncrementalOpenAiScanner {
         self.saw_think_close || self.saw_visible_output || self.saw_tool_calls
     }
 
+    fn visible_post_think_slice(&self) -> Option<&str> {
+        if self.in_inline_think || self.out_text.is_empty() {
+            return None;
+        }
+        let (visible, _) = strip_leading_reasoning_slice(&self.out_text);
+        (!visible.is_empty()).then_some(visible)
+    }
+
     fn estimated_partial_tokens(&self) -> u32 {
         if self.max_tokens > 0 {
             self.max_tokens as u32
         } else {
-            ((self.reasoning_buf.len() as u32) / 4).max(1)
+            (((self.reasoning_buf.len() + self.out_text.len()) as u32) / 4).max(1)
         }
+    }
+
+    fn finish_early_on_repetition(
+        self,
+    ) -> std::result::Result<(String, Option<String>, u32), (HadronError, bool)> {
+        let est_tokens = self.estimated_partial_tokens();
+        let (text, thinking, reported_tokens) = self.finish()?;
+        let tokens = if reported_tokens > 0 {
+            reported_tokens
+        } else {
+            est_tokens
+        };
+        Ok((text, thinking, tokens))
     }
 
     fn feed_sse_line(&mut self, raw_line: &str) -> std::result::Result<(), (HadronError, bool)> {
@@ -1243,6 +1400,7 @@ async fn scan_openai_sse_stream_incremental(
     let mut line_buf = String::new();
     let mut scanner = IncrementalOpenAiScanner::new();
     let mut bytes_received = 0usize;
+    let mut last_checked_out_len = 0usize;
 
     loop {
         let now = tokio::time::Instant::now();
@@ -1313,6 +1471,28 @@ async fn scan_openai_sse_stream_incremental(
                             return Ok(OpenAiStreamOutcome::ThinkCapReached {
                                 snapped_reasoning: snapped,
                                 partial_tokens: scanner.estimated_partial_tokens(),
+                            });
+                        }
+                    }
+
+                    // Rolling post-think repetition circuit-breaker (`D25.1` `MSG-078`):
+                    // Checks strictly visible post-`<think>` text so `<think>` stays governed by
+                    // `max_think_chars` while degenerate code/line loops abort immediately.
+                    if scanner.out_text.len() != last_checked_out_len {
+                        last_checked_out_len = scanner.out_text.len();
+                        if let Some(visible) = scanner.visible_post_think_slice()
+                            && has_degenerate_repetition(visible)
+                        {
+                            tracing::warn!(
+                                stream = %stream_tag,
+                                visible_chars = visible.len(),
+                                "periodic repetition detected on OpenAiCompatSse; aborting stream early for diagnostic repair orbit"
+                            );
+                            let (text, thinking, tokens) = scanner.finish_early_on_repetition()?;
+                            return Ok(OpenAiStreamOutcome::Completed {
+                                text,
+                                thinking,
+                                tokens,
                             });
                         }
                     }
@@ -2458,5 +2638,288 @@ mod d25_1_sse_tests {
                 .contains("capped at 320 chars")
         );
         assert_eq!(captured.response.files.len(), 1);
+    }
+
+    #[test]
+    fn has_degenerate_repetition_detects_line_and_block_loops_with_utf8_safety() {
+        // 1. `< 4` identical lines or `< 18` chars per line must NOT false-trigger.
+        let three_lines = "let x = state.counter.wrapping_add(1);\n".repeat(3);
+        assert!(!has_degenerate_repetition(&three_lines));
+
+        let short_four_lines = "    return Ok(x);\n".repeat(4); // 13 trimmed chars < 18
+        assert!(!has_degenerate_repetition(&short_four_lines));
+
+        // 2. `>= 4` consecutive identical non-empty trimmed lines of `>= 18` chars trigger immediately.
+        let four_lines = "    let x = state.counter.wrapping_add(1);\n".repeat(4);
+        assert!(has_degenerate_repetition(&four_lines));
+        assert!(has_degenerate_repetition(four_lines.trim_end()));
+        // Also triggers when a multi-token SSE delta already started the 5th copy without `\n`:
+        let four_plus_partial = format!("{four_lines}    let x = state");
+        assert!(has_degenerate_repetition(&four_plus_partial));
+        // Does NOT trigger once a distinct non-prefix line breaks the repetition at the tail:
+        let broken_out = format!("{four_lines}    return x;");
+        assert!(!has_degenerate_repetition(&broken_out));
+
+        // 3. Periodic 80-byte and 140-byte multi-line blocks trigger once `text.len() >= 600` (`>= 3` copies),
+        //    even when no 2 adjacent single lines are identical!
+        let mut block_80 =
+            "if a > 0 {\n    acc += 1;\n} else {\n    /* ┌æøå┐ */\n    acc -= 1;\n}\n".to_string();
+        assert!(block_80.len() <= 80);
+        while block_80.len() < 80 {
+            block_80.push(' ');
+        }
+        assert_eq!(block_80.len(), 80);
+        let under_600 = block_80.repeat(3); // 240 bytes < 600
+        assert!(!has_degenerate_repetition(&under_600));
+        let prefix_400 = "pub fn driver(mut acc: i32, a: i32) -> i32 {\n".to_string()
+            + &"    let _step_init = acc.saturating_add(a);\n".repeat(9);
+        assert!(prefix_400.len() >= 380);
+        assert!(!has_degenerate_repetition(&format!(
+            "{prefix_400}{}{}",
+            block_80, block_80
+        )));
+        assert!(has_degenerate_repetition(&format!(
+            "{prefix_400}{}",
+            block_80.repeat(3)
+        )));
+
+        let mut block_140 =
+            "match slot {\n    Some(v) => {\n        /* ┌─ UTF-8 🦀 ─┐ */\n        total = total.wrapping_add(v);\n    }\n    None => break,\n}\n"
+                .to_string();
+        assert!(block_140.len() <= 140);
+        while block_140.len() < 140 {
+            block_140.push(' ');
+        }
+        assert_eq!(block_140.len(), 140);
+        assert!(!has_degenerate_repetition(&format!(
+            "{prefix_400}{}{}",
+            block_140, block_140
+        )));
+        assert!(has_degenerate_repetition(&format!(
+            "{prefix_400}{}",
+            block_140.repeat(3)
+        )));
+
+        // 4. Exhaustive multi-byte UTF-8 boundary sweep around 80 / 140 / 600 offsets: zero panics!
+        let multibyte_soup = "┌─│→—æøå🦀blåbær_λ_∑_∆\n".repeat(36);
+        for cut in 1..multibyte_soup.len() {
+            let safe = &multibyte_soup[..multibyte_soup.floor_char_boundary(cut)];
+            let _ = has_degenerate_repetition(safe);
+        }
+    }
+
+    #[tokio::test]
+    async fn local_pools_inject_default_penalties_cloud_omits_and_http_400_strips_cleanly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let hdr =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let ok_fenced = "### SUMMARY: Hash impl\n### FILE: src/guard.rs\n```rust\npub fn hash_seq(seq: u64) -> u64 { seq }\n```\n";
+            let ok_sse = format!(
+                "{hdr}data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content": ok_fenced},"finish_reason":"stop"}],"usage":{"total_tokens":88}})
+            );
+
+            // 1. Local pool default request: MUST carry `repetition_penalty = 1.04` and `presence_penalty = 0.10`.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let req1 = read_mock_http_json(&mut s1).await;
+            assert!((req1["repetition_penalty"].as_f64().unwrap() - 1.04).abs() < 1e-9);
+            assert!((req1["presence_penalty"].as_f64().unwrap() - 0.10).abs() < 1e-9);
+            s1.write_all(ok_sse.as_bytes()).await.unwrap();
+            let _ = s1.shutdown().await;
+            drop(s1);
+
+            // 2. Local pool with explicit `extra_body` override (`repetition_penalty = 1.12`):
+            //    explicit `1.12` wins while default `presence_penalty = 0.10` still injects!
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let req2 = read_mock_http_json(&mut s2).await;
+            assert!((req2["repetition_penalty"].as_f64().unwrap() - 1.12).abs() < 1e-9);
+            assert!((req2["presence_penalty"].as_f64().unwrap() - 0.10).abs() < 1e-9);
+            s2.write_all(ok_sse.as_bytes()).await.unwrap();
+            let _ = s2.shutdown().await;
+            drop(s2);
+
+            // 3. Cloud pool (`EndpointLocality::Cloud`): MUST NOT inject `repetition_penalty` or `presence_penalty`!
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let req3 = read_mock_http_json(&mut s3).await;
+            assert!(req3.get("repetition_penalty").is_none());
+            assert!(req3.get("presence_penalty").is_none());
+            s3.write_all(ok_sse.as_bytes()).await.unwrap();
+            let _ = s3.shutdown().await;
+            drop(s3);
+
+            // 4. Strict mock server rejecting `repetition_penalty` with HTTP 400 -> 1-shot retry strips both cleanly!
+            let (mut s4a, _) = listener.accept().await.unwrap();
+            let req4a = read_mock_http_json(&mut s4a).await;
+            assert!(req4a.get("repetition_penalty").is_some());
+            let bad_body = r#"{"error":{"message":"Invalid field: repetition_penalty is not permitted on strict endpoint"}}"#;
+            let bad_resp = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                bad_body.len(),
+                bad_body
+            );
+            s4a.write_all(bad_resp.as_bytes()).await.unwrap();
+            let _ = s4a.shutdown().await;
+            drop(s4a);
+
+            let (mut s4b, _) = listener.accept().await.unwrap();
+            let req4b = read_mock_http_json(&mut s4b).await;
+            assert!(req4b.get("repetition_penalty").is_none());
+            assert!(req4b.get("presence_penalty").is_none());
+            s4b.write_all(ok_sse.as_bytes()).await.unwrap();
+            let _ = s4b.shutdown().await;
+            drop(s4b);
+        });
+
+        let key_var = "HADRON_TEST_CLOUD_COMPAT_KEY";
+        unsafe {
+            std::env::set_var(key_var, "test-cloud-key");
+        }
+        let mut pools = BTreeMap::new();
+        pools.insert(
+            "local_npu".to_string(),
+            LlmPoolConfig {
+                provider: ProviderKind::OpenAiCompat,
+                base_url: format!("http://{addr}"),
+                locality: Some(EndpointLocality::Local),
+                ..Default::default()
+            },
+        );
+        pools.insert(
+            "cloud_oai".to_string(),
+            LlmPoolConfig {
+                provider: ProviderKind::OpenAiCompat,
+                base_url: format!("http://{addr}"),
+                api_key_env: Some(key_var.to_string()),
+                locality: Some(EndpointLocality::Cloud),
+                ..Default::default()
+            },
+        );
+        let cfg = LlmConfig {
+            provider: ProviderKind::OpenAiCompat,
+            base_url: format!("http://{addr}"),
+            locality: Some(EndpointLocality::Local),
+            pools,
+            ..Default::default()
+        };
+        let client = MultiProviderLlmClient::new(cfg).unwrap();
+
+        // Call 1: Local defaults
+        let mut ctx_local = sample_matter_ctx("none", None, None);
+        ctx_local.pool_name = Some("local_npu".to_string());
+        let _ = client
+            .execute_rf_impulse_captured(&ctx_local)
+            .await
+            .unwrap();
+
+        // Call 2: Explicit override in `extra_body`
+        let mut ctx_override = ctx_local.clone();
+        ctx_override
+            .extra_body
+            .insert("repetition_penalty".to_string(), json!(1.12));
+        let _ = client
+            .execute_rf_impulse_captured(&ctx_override)
+            .await
+            .unwrap();
+
+        // Call 3: Cloud pool omits local penalty defaults
+        let mut ctx_cloud = sample_matter_ctx("none", None, None);
+        ctx_cloud.pool_name = Some("cloud_oai".to_string());
+        let _ = client
+            .execute_rf_impulse_captured(&ctx_cloud)
+            .await
+            .unwrap();
+
+        // Call 4: Local pool hits strict HTTP 400 -> strips penalties & succeeds
+        let res4 = client
+            .execute_rf_impulse_captured(&ctx_local)
+            .await
+            .unwrap();
+        assert_eq!(res4.response.files.len(), 1);
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sse_repetition_circuit_breaker_ignores_think_and_aborts_visible_spiral_early_returning_partial_code()
+     {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let trailing_frames_skipped = Arc::new(AtomicUsize::new(0));
+        let skipped_srv = trailing_frames_skipped.clone();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_mock_http_json(&mut sock).await;
+            assert!((req["repetition_penalty"].as_f64().unwrap() - 1.04).abs() < 1e-9);
+
+            let hdr =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            sock.write_all(hdr.as_bytes()).await.unwrap();
+
+            // 1. Stream 5 identical lines inside `<think>` (under `max_think_chars = 1400`):
+            //    MUST NOT abort inside `<think>`!
+            let think_repeat = "<think>\nChecking invariant alpha_beta_gamma_12345\nChecking invariant alpha_beta_gamma_12345\nChecking invariant alpha_beta_gamma_12345\nChecking invariant alpha_beta_gamma_12345\nChecking invariant alpha_beta_gamma_12345\n</think>\n";
+            let f_think = format!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"content": think_repeat}}]})
+            );
+            sock.write_all(f_think.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+
+            // 2. Begin visible `FencedFiles` code, then enter a degenerate 4-line loop followed by
+            //    200 extra frames that should NEVER be consumed because the client aborts early!
+            let header_and_start = "### SUMMARY: Draft FNV-1a\n### FILE: src/guard.rs\n```rust\npub fn hash_seq(seq: u64) -> u64 {\n    let mut h = seq;\n";
+            let f_start = format!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"content": header_and_start}}]})
+            );
+            sock.write_all(f_start.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+
+            let repeated_stmt = "    h = h.wrapping_mul(0x100000001b3);\n";
+            for idx in 0..120 {
+                let frame = format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content": repeated_stmt}}]})
+                );
+                if sock.write_all(frame.as_bytes()).await.is_err() || sock.flush().await.is_err() {
+                    skipped_srv.store(120 - idx, Ordering::SeqCst);
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        });
+
+        let cfg = LlmConfig {
+            provider: ProviderKind::OpenAiCompat,
+            base_url: format!("http://{addr}"),
+            locality: Some(EndpointLocality::Local),
+            ..Default::default()
+        };
+        let client = MultiProviderLlmClient::new(cfg).unwrap();
+        let ctx = sample_matter_ctx("low", Some(1_400), None);
+        let captured = client.execute_rf_impulse_captured(&ctx).await.unwrap();
+
+        server.await.unwrap();
+        assert_eq!(captured.envelope_used, EnvelopeFormat::FencedFiles);
+        assert_eq!(captured.response.files.len(), 1);
+        assert_eq!(
+            captured.response.files[0].path,
+            PathBuf::from("src/guard.rs")
+        );
+        let code = &captured.response.files[0].content;
+        let occurrences = code.matches("wrapping_mul(0x100000001b3)").count();
+        assert_eq!(
+            occurrences, 4,
+            "SSE stream must abort right on the 4th consecutive identical visible line, got {occurrences} copies:\n{code}"
+        );
+        assert!(
+            trailing_frames_skipped.load(Ordering::SeqCst) > 100,
+            "HTTP socket must close early so upstream stops generating tokens!"
+        );
+        assert!(captured.response.tokens_used > 0);
     }
 }

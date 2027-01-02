@@ -8138,8 +8138,11 @@ fn evaluate_ps_particle_tier_selection(
     } else {
         p.consecutive_fingerprint_failures
     };
-    let mut spin_idx = if p.energy.kinetic >= 1.0 || spin_len == 0 {
+    let mut spin_idx = if (p.energy.kinetic >= 1.0 && p.energy.focus >= min_focus) || spin_len == 0
+    {
         0
+    } else if p.energy.kinetic >= 1.0 {
+        (p.orbit_count.saturating_sub(1) as usize).min(spin_len - 1)
     } else {
         (spin_streak as usize).min(spin_len - 1)
     };
