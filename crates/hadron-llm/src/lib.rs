@@ -7,7 +7,8 @@ pub mod rf_prompts;
 
 pub use hadron_core::LlmPort;
 pub use provider::{
-    MultiProviderLlmClient, ScriptedMockLlmClient, parse_gemini_sse_or_json_body,
+    DEFAULT_LOCAL_PRESENCE_PENALTY, DEFAULT_LOCAL_REPETITION_PENALTY, MultiProviderLlmClient,
+    ScriptedMockLlmClient, has_degenerate_repetition, parse_gemini_sse_or_json_body,
     parse_human_duration_str, parse_openai_sse_or_json_body, parse_rate_limit_retry_delay,
 };
 pub use rf_prompts::{

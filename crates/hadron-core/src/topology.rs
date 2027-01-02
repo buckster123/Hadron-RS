@@ -395,9 +395,16 @@ pub struct ReactionTopology {
     pub lhc_critic: ElementTier,
 }
 
+/// Default 3-orbit local closed-loop `reasoning_effort` schedule for `dory_local` (`D25.1` `MSG-078`):
+/// - `Orbit 1` (`"none"`): fast direct code draft with zero `<think>` overhead
+/// - `Orbit 2` (`"low"`): structural / borrow compiler diagnostic repair (`max_think_chars = 1,400`)
+/// - `Orbit 3` (`"low"`): residual `clippy -D warnings` & assertion polish (`max_think_chars = 1,400`)
+pub const DORY_LOCAL_DEFAULT_EFFORT_SCHEDULE: [&str; 3] = ["none", "low", "low"];
+
 impl ReactionTopology {
-    pub const BUILTIN_NAMES: [&'static str; 6] = [
+    pub const BUILTIN_NAMES: [&'static str; 7] = [
         "triple_alpha",
+        "dory_local",
         "oxygen",
         "cno_cycle",
         "magnesium",
@@ -405,7 +412,7 @@ impl ReactionTopology {
         "argon_forge",
     ];
 
-    /// Resolves one of the six calibrated built-in reaction topologies (`D18` & `D21.1`).
+    /// Resolves one of the seven calibrated built-in reaction topologies (`D18`, `D21.1`, `D25.1`).
     pub fn builtin(raw_name: &str) -> Option<Self> {
         let norm = raw_name.trim().to_ascii_lowercase().replace('-', "_");
         match norm.as_str() {
@@ -419,6 +426,17 @@ impl ReactionTopology {
                 coulomb_healer: ElementTier::Helium,
                 system4: ElementTier::Helium,
                 lhc_critic: ElementTier::Helium,
+            }),
+            "dory_local" | "pp_chain" => Some(Self {
+                name: "dory_local".to_string(),
+                formula: "1H + 1H -> 2H (3-orbit local NPU)".to_string(),
+                linac_spec: ElementTier::Hydrogen,
+                ps_matter: ElementTier::Hydrogen,
+                ps_antimatter: ElementTier::Hydrogen,
+                base_healer: ElementTier::Hydrogen,
+                coulomb_healer: ElementTier::Hydrogen,
+                system4: ElementTier::Hydrogen,
+                lhc_critic: ElementTier::Hydrogen,
             }),
             "oxygen" => Some(Self {
                 name: "oxygen".to_string(),
@@ -908,6 +926,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
     let reachable = topology.reachable_tiers(llm_cfg.allow_tier_downshift);
     let is_pure_triple_alpha =
         topology.name == "triple_alpha" && !topo_cfg.allow_coulomb_escalation;
+    let is_dory_local = topology.name == "dory_local";
 
     let mut tier_models = BTreeMap::new();
     let mut tier_bindings = BTreeMap::new();
@@ -932,6 +951,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
         let slug = resolve_single_tier_slug(
             tier,
             is_pure_triple_alpha,
+            is_dory_local,
             llm_cfg,
             topo_cfg,
             pool_name.as_deref(),
@@ -939,6 +959,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
             pool_catalog,
             enforce_live_catalog,
         )?;
+        let is_dory_local_hydrogen = is_dory_local && tier == ElementTier::Hydrogen;
         let mut merged_extra = pool_cfg.extra_body.clone();
         let (loop_schedule, loop_param, effort_schedule, envelope_format) =
             if let Some(det) = binding_cfg.and_then(ElementBinding::detailed) {
@@ -950,11 +971,32 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
                 } else {
                     det.loop_param.trim().to_string()
                 };
+                let eff_sched = if is_dory_local_hydrogen
+                    && det.effort_schedule.is_empty()
+                    && det.loop_schedule.is_empty()
+                {
+                    DORY_LOCAL_DEFAULT_EFFORT_SCHEDULE
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect()
+                } else {
+                    det.effort_schedule.clone()
+                };
+                let env_fmt = if is_dory_local_hydrogen {
+                    EnvelopeFormat::FencedFiles
+                } else {
+                    det.envelope_format
+                };
+                (det.loop_schedule.clone(), lp, eff_sched, env_fmt)
+            } else if is_dory_local_hydrogen {
                 (
-                    det.loop_schedule.clone(),
-                    lp,
-                    det.effort_schedule.clone(),
-                    det.envelope_format,
+                    Vec::new(),
+                    default_loop_param(),
+                    DORY_LOCAL_DEFAULT_EFFORT_SCHEDULE
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect(),
+                    EnvelopeFormat::FencedFiles,
                 )
             } else {
                 (
@@ -964,6 +1006,11 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
                     EnvelopeFormat::HadronRfJson,
                 )
             };
+        let resolved_max_think_chars = binding_cfg
+            .and_then(ElementBinding::max_think_chars)
+            .or_else(|| {
+                is_dory_local_hydrogen.then_some(crate::distill::DEFAULT_LOCAL_MAX_THINK_CHARS)
+            });
         let resolved_binding = ResolvedTierBinding {
             tier,
             pool_name: pool_name.clone(),
@@ -983,7 +1030,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
             loop_schedule,
             loop_param,
             effort_schedule,
-            max_think_chars: binding_cfg.and_then(ElementBinding::max_think_chars),
+            max_think_chars: resolved_max_think_chars,
             envelope_format,
             active_num_loops: None,
         }
@@ -1055,6 +1102,7 @@ pub fn resolve_and_validate_multi_pool_reaction_plan(
 fn resolve_single_tier_slug(
     tier: ElementTier,
     is_pure_triple_alpha: bool,
+    is_dory_local: bool,
     llm_cfg: &LlmConfig,
     topo_cfg: &TopologyConfig,
     pool_name: Option<&str>,
@@ -1076,7 +1124,8 @@ fn resolve_single_tier_slug(
     }
 
     // 2. Legacy `LlmConfig` compatibility mappings (`fast_override` -> Hydrogen, `deep_override` -> Carbon,
-    //    `default_model` -> Helium) apply when inheriting the top-level `[llm]` pool.
+    //    `default_model` -> Helium, plus `default_model` -> Hydrogen on non-Gemini `dory_local`) apply
+    //    when inheriting the top-level `[llm]` pool.
     if pool_name.is_none() {
         match tier {
             ElementTier::Hydrogen => {
@@ -1090,6 +1139,27 @@ fn resolve_single_tier_slug(
                         return Err(missing_model_err("hydrogen", fast, None, discovered_models));
                     }
                     return Ok(fast.to_string());
+                }
+                if is_dory_local && pool_provider != ProviderKind::Gemini {
+                    let def = llm_cfg.default_model.trim();
+                    if !def.is_empty() {
+                        if def == "default" && enforce_live_catalog && !discovered_models.is_empty()
+                        {
+                            return Ok(discovered_models[0].id.clone());
+                        }
+                        if def != "default"
+                            && enforce_live_catalog
+                            && !catalog_contains_model(discovered_models, def)
+                        {
+                            return Err(missing_model_err(
+                                "hydrogen",
+                                def,
+                                None,
+                                discovered_models,
+                            ));
+                        }
+                        return Ok(def.to_string());
+                    }
                 }
             }
             ElementTier::Carbon => {
@@ -1638,5 +1708,103 @@ mod tests {
         );
         custom.max_think_chars = Some(0);
         assert_eq!(custom.with_spin_index(1).effective_max_think_chars(), None);
+    }
+
+    #[test]
+    fn dory_local_preset_binds_3orbit_closed_loop_hydrogen_spin_schedule_and_fenced_files() {
+        use crate::config::HadronConfig;
+
+        // 1. Zero-subtable local OpenAI-compat config (`default_reaction = "dory_local"`):
+        let toml_src = r#"
+            [llm]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:52625/v1"
+            default_model = "dory2-loopdraft:4b"
+            locality = "local"
+            max_output_tokens = 4096
+
+            [topology]
+            default_reaction = "dory_local"
+        "#;
+        let cfg = HadronConfig::from_toml_str(toml_src).unwrap();
+        let catalog = vec![ModelDescriptor {
+            id: "dory2-loopdraft:4b".to_string(),
+            display_name: None,
+            provider: ProviderKind::OpenAiCompat,
+            owned_by: Some("flm".to_string()),
+        }];
+        let plan = resolve_and_validate_reaction_plan(&cfg.llm, &cfg.topology, None, &catalog)
+            .expect("dory_local must resolve cleanly against single local NPU catalog");
+        assert_eq!(plan.topology.name, "dory_local");
+        assert_eq!(
+            plan.topology.reachable_tiers(false),
+            BTreeSet::from([ElementTier::Hydrogen])
+        );
+
+        let ground = plan.select_role_binding(ModelRole::MatterCoder, false, false, false);
+        assert_eq!(ground.tier, ElementTier::Hydrogen);
+        assert_eq!(ground.locality, EndpointLocality::Local);
+        assert_eq!(ground.model_id, "dory2-loopdraft:4b");
+        assert_eq!(ground.envelope_format, EnvelopeFormat::FencedFiles);
+        assert_eq!(ground.max_think_chars, Some(1_400));
+        assert_eq!(ground.spin_schedule_len(), 3);
+        assert_eq!(
+            ground.effort_schedule,
+            vec!["none".to_string(), "low".to_string(), "low".to_string()]
+        );
+        assert_eq!(plan.effective_coulomb_threshold(&ground), 3);
+
+        // Orbit-1 -> Orbit-2 -> Orbit-3 closed-loop progression (`O1: none -> O2: low -> O3: low`):
+        let o1 = ground.with_spin_index(0);
+        assert_eq!(o1.reasoning_effort.as_deref(), Some("none"));
+        assert_eq!(o1.effective_max_think_chars(), None);
+
+        let o2 = ground.with_spin_index(1);
+        assert_eq!(o2.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(o2.effective_max_think_chars(), Some(1_400));
+
+        let o3 = ground.with_spin_index(2);
+        assert_eq!(o3.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(o3.effective_max_think_chars(), Some(1_400));
+
+        // 2. Named `[llm.pools.local_npu]` + `[topology.elements.hydrogen]` omitting schedule/envelope
+        //    also inherits `dory_local`'s 3-orbit `["none", "low", "low"]` + `FencedFiles` + `1400` cap!
+        let pooled_toml = r#"
+            [llm.pools.local_npu]
+            provider = "openai_compat"
+            base_url = "http://127.0.0.1:52625/v1"
+            locality = "local"
+            max_concurrent = 1
+
+            [topology]
+            default_reaction = "pp_chain"
+
+            [topology.elements.hydrogen]
+            pool = "local_npu"
+            model = "dory2:4b"
+        "#;
+        let pooled_cfg = HadronConfig::from_toml_str(pooled_toml).unwrap();
+        let mut by_pool = BTreeMap::new();
+        by_pool.insert(
+            Some("local_npu".to_string()),
+            vec![ModelDescriptor {
+                id: "dory2:4b".to_string(),
+                display_name: None,
+                provider: ProviderKind::OpenAiCompat,
+                owned_by: Some("flm".to_string()),
+            }],
+        );
+        let pooled_plan = resolve_and_validate_multi_pool_reaction_plan(
+            &pooled_cfg.llm,
+            &pooled_cfg.topology,
+            None,
+            &by_pool,
+        )
+        .unwrap();
+        assert_eq!(pooled_plan.topology.name, "dory_local");
+        let h_bind = pooled_plan.select_role_binding(ModelRole::Healer, false, false, false);
+        assert_eq!(h_bind.spin_schedule_len(), 3);
+        assert_eq!(h_bind.envelope_format, EnvelopeFormat::FencedFiles);
+        assert_eq!(h_bind.max_think_chars, Some(1_400));
     }
 }

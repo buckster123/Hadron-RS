@@ -120,7 +120,7 @@ enum Commands {
         /// Optional existing focus file(s) (`--focus src/foo.rs`) to hydrate for `Linac` `SpecArchitect` (`D16`)
         #[arg(long = "focus")]
         focus: Vec<PathBuf>,
-        /// Nucleosynthesis reaction preset (`triple_alpha`, `oxygen`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`)
+        /// Nucleosynthesis reaction preset (`triple_alpha`, `dory_local`, `oxygen`, `cno_cycle`, `magnesium`, `heavy_ion`, `argon_forge` — `D18`/`D25.1`)
         #[arg(long = "reaction")]
         reaction: Option<String>,
         /// Optional `default_model` override for `triple_alpha` / `Helium` ground state
